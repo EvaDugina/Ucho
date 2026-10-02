@@ -125,24 +125,34 @@ def _content(rules: list[str], now: datetime) -> str:
     return content
 
 
-async def refresh_before_daily() -> str:
-    """Перед scheduled-вопросом учесть все новые user-сообщения и сохранить версию."""
-    from .llm import synthesize_communication
+def _rules_from_content(content: str) -> list[str]:
+    return [line[2:].strip() for line in content.splitlines() if line.startswith("- ")]
 
-    previous = current_guidance()
+
+async def refresh_before_daily(*, rebuild_all: bool = False) -> str:
+    """Перед scheduled-вопросом учесть все новые user-сообщения и сохранить версию."""
+    from .llm import synthesize_communication, validate_communication_rules
+
+    previous = "" if rebuild_all else current_guidance()
     cursor = _load_cursor()
-    if not previous:
+    if rebuild_all or not previous:
         cursor = {}
     rows, updated = _new_messages(cursor)
-    if not rows and previous:
-        return previous
-
     rules: list[str] = []
     guidance = previous
     if rows:
         for chunk in _chunks(rows):
             rules = await synthesize_communication(guidance, chunk)
             guidance = _content(rules, datetime.now(ZoneInfo(DAILY_TZ)))
+    elif previous:
+        rules = _rules_from_content(previous)
+        if not rules:
+            return previous
+    if rules:
+        checked_rules = await validate_communication_rules(rules)
+        if not rows and checked_rules == rules:
+            return previous
+        rules = checked_rules
     now = datetime.now(ZoneInfo(DAILY_TZ))
     content = _content(rules, now)
     folder = directory()
