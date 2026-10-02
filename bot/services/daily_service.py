@@ -7,7 +7,7 @@ from contextlib import suppress
 
 from aiogram import Bot
 
-from .. import books, session, session_log, userctx, users, vault
+from .. import books, communication, session, session_log, userctx, users, vault
 from ..config import (
     DAILY_INTERVAL_MAX_DAYS,
     DAILY_INTERVAL_MIN_DAYS,
@@ -163,6 +163,11 @@ async def send_daily_question(bot: Bot, uid: int) -> bool:
             DAILY_INTERVAL_MAX_DAYS,
         ):
             log.info("scheduled question skipped: interval not elapsed uid=%s", uid)
+            return False
+        try:
+            await communication.refresh_before_daily()
+        except Exception:
+            log.exception("scheduled question skipped: communication analysis failed uid=%s", uid)
             return False
         q_num = await _send_next_question(bot, uid)
         if q_num is None:

@@ -3,7 +3,7 @@
 ## brunelleschi_stage
 
 - Стадия: POC B
-- Последнее обновление: 2026-09-24
+- Последнее обновление: 2026-10-02
 
 ## technology
 
@@ -72,6 +72,18 @@ daily-вопрос всё ещё без ответа, в дату followup сн�
 сессии последнего пользовательского сообщения длиннее трёх символов. История до
 24 000 символов сохраняет свежий хвост. Реплика пишется в сессию пропущенного
 вопроса; её сбой не меняет сохранённую дату следующего вопроса.
+
+Если срок вопроса наступил, `communication.py` читает ещё не учтённые user-события
+всех raw-сессий текущего uid. Курсор по строке каждого JSONL хранится в
+`02_personality/communication/_state.json`. Новые сообщения с ближайшей репликой
+бота передаются нейтральному LLM-режиму `communication` порциями до 12 000 знаков.
+Итоговая памятка атомарно записывается в новый файл
+`общение_YYYY-MM-DD_HH-MM-SS-ffffff.md` по местному времени; размер каждой версии
+не превышает 4096 байт, старые версии не удаляются. Курсор обновляется только
+после записи версии. Сбой оставляет срок вопроса и новые raw-сообщения для повтора.
+Памятка передаётся генерации вопроса и реакции как ограждённые данные.
+`communication` не читает personality-дельты и профиль `/about`; синтез и
+представление `/about` не получают памятку.
 
 Автоматические книжные цитаты управляются отдельным
 `BOOK_REMINDERS_ENABLED=false`. При выключенном флаге scheduler не создаёт,
@@ -220,6 +232,7 @@ FB2 — верхние section основного body; Markdown — CommonMark 
 - `session.py`/`session_log.py` — recovery state и единственный raw source.
 - `moods.py`/`mood_file.py` — нормализация mood, current и месячные события.
 - `about.py` — хранилище дельт и версий профиля.
+- `communication.py` — краткая памятка и курсор новых raw-сообщений.
 - `books.py` — библиотека и персональное книжное состояние.
 - `scheduler.py`/`daily_service.py`/`reminder_service.py` — вопросы через 4–7 дней,
   предварительная реплика на пропуск и выключаемые книжные сообщения.
@@ -247,6 +260,8 @@ users/<uid>/
   02_personality/deltas.json
   02_personality/about/current.md
   02_personality/about/versions/*.md
+  02_personality/communication/общение_YYYY-MM-DD_HH-MM-SS-ffffff.md
+  02_personality/communication/_state.json
   _session.json
   _state.json
 books/<book-id>/{source.*,text.txt,structure.json,metadata.json}
@@ -432,6 +447,7 @@ Intentionally deferred:
 - `classify_mood`: categorical sign/energy/direction/quality/dominance.
 - `process`: нейтральные personality deltas с цитатой из текущего сообщения.
 - `reaction`: ответ голосом Иуды после mood и personality анализа.
+- `communication`: нейтральное обновление правил общения по новым raw-сообщениям.
 - `unanswered`: одно предложение Иуды за день до следующего автоматического
   вопроса, если предыдущий остался без ответа; получает прошлый вопрос и сессию
   последнего пользовательского сообщения длиннее трёх символов.
