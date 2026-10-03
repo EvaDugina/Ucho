@@ -41,6 +41,7 @@ from .services import (
     deletion_service,
     note_service,
     session_messages,
+    voice_service,
 )
 from .validation import MAX_USER_TEXT, safe_chat_html, safe_user_text
 
@@ -94,6 +95,7 @@ async def _send_payload(bot: Bot, chat_id: int, payload: conversation_service.Re
         text=payload.text,
         plain=True,
         reply_to_message_id=payload.reply_to_user_message_id,
+        metadata=payload.metadata,
     )
 
 
@@ -220,9 +222,15 @@ async def _generate_question(
     async with session.lock_for(uid):
         with suppress(Exception):
             await bot.send_chat_action(chat_id, "typing")
+        decision = await voice_service.choose(
+            "ask", message=hint or "",
+            transcript=session_log.latest_user_session_transcript(max_chars=8_000),
+            task_context={"domain": domain},
+        )
         result = await ask_next(
             domain=domain,
             hint=hint,
+            mask=decision["mask"],
         )
         selected_domain = str(result.get("domain") or domain or "everyday")
         if selected_domain not in DOMAINS:
@@ -234,7 +242,7 @@ async def _generate_question(
             question,
             selected_domain,
             q_num=q_num,
-            metadata={"source": "ask", "topic": selected_domain},
+            metadata={"source": "ask", "topic": selected_domain, "voice": decision},
         )
         current.main_question = question
         session.persist()
@@ -244,7 +252,7 @@ async def _generate_question(
             q_num=q_num,
             domain=selected_domain,
             text=question,
-            metadata={"source": "ask", "topic": selected_domain},
+            metadata={"source": "ask", "topic": selected_domain, "voice": decision},
         )
 
 
@@ -415,16 +423,16 @@ async def cmd_about(message: Message) -> None:
         return
     try:
         async with session.lock_for(uid):
-            spoken, profile, version = await about_service.refresh_and_present(at=message.date)
+            notice, profile, version = await about_service.refresh_profile(at=message.date)
             if version:
                 log.info("about synthesized uid=%s version=%s", uid, version)
-            if not spoken:
+            if not profile:
                 await message.answer(
                     "Пока недостаточно данных. Поговори с ботом через /ask или /ucho."
                 )
                 return
-            for chunk in session_messages.split_for_telegram(safe_chat_html(spoken)):
-                await message.answer(chunk, parse_mode="HTML")
+            if notice:
+                await message.answer(safe_chat_html(notice), parse_mode="HTML")
             for chunk in about_messages.format_full_profile(profile):
                 await message.answer(chunk, parse_mode="HTML")
     except LLMError as exc:
@@ -546,18 +554,25 @@ async def cb_sea(callback: CallbackQuery) -> None:
     try:
         async with session.lock_for(uid):
             excerpt = books.choose_excerpt(str(selected["id"]))
+            decision = await voice_service.choose(
+                "book_question",
+                transcript=session_log.latest_user_session_transcript(max_chars=8_000),
+                task_context={"title": selected.get("title"), "excerpt": excerpt.text[:2_000]},
+            )
             generated = await ask_book_question(
                 title=str(selected.get("title") or selected["id"]),
                 author=str(selected.get("author") or ""),
                 chapter_title=excerpt.chapter_title,
                 section_path=list(excerpt.section_path),
                 excerpt=excerpt.text,
+                mask=decision["mask"],
             )
             question = str(generated["question"])
             current = session.start(domain="knowledge")
             q_num = vault.next_q_num()
             metadata = {
                 "source": "book",
+                "voice": decision,
                 "book_id": selected["id"],
                 "title": selected.get("title"),
                 "author": selected.get("author"),

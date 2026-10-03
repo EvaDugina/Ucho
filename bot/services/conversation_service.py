@@ -2,11 +2,12 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .. import about, mood_file, moods, session, session_log, vault
 from ..config import DOMAINS
 from ..llm import classify_mood, process_answer
+from . import voice_service
 from .answer_service import apply_processed
 
 log = logging.getLogger(__name__)
@@ -18,6 +19,7 @@ class ReactionPayload:
     domain: str
     text: str
     reply_to_user_message_id: int | None
+    metadata: dict = field(default_factory=dict)
 
 
 def real_domain(value: str | None) -> str | None:
@@ -85,6 +87,9 @@ async def process_probe_answer(
     except Exception:
         log.exception("mood detection failed (non-fatal)")
 
+    decision = await voice_service.for_pending(
+        message=text, transcript=session_context, mood=per_message,
+    )
     result = await process_answer(
         question=active_question,
         answer=text,
@@ -92,6 +97,7 @@ async def process_probe_answer(
         session_context=session_context,
         metadata=metadata or current.question_metadata,
         mood=per_message,
+        mask=decision["mask"],
     )
     apply_processed(
         result,
@@ -106,10 +112,12 @@ async def process_probe_answer(
 
     reaction = str(result.get("reaction") or "").strip() or "Я услышал тебя."
     new_q_num = vault.next_q_num()
-    session.set_question(reaction, active_domain, q_num=new_q_num)
+    reaction_metadata = {"voice": decision}
+    session.set_question(reaction, active_domain, q_num=new_q_num, metadata=reaction_metadata)
     return ReactionPayload(
         q_num=new_q_num,
         domain=active_domain,
         text=reaction,
         reply_to_user_message_id=message_id,
+        metadata=reaction_metadata,
     )

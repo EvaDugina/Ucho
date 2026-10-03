@@ -82,7 +82,7 @@ def test_removed_message_counter_is_not_saved(as_user, counter):
 
 
 @pytest.mark.asyncio
-async def test_about_synthesizes_then_presents_and_marks_atomically(as_user, monkeypatch):
+async def test_about_synthesizes_neutral_profile_and_marks_atomically(as_user, monkeypatch):
     item = _record()[0]
     calls = []
 
@@ -90,22 +90,17 @@ async def test_about_synthesizes_then_presents_and_marks_atomically(as_user, mon
         calls.append(("synthesize", current, pending[0]["id"]))
         return "```markdown\n# Внутренний профиль\n\nПоследователен.\n```"
 
-    async def present(profile):
-        calls.append(("present", profile))
-        return "Я вижу в тебе последовательность."
-
     monkeypatch.setattr(about_service.llm, "synthesize_about", synthesize)
-    monkeypatch.setattr(about_service.llm, "about_present", present)
-    spoken, profile, version = await about_service.refresh_and_present(
+    spoken, profile, version = await about_service.refresh_profile(
         at=datetime(2026, 7, 27, 12, 30, 0)
     )
-    assert spoken.startswith("Я вижу")
+    assert spoken == ""
     assert about.profile_body(profile) == "# Внутренний профиль\n\nПоследователен."
     assert about.has_profile_metadata(profile)
     assert "Учтено сообщений:" not in profile
     assert "updated:" not in profile
     assert version == "2026-07-27_12-30-00"
-    assert [call[0] for call in calls] == ["synthesize", "present"]
+    assert [call[0] for call in calls] == ["synthesize"]
     assert not about.pending_deltas()
     store = about._load_store()
     saved = next(row for row in store["items"] if row["id"] == item["id"])
@@ -126,13 +121,8 @@ async def test_existing_fenced_profile_is_presented_without_new_version(as_user,
     original = f"```markdown\n{profile}\n```\n"
     about.path().write_text(original, encoding="utf-8")
 
-    async def present(value):
-        assert value == about.localize_profile_metadata(profile)
-        return "Я вижу твой стиль."
-
-    monkeypatch.setattr(about_service.llm, "about_present", present)
-    spoken, returned, version = await about_service.refresh_and_present()
-    assert spoken == "Я вижу твой стиль."
+    spoken, returned, version = await about_service.refresh_profile()
+    assert spoken == ""
     assert returned == about.localize_profile_metadata(profile)
     assert version is None
     assert about.path().read_text(encoding="utf-8") == original
@@ -156,19 +146,15 @@ async def test_no_pending_does_not_rewrite_profile_or_evidence(as_user, monkeypa
         return {"register": "книжный", "tone": "спокойный", "openness": 4,
                 "provocation_tolerance": None, "profile": "Не подменять исходный текст."}
 
-    async def present(profile):
-        return "Я вижу твой стиль."
-
     monkeypatch.setattr(about_service.llm, "_chat_json", chat)
-    monkeypatch.setattr(about_service.llm, "about_present", present)
     at = datetime(2026, 9, 19, 22, 30, tzinfo=timezone.utc)
-    _, profile, version = await about_service.refresh_and_present(at=at)
+    _, profile, version = await about_service.refresh_profile(at=at)
     assert version is None
     assert about.profile_body(profile) == "### Манера речи\nПрежний подробный текст."
     assert "updated:" not in profile
     assert "Учтено сообщений:" not in profile
     assert about.deltas_path().read_bytes() == before_deltas
-    _, repeated, second_version = await about_service.refresh_and_present(at=at)
+    _, repeated, second_version = await about_service.refresh_profile(at=at)
     assert repeated == profile
     assert second_version is None
     assert calls == []
@@ -183,7 +169,7 @@ async def test_about_failure_does_not_mark_or_create_version(as_user, monkeypatc
 
     monkeypatch.setattr(about_service.llm, "synthesize_about", fail)
     with pytest.raises(LLMError):
-        await about_service.refresh_and_present()
+        await about_service.refresh_profile()
     assert about.pending_deltas()[0]["id"] == item["id"]
     assert list(about.versions_dir().glob("*.md")) == []
 

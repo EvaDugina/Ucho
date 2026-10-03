@@ -192,25 +192,6 @@ async def test_about_synthesis_returns_validated_metadata_and_unwrapped_markdown
 
 
 @pytest.mark.asyncio
-async def test_about_presentation_uses_judas_voice_and_fences_profile(monkeypatch):
-    captured = {}
-
-    async def chat(task, messages, temperature=0.6):
-        captured["messages"] = messages
-        return "Я вижу, как ты уточняешь свою мысль."
-
-    monkeypatch.setattr(llm, "_chat_text", chat)
-    result = await llm.about_present("Наблюдение из профиля")
-
-    assert "Ты — Иуда Искариот" in captured["messages"][0]["content"]
-    assert "Твой путь с человеком напротив происходит" in captured["messages"][0]["content"]
-    assert "учител" not in captured["messages"][0]["content"].lower()
-    assert "Наблюдение из профиля" not in captured["messages"][0]["content"]
-    assert "<<<INTERNAL_PROFILE" in captured["messages"][1]["content"]
-    assert result.startswith("Я вижу")
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("changes", [
     {"openness": 6}, {"openness": True}, {"provocation_tolerance": "unknown"},
     {"profile": ""}, {"register": ["книжный"]},

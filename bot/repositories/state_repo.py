@@ -35,6 +35,22 @@ def _save_state(state: dict) -> None:
     atomic_write_json(layout.state_file(), state)
 
 
+def followup_voice(q_num: int, next_date: str) -> dict:
+    pending = _load_state().get("pending_followup_voice")
+    if (isinstance(pending, dict) and pending.get("q_num") == q_num
+            and pending.get("next_date") == next_date):
+        return pending
+    return {}
+
+
+def save_followup_voice(q_num: int, next_date: str, mood: str, decision: dict) -> None:
+    state = _load_state()
+    state["pending_followup_voice"] = {
+        "q_num": q_num, "next_date": next_date, "mood": mood, "decision": decision,
+    }
+    _save_state(state)
+
+
 def next_q_num() -> int:
     state = _load_state()
     try:
@@ -198,6 +214,7 @@ def mark_unanswered_followup_sent(
     except (TypeError, ValueError):
         return False
     state["unanswered_followup_sent_q_num"] = int(q_num)
+    state.pop("pending_followup_voice", None)
     if isinstance(sent_at, datetime):
         state["unanswered_followup_sent_at"] = sent_at.isoformat(timespec="seconds")
     elif isinstance(sent_at, str) and sent_at:

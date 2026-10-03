@@ -148,13 +148,13 @@ async def test_communication_and_about_are_independent(as_user, monkeypatch):
 
     monkeypatch.setattr(communication, "current_guidance", forbidden)
 
-    async def chat_text(task, messages, temperature=0.6):
-        assert task == "about"
-        assert "COMMUNICATION_GUIDANCE" not in messages[1]["content"]
-        return "Я вижу тебя."
+    from bot import about
+    from bot.services import about_service
 
-    monkeypatch.setattr(llm, "_chat_text", chat_text)
-    assert await llm.about_present("Профиль человека") == "Я вижу тебя."
+    about.save_synthesis("Профиль человека", [])
+    notice, profile, _ = await about_service.refresh_profile()
+    assert "Профиль человека" in profile
+    assert notice == ""
 
 
 @pytest.mark.asyncio

@@ -43,3 +43,15 @@ def as_user() -> int:
     userctx.set_user(uid)
     vault.ensure_layout()
     return uid
+
+
+@pytest.fixture(autouse=True)
+def offline_mask_selector(monkeypatch):
+    """Сервисные тесты не обращаются к сети; выборщик LLM проверяется отдельно."""
+    from bot.services import voice_service
+    from bot.voice import MaskProposal
+
+    async def select(**kwargs):
+        return MaskProposal(mask="lunar", reason="insufficient_context", evidence="")
+
+    monkeypatch.setattr(voice_service, "select_mask", select)

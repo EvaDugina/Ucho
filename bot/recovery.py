@@ -10,7 +10,7 @@ from . import about, mood_file, moods, ratelimit, session, session_log, userctx,
 from .errors import LLMError
 from .llm import classify_mood, process_answer
 from .middleware import is_private_user_chat
-from .services import conversation_service, note_service, session_messages
+from .services import conversation_service, note_service, session_messages, voice_service
 from .services.answer_service import apply_processed
 from .validation import MAX_USER_TEXT, safe_user_text
 
@@ -82,6 +82,9 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
     except Exception:
         log.warning("mood recovery unavailable uid=%s; previous mood retained", uid)
     try:
+        decision = await voice_service.for_pending(
+            message=text, transcript=transcript, mood=classified,
+        )
         result = await process_answer(
             question=question,
             answer=text,
@@ -89,6 +92,7 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
             session_context=transcript,
             metadata=event.get("metadata") if isinstance(event.get("metadata"), dict) else None,
             mood=classified,
+            mask=decision["mask"],
         )
         apply_processed(
             result,
@@ -108,7 +112,8 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
     current.pending_answer_event_id = None
     reaction = str(result.get("reaction") or "").strip() or "Я вижу твоё сообщение."
     reaction_q_num = vault.next_q_num()
-    session.set_question(reaction, domain, q_num=reaction_q_num)
+    metadata = {"voice": decision}
+    session.set_question(reaction, domain, q_num=reaction_q_num, metadata=metadata)
     session.persist()
     try:
         await session_messages.send_question(
@@ -119,6 +124,7 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
             text=reaction,
             plain=True,
             reply_to_message_id=event.get("telegram_message_id"),
+            metadata=metadata,
         )
     except Exception:
         log.exception("failed to send recovered reaction uid=%s", uid)
@@ -175,6 +181,7 @@ async def _send_payload(
         text=payload.text,
         plain=True,
         reply_to_message_id=payload.reply_to_user_message_id,
+        metadata=payload.metadata,
     )
 
 

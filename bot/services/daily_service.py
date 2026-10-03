@@ -7,7 +7,7 @@ from contextlib import suppress
 
 from aiogram import Bot
 
-from .. import books, communication, session, session_log, userctx, users, vault
+from .. import books, communication, session, session_log, userctx, users, vault, voice
 from ..config import (
     DAILY_INTERVAL_MAX_DAYS,
     DAILY_INTERVAL_MIN_DAYS,
@@ -16,6 +16,8 @@ from ..config import (
 )
 from ..errors import LLMError
 from ..llm import UNANSWERED_MOODS, ask_next, generate_unanswered_followup
+from ..repositories import state_repo
+from . import voice_service
 from .session_messages import send_plain_session_message, send_question
 
 log = logging.getLogger(__name__)
@@ -44,16 +46,28 @@ async def _send_unanswered_followup(
     previous: dict,
     next_question_date: str,
 ) -> bool:
-    mood = random.choice(UNANSWERED_MOODS)
     last_user_session = session_log.latest_user_session_transcript(
         min_chars=4,
         max_chars=24_000,
     )
     try:
+        q_num = int(previous["q_num"])
+        pending = state_repo.followup_voice(q_num, next_question_date)
+        decision = pending.get("decision")
+        mood = pending.get("mood")
+        if not voice.valid_decision(decision) or mood not in UNANSWERED_MOODS:
+            mask, replies = voice.snapshot(session_log.session_events(str(previous["session_id"])))
+            mood = random.choice(UNANSWERED_MOODS)
+            decision = await voice_service.choose(
+                "unanswered", transcript=last_user_session, current=mask, replies=replies,
+                task_context={"question": str(previous["text"]), "motive": mood},
+            )
+            state_repo.save_followup_voice(q_num, next_question_date, mood, decision)
         text = await generate_unanswered_followup(
             unanswered_question=str(previous["text"]),
             last_user_session=last_user_session,
             mood=mood,
+            mask=decision["mask"],
         )
         await send_plain_session_message(
             bot,
@@ -66,6 +80,7 @@ async def _send_unanswered_followup(
             metadata={
                 "source": "scheduled_unanswered_followup",
                 "mood": mood,
+                "voice": decision,
                 "next_question_date": next_question_date,
                 "unanswered_q_num": previous.get("q_num"),
                 "unanswered_session_id": previous.get("session_id"),
@@ -120,9 +135,14 @@ async def _send_next_question(bot: Bot, chat_id: int, domain: str | None = None)
         await bot.send_chat_action(chat_id, "typing")
 
     try:
+        decision = await voice_service.choose(
+            "ask", transcript=session_log.latest_user_session_transcript(max_chars=8_000),
+            task_context={"domain": selected_domain},
+        )
         result = await ask_next(
             domain=selected_domain,
             hint=None,
+            mask=decision["mask"],
         )
     except LLMError:
         log.warning("daily ask_next LLM error; user reply suppressed")
@@ -135,7 +155,7 @@ async def _send_next_question(bot: Bot, chat_id: int, domain: str | None = None)
         question,
         domain=selected_domain,
         q_num=q_num,
-        metadata={"source": "daily", "topic": selected_domain},
+        metadata={"source": "daily", "topic": selected_domain, "voice": decision},
     )
     current.main_question = question
     session.persist()
@@ -145,7 +165,7 @@ async def _send_next_question(bot: Bot, chat_id: int, domain: str | None = None)
         q_num=q_num,
         domain=selected_domain,
         text=question,
-        metadata={"source": "daily", "topic": selected_domain},
+        metadata={"source": "daily", "topic": selected_domain, "voice": decision},
     )
     books.expire_pending_reminder()
     return q_num

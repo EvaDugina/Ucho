@@ -102,7 +102,7 @@ async def test_other_model_success_does_not_rearm_billing_alert(monkeypatch):
     monkeypatch.setattr(
         llm, "_models_for", lambda task: ("primary",) if task == "ask" else ("other",),
     )
-    _stub_client(monkeypatch, [_api_error(402), _reply("Другой ответ"), _api_error(402)])
+    _stub_client(monkeypatch, [_api_error(402), _reply('{"reply": "Другой ответ"}'), _api_error(402)])
     sent = []
 
     async def notify():
@@ -111,7 +111,7 @@ async def test_other_model_success_does_not_rearm_billing_alert(monkeypatch):
     llm.set_billing_notifier(notify)
     with pytest.raises(LLMError):
         await llm._chat_json("ask", [])
-    assert await llm._chat_text("about", []) == "Другой ответ"
+    assert await llm._chat_json("about", []) == {"reply": "Другой ответ"}
     with pytest.raises(LLMError):
         await llm._chat_json("ask", [])
     assert sent == ["alert"]
@@ -120,14 +120,14 @@ async def test_other_model_success_does_not_rearm_billing_alert(monkeypatch):
 @pytest.mark.asyncio
 async def test_successful_fallback_does_not_alert(monkeypatch):
     monkeypatch.setattr(llm, "_models_for", lambda task: ("primary", "fallback"))
-    _stub_client(monkeypatch, [_api_error(402), _reply("Ответ запасной модели")])
+    _stub_client(monkeypatch, [_api_error(402), _reply('{"reply": "Ответ запасной модели"}')])
     sent = []
 
     async def notify():
         sent.append("alert")
 
     llm.set_billing_notifier(notify)
-    assert await llm._chat_text("about", []) == "Ответ запасной модели"
+    assert await llm._chat_json("about", []) == {"reply": "Ответ запасной модели"}
     assert sent == []
 
 
@@ -143,10 +143,10 @@ async def test_rate_limit_is_not_billing_but_insufficient_quota_is(monkeypatch):
 
     llm.set_billing_notifier(notify)
     with pytest.raises(LLMError):
-        await llm._chat_text("about", [])
+        await llm._chat_json("about", [])
     assert sent == []
     with pytest.raises(LLMError):
-        await llm._chat_text("about", [])
+        await llm._chat_json("about", [])
     assert sent == ["alert"]
 
 

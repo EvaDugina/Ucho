@@ -85,14 +85,9 @@ async def test_failed_mood_keeps_files_and_about_presentation(as_user, monkeypat
     async def fail(*args, **kwargs):
         raise LLMError("offline")
 
-    async def present(*args):
-        return "Я вижу твой стиль."
-
     monkeypatch.setattr(llm, "classify_mood", fail)
-    monkeypatch.setattr(llm, "about_present", present)
-    spoken, profile, version = await about_service.refresh_and_present()
-    assert "Я вижу твой стиль." in spoken
-    assert "не удалось обновить" in spoken
+    spoken, profile, version = await about_service.refresh_profile()
+    assert "Не удалось обновить" in spoken
     assert "Кратко." in profile and version is None
     assert mood_file.path().read_bytes() == previous
     assert not list((vault.mood_dir() / "events").glob("*.jsonl"))

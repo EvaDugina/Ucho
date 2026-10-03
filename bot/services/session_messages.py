@@ -76,6 +76,7 @@ async def send_question(
             domain=domain,
             metadata=metadata,
         )
+        session.voice_sent(metadata)
     return sent
 
 
@@ -103,4 +104,7 @@ async def send_plain_session_message(
         domain=domain,
         metadata=metadata,
     )
+    current = session.get()
+    if current is not None and current.id == session_id:
+        session.voice_sent(metadata)
     return sent

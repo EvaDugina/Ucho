@@ -5,13 +5,14 @@ import asyncio
 import json
 import logging
 import uuid
+from contextvars import copy_context
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from . import session_log, userctx
+from . import session_log, userctx, voice
 from .atomic import atomic_write_json
 from .config import DAILY_TZ, VAULT_PATH
 
@@ -63,6 +64,9 @@ class Session:
     message_ids: list[int] = field(default_factory=list)
     mood_trajectory: list[dict] = field(default_factory=list)
     question_metadata: dict = field(default_factory=dict)
+    voice_mask: str = "lunar"
+    voice_replies: int = 0
+    pending_voice: Optional[dict] = None
 
     def record_mood(self, per_msg: dict) -> None:
         if isinstance(per_msg, dict) and per_msg:
@@ -88,6 +92,10 @@ class Session:
         valid = set(cls.__dataclass_fields__)
         clean = {key: value for key, value in data.items() if key in valid}
         current = cls(**clean)
+        if not isinstance(current.voice_mask, str) or current.voice_mask not in voice.MASKS:
+            current.voice_mask = "lunar"
+        if type(current.voice_replies) is not int or current.voice_replies < 0:
+            current.voice_replies = 0
         if not session_log.SESSION_ID_RE.fullmatch(current.id):
             raise ValueError("unsafe session id")
         return current
@@ -122,6 +130,23 @@ def persist() -> None:
     _persist()
 
 
+def persist_required() -> None:
+    current = get()
+    if userctx.current_uid() is None or current is None:
+        raise ValueError("no current user session")
+    atomic_write_json(_session_file(), current.to_dict())
+
+
+def voice_sent(metadata: dict | None) -> None:
+    current = get()
+    decision = (metadata or {}).get("voice")
+    if current is not None and voice.valid_decision(decision):
+        current.voice_mask = decision["mask"]
+        current.voice_replies = decision["replies"]
+        current.pending_voice = None
+        _persist()
+
+
 def restore_all() -> list[tuple[int, Session]]:
     restored: list[tuple[int, Session]] = []
     users_dir = VAULT_PATH / "users"
@@ -140,6 +165,11 @@ def restore_all() -> list[tuple[int, Session]]:
         try:
             current = Session.from_dict(json.loads(path.read_text(encoding="utf-8")))
             uid = int(directory.name)
+            context = copy_context()
+            context.run(userctx.set_user, uid)
+            events = context.run(session_log.session_events, current.id)
+            if events:
+                current.voice_mask, current.voice_replies = voice.snapshot(events)
             _active[uid] = current
             restored.append((uid, current))
         except Exception:
@@ -154,7 +184,7 @@ def get() -> Optional[Session]:
 
 def start(domain: Optional[str] = None) -> Session:
     uid = userctx.current_uid()
-    current = Session(domain=domain, id=uuid.uuid4().hex)
+    current = Session(domain=domain, id=uuid.uuid4().hex, voice_mask="")
     if uid is not None:
         _active[uid] = current
     _persist()
@@ -202,6 +232,7 @@ def resume(session_id: str) -> Optional[Session]:
         message_ids=session_log.message_ids(session_id)[-50:],
         question_metadata=dict(last.get("metadata") or {}),
     )
+    current.voice_mask, current.voice_replies = voice.snapshot(events)
     uid = userctx.current_uid()
     if uid is not None:
         _active[uid] = current

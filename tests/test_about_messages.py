@@ -56,22 +56,21 @@ def test_fenced_profile_still_formats_metadata_and_headings():
 
 
 @pytest.mark.asyncio
-async def test_about_sends_full_profile_after_spoken_summary(as_user, monkeypatch):
+async def test_about_sends_only_full_neutral_profile(as_user, monkeypatch):
     sent = []
 
     async def refresh(*, at):
-        return "Я вижу главное.", "### Манера речи\nПолное описание.", None
+        return "", "### Манера речи\nПолное описание.", None
 
     async def answer(text, **kwargs):
         sent.append((text, kwargs))
 
-    monkeypatch.setattr(handlers.about_service, "refresh_and_present", refresh)
+    monkeypatch.setattr(handlers.about_service, "refresh_profile", refresh)
     message = SimpleNamespace(date=datetime(2026, 9, 19), answer=answer)
     await handlers.cmd_about(message)
 
-    assert len(sent) == 2
-    assert sent[0] == ("Я вижу главное.", {"parse_mode": "HTML"})
-    assert sent[1][0].startswith("<b>Полная версия описания</b>")
-    assert "<b>Манера речи</b>" in sent[1][0]
-    assert "Полное описание." in sent[1][0]
-    assert sent[1][1] == {"parse_mode": "HTML"}
+    assert len(sent) == 1
+    assert sent[0][0].startswith("<b>Полная версия описания</b>")
+    assert "<b>Манера речи</b>" in sent[0][0]
+    assert "Полное описание." in sent[0][0]
+    assert sent[0][1] == {"parse_mode": "HTML"}
