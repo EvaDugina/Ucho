@@ -314,56 +314,8 @@ def find_session_by_message_id(message_id: int) -> str | None:
     return None
 
 
-def find_question_by_q_num(q_num: int) -> dict | None:
-    target = int(q_num)
-    fallback: dict | None = None
-    for e in reversed(iter_events()):
-        if e.get("role") != "assistant" or e.get("q_num") != target:
-            continue
-        if e.get("kind") == "reminder":
-            continue
-        if e.get("kind") != "question" and fallback is None:
-            fallback = e
-            continue
-        if e.get("kind") != "question":
-            continue
-        return {
-            "message_id": e.get("telegram_message_id"),
-            "q_num": target,
-            "text": question_field_text(e),
-            "domain": e.get("domain") or "",
-            "answered": _is_answered(target),
-            "ts": e.get("ts"),
-            "session_id": e.get("session_id"),
-        }
-    if fallback is not None:
-        return {
-            "message_id": fallback.get("telegram_message_id"),
-            "q_num": target,
-            "text": question_field_text(fallback),
-            "domain": fallback.get("domain") or "",
-            "answered": _is_answered(target),
-            "ts": fallback.get("ts"),
-            "session_id": fallback.get("session_id"),
-        }
-    return None
-
-
 def question_field_text(event: dict | None) -> str:
     """Текст вопроса или реакции, служащий якорем следующего ответа."""
     if not isinstance(event, dict):
         return ""
     return str(event.get("text") or "")
-
-
-def _is_answered(q_num: object) -> bool:
-    if q_num is None:
-        return False
-    try:
-        target = int(q_num)
-    except (TypeError, ValueError):
-        return False
-    for e in iter_events():
-        if e.get("role") == "user" and e.get("q_num") == target and (e.get("text") or "").strip():
-            return True
-    return False

@@ -10,6 +10,7 @@ import pytest
 from bot import diary, handlers, llm, session, session_log, userctx, vault
 from bot.errors import LLMError
 from bot.services import deletion_service, diary_delivery
+from bot.services.session_messages import TG_MSG_LIMIT
 
 SUNDAY = datetime(2026, 12, 13, 10, tzinfo=diary.MOSCOW)
 
@@ -268,3 +269,18 @@ async def test_mirror_rewrites_uninvited_question(as_user, monkeypatch):
     monkeypatch.setattr(diary.about_service, "refresh_profile", AsyncMock(return_value=("", "", None)))
     assert "?" not in await diary.mirror()
     assert model.await_args.args[1]["draft_to_rewrite"] == "О чём ты думаешь?"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("report", [
+    "В начале недели было принято решение.",
+    "В начале недели. " * 190 + "\n\n" + "Позже появились новые обстоятельства. " * 145,
+])
+async def test_mirror_sends_complete_report(as_user, monkeypatch, report):
+    monkeypatch.setattr(diary, "mirror", AsyncMock(return_value=report))
+    send = AsyncMock()
+    await handlers.cmd_mirror(SimpleNamespace(answer=send))
+    chunks = [call.args[0] for call in send.await_args_list]
+    assert "".join(chunks) == report
+    assert all(0 < len(chunk) <= TG_MSG_LIMIT for chunk in chunks)
+    assert (len(chunks) > 1) == (len(report) > TG_MSG_LIMIT)
