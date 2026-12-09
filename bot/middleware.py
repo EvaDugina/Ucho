@@ -1,4 +1,4 @@
-"""Гейт whitelist, request-scoped user и privacy-disclaimer."""
+"""Личный чат владельца и request-scoped user."""
 from __future__ import annotations
 
 import logging
@@ -10,14 +10,6 @@ from aiogram.types import CallbackQuery, Message, TelegramObject
 from . import userctx, users
 
 log = logging.getLogger(__name__)
-
-_CONSENT_TEXT = (
-    "Это личный бот-собеседник. Он хранит дословный журнал твоих разговоров, "
-    "производный анализ настроения и черт личности в базе владельца. Книги лежат "
-    "в общей библиотеке для всех доверенных пользователей. Текст для анализа "
-    "передаётся подключённой LLM. Доступ к базе есть у владельца бота. "
-    "Продолжая пользоваться, ты соглашаешься. Команды — /help."
-)
 
 
 def is_private_user_chat(event: Message | CallbackQuery, uid: int) -> bool:
@@ -32,12 +24,7 @@ def is_private_user_chat(event: Message | CallbackQuery, uid: int) -> bool:
 
 
 class AccessMiddleware(BaseMiddleware):
-    """Гейт доступа + установка request-scoped пользователя.
-
-    На КАЖДЫЙ update (message/callback): берёт user_id, проверяет whitelist
-    и личный чат отправителя (иначе молча роняем), выставляет userctx
-    (per-user маршрутизация данных), один раз показывает disclaimer гостям.
-    """
+    """Принимать сообщения и callback только в личном чате владельца."""
 
     async def __call__(self, handler, event: TelegramObject, data: dict):
         user = data.get("event_from_user")
@@ -69,12 +56,4 @@ class AccessMiddleware(BaseMiddleware):
             )
         elif isinstance(event, CallbackQuery):
             log.info("incoming callback: uid=%s data=%s", uid, event.data or "")
-        # Disclaimer один раз для гостей (не владельца).
-        if not users.is_owner(uid) and not users.has_consent(uid):
-            try:
-                await event.bot.send_message(uid, _CONSENT_TEXT)
-            except Exception:
-                log.exception("failed to send consent disclaimer to %s", uid)
-            else:
-                users.set_consent(uid)
         return await handler(event, data)

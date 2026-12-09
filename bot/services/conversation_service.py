@@ -6,6 +6,7 @@ from dataclasses import dataclass, field
 
 from .. import about, mood_file, moods, session, session_log, vault
 from ..config import DOMAINS
+from ..errors import VaultError
 from ..llm import classify_mood, process_answer
 from . import voice_service
 from .answer_service import apply_processed
@@ -37,6 +38,7 @@ async def process_probe_answer(
     q_num: int | None = None,
     session_context_snapshot: str | None = None,
     event_kind: str = "answer",
+    raw_event_id: str | None = None,
     metadata: dict | None = None,
 ) -> ReactionPayload | None:
     current = session.get()
@@ -49,18 +51,23 @@ async def process_probe_answer(
         active_q_num = vault.next_q_num()
     active_question = question if question is not None else current.last_question
     active_domain = real_domain(domain_hint) or real_domain(current.last_domain) or "everyday"
-    event = session_log.append_required(
-        session_id=current.id,
-        role="user",
-        kind=event_kind,
-        text=text,
-        at=at,
-        message_id=message_id,
-        reply_to_message_id=reply_to_message_id,
-        q_num=active_q_num,
-        domain=active_domain,
-        metadata=metadata or current.question_metadata,
-    )
+    if raw_event_id:
+        event = session_log.find_event(raw_event_id)
+        if not event or event.get("session_id") != current.id or event.get("role") != "user" or event["text"] != text:
+            raise VaultError("queued diary entry differs from its raw event")
+    else:
+        event = session_log.append_required(
+            session_id=current.id,
+            role="user",
+            kind=event_kind,
+            text=text,
+            at=at,
+            message_id=message_id,
+            reply_to_message_id=reply_to_message_id,
+            q_num=active_q_num,
+            domain=active_domain,
+            metadata=metadata or current.question_metadata,
+        )
     current.pending_answer_event_id = event["event_id"]
     current.pending_answer = text
     session.persist()

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import html
 import re
+from difflib import SequenceMatcher
 
 MAX_USER_TEXT = 10_000
 MAX_QUESTION_TEXT = 2_000
@@ -49,3 +50,18 @@ def safe_chat_html(text: str) -> str:
         if char in {"\n", "\t"} or (ord(char) >= 0x20 and ord(char) != 0x7F)
     )
     return html.escape(value)
+
+def authored_text(text: str, metadata: dict | None = None) -> str:
+    """Отделить видимые цитаты и известный книжный фрагмент от слов автора."""
+    excerpt = (metadata or {}).get("excerpt")
+    if isinstance(excerpt, str) and excerpt:
+        # Telegram может содержать лишь часть присланной книжной цитаты.
+        tokens = list(re.finditer(r"\w+", text))
+        source = re.findall(r"\w+", excerpt.casefold())
+        matcher = SequenceMatcher(None, [m.group().casefold() for m in tokens], source, autojunk=False)
+        for match in reversed(matcher.get_matching_blocks()):
+            if match.size and (match.size >= 3 or match.size == len(tokens)):
+                first, last = tokens[match.a], tokens[match.a + match.size - 1]
+                text = text[:first.start()] + " " + text[last.end():]
+    text = re.sub(r'«[^»]*»|“[^”]*”|"[^"\n]*"|^\s*>[^\n]*', " ", text, flags=re.MULTILINE)
+    return text.strip() if re.search(r"\w", text) else ""

@@ -4,7 +4,6 @@ from __future__ import annotations
 import pytest
 
 from bot import communication, llm, session_log, userctx, vault
-from bot.services import daily_service
 
 
 def _user_message(session_id: str, text: str) -> None:
@@ -33,7 +32,7 @@ async def test_communication_versions_only_new_user_messages(as_user, monkeypatc
         return ["Задавать прямые вопросы без длинного вступления."]
 
     monkeypatch.setattr(llm, "synthesize_communication", synthesize)
-    first = await communication.refresh_before_daily()
+    first = await communication.refresh_for_report()
     paths = sorted(communication.directory().glob("общение_*.md"))
     assert len(paths) == 1
     assert paths[0].name.startswith("общение_")
@@ -43,12 +42,12 @@ async def test_communication_versions_only_new_user_messages(as_user, monkeypatc
     assert "Пожалуйста, спрашивай прямо." in seen[0][1]
     assert "Без длинных вступлений." in seen[0][1]
 
-    assert await communication.refresh_before_daily() == first
+    assert await communication.refresh_for_report() == first
     assert len(seen) == 1
     assert len(list(communication.directory().glob("общение_*.md"))) == 1
 
     _user_message("conversation-one", "Теперь начни с короткого контекста.")
-    second = await communication.refresh_before_daily()
+    second = await communication.refresh_for_report()
     assert "Теперь начни" in seen[1][1]
     assert "Пожалуйста, спрашивай прямо." not in seen[1][1]
     assert first in seen[1][0]
@@ -56,7 +55,7 @@ async def test_communication_versions_only_new_user_messages(as_user, monkeypatc
     assert len(list(communication.directory().glob("общение_*.md"))) == 2
     assert paths[0].read_text(encoding="utf-8") == first
 
-    await communication.refresh_before_daily(rebuild_all=True)
+    await communication.refresh_for_report(rebuild_all=True)
     assert "Пожалуйста, спрашивай прямо." in seen[2][1]
     assert seen[2][0] == ""
     assert len(list(communication.directory().glob("общение_*.md"))) == 3
@@ -72,7 +71,7 @@ async def test_failed_analysis_keeps_new_messages_for_retry(as_user, monkeypatch
 
     monkeypatch.setattr(llm, "synthesize_communication", broken)
     with pytest.raises(RuntimeError):
-        await communication.refresh_before_daily()
+        await communication.refresh_for_report()
     assert not list(communication.directory().glob("общение_*.md"))
 
     captured = []
@@ -82,25 +81,8 @@ async def test_failed_analysis_keeps_new_messages_for_retry(as_user, monkeypatch
         return ["Отвечать спокойным тоном."]
 
     monkeypatch.setattr(llm, "synthesize_communication", working)
-    await communication.refresh_before_daily()
+    await communication.refresh_for_report()
     assert "Говори со мной спокойнее." in captured[0]
-
-
-@pytest.mark.asyncio
-async def test_daily_question_waits_for_communication_analysis(as_user, monkeypatch):
-    monkeypatch.setattr(daily_service.users, "is_allowed", lambda uid: True)
-    monkeypatch.setattr(daily_service.vault, "daily_question_due", lambda *args: True)
-
-    async def broken():
-        raise RuntimeError("analysis unavailable")
-
-    async def forbidden(*args, **kwargs):
-        raise AssertionError("question generation must wait")
-
-    monkeypatch.setattr(communication, "refresh_before_daily", broken)
-    monkeypatch.setattr(daily_service, "ask_next", forbidden)
-    assert await daily_service.send_daily_question(object(), as_user) is False
-    assert vault.last_daily_record() == {}
 
 
 @pytest.mark.asyncio
@@ -168,11 +150,11 @@ async def test_long_new_session_is_analyzed_in_full(as_user, monkeypatch, approv
         return ["Говорить по существу."]
 
     monkeypatch.setattr(llm, "synthesize_communication", synthesize)
-    await communication.refresh_before_daily()
+    await communication.refresh_for_report()
     assert len(chunks) == 2
     assert "Начало." in chunks[0]
     assert "Конец." in chunks[-1]
-    assert await communication.refresh_before_daily()
+    assert await communication.refresh_for_report()
     assert len(chunks) == 2
 
 
@@ -184,14 +166,14 @@ async def test_communication_files_are_per_user(as_user, monkeypatch, approve_pe
         return ["Отвечать кратко."]
 
     monkeypatch.setattr(llm, "synthesize_communication", synthesize)
-    await communication.refresh_before_daily()
+    await communication.refresh_for_report()
     first_path = communication._latest_path()
 
     userctx.set_user(as_user + 100_000)
     vault.ensure_layout()
     assert communication.current_guidance() == ""
     _user_message("second-user-session", "Мне нужен подробный ответ.")
-    await communication.refresh_before_daily()
+    await communication.refresh_for_report()
     assert communication._latest_path() != first_path
     userctx.set_user(as_user)
     assert communication._latest_path() == first_path
@@ -210,7 +192,7 @@ async def test_persona_review_uses_persona_as_rule_not_candidate(as_user, monkey
     assert result == ["Говорить сдержанно, сохраняя голос Моны Лизы."]
     assert captured["task"] == "communication"
     assert "Ты — Мона Лиза" in captured["system"]
-    assert "не отключает их" in captured["system"]
+    assert "Вопросы задаются по команде" in captured["system"]
     assert "Говори как нейтральный бот." not in captured["system"]
     assert "<<<CANDIDATE_RULES" in captured["user"]
 
@@ -228,7 +210,7 @@ async def test_only_persona_checked_rules_are_saved(as_user, monkeypatch):
 
     monkeypatch.setattr(llm, "synthesize_communication", synthesize)
     monkeypatch.setattr(llm, "validate_communication_rules", correct)
-    content = await communication.refresh_before_daily()
+    content = await communication.refresh_for_report()
     assert "сохраняя голос Моны Лизы" in content
     assert "Говорить как нейтральный помощник" not in content
 
@@ -239,5 +221,5 @@ async def test_only_persona_checked_rules_are_saved(as_user, monkeypatch):
 
     monkeypatch.setattr(llm, "validate_communication_rules", broken)
     with pytest.raises(RuntimeError):
-        await communication.refresh_before_daily()
+        await communication.refresh_for_report()
     assert len(list(communication.directory().glob("общение_*.md"))) == 1

@@ -23,6 +23,7 @@ from aiogram.types import (
 
 from . import (
     books,
+    diary,
     ratelimit,
     session,
     session_log,
@@ -35,19 +36,16 @@ from .config import BOOK_UPLOAD_MAX_BYTES, DOMAINS, UPLOAD_PENDING_SECONDS
 from .errors import LLMError, VaultError
 from .llm import ask_book_question, ask_next
 from .services import (
-    about_messages,
-    about_service,
     conversation_service,
     deletion_service,
     note_service,
     session_messages,
     voice_service,
 )
-from .validation import MAX_USER_TEXT, safe_chat_html, safe_user_text
+from .validation import MAX_USER_TEXT, safe_user_text
 
 log = logging.getLogger(__name__)
 router = Router()
-admin_router = Router()
 
 LETA_CHAT_PURGE_DELAY_SECONDS = 0.08
 SEA_PAGE_SIZE = 8
@@ -116,12 +114,11 @@ async def _process_current_text(
     *,
     event_kind: str = "answer",
     metadata: dict | None = None,
-    pending_reminder: dict | None = None,
 ) -> None:
     uid = userctx.current_uid()
     if ratelimit.is_inflight(uid):
-        if pending_reminder is not None or not session.has_pending(session.get()):
-            await message.answer(ratelimit.BUSY_MESSAGE)
+        if not session.has_pending(session.get()):
+            await _ingest_note(message, clean, source="plain_text")
             return
         session.enqueue_answer(
             clean,
@@ -131,19 +128,13 @@ async def _process_current_text(
                 message.reply_to_message.message_id if message.reply_to_message else None
             ),
             source=event_kind,
+            metadata=metadata,
         )
         await message.answer(ratelimit.BUSY_MESSAGE)
         return
-    if not ratelimit.try_acquire(uid):
-        await message.answer(ratelimit.BUSY_MESSAGE)
-        return
+    acquired = ratelimit.try_acquire(uid)
     try:
         async with session.lock_for(uid):
-            effective_pending = pending_reminder
-            if effective_pending is None and message.reply_to_message is None:
-                effective_pending = books.pending_reminder()
-            if effective_pending is not None:
-                await _open_book_reminder()
             payload = await conversation_service.process_probe_answer(
                 clean,
                 message_id=message.message_id,
@@ -161,7 +152,8 @@ async def _process_current_text(
         log.warning("process_answer unavailable; pending raw answer kept")
         await _answer_llm_failure(message, exc)
     finally:
-        ratelimit.release(uid)
+        if acquired:
+            ratelimit.release(uid)
 
 
 async def _drain_queued(message: Message) -> None:
@@ -181,7 +173,8 @@ async def _drain_queued(message: Message) -> None:
             domain_hint=item.get("domain"),
             q_num=item.get("origin_q_num"),
             session_context_snapshot=str(item.get("session_context") or ""),
-            event_kind=str(last.get("source") or "answer"),
+            event_kind="note" if last.get("source") == "note" else "answer",
+            raw_event_id=last.get("event_id"),
             metadata=item.get("metadata") if isinstance(item.get("metadata"), dict) else None,
         )
         if payload is not None:
@@ -191,9 +184,12 @@ async def _drain_queued(message: Message) -> None:
 async def _ingest_note(message: Message, clean: str, *, source: str = "ucho") -> None:
     payload = None
     uid = userctx.current_uid()
-    if not ratelimit.try_acquire(uid):
+    if ratelimit.is_inflight(uid) and session.has_pending():
+        session.enqueue_answer(clean, message_id=message.message_id, at=message.date,
+                               source="note", metadata={"source": source})
         await message.answer(ratelimit.BUSY_MESSAGE)
         return
+    acquired = ratelimit.try_acquire(uid)
     try:
         async with session.lock_for(uid):
             payload = await note_service.ingest_note(
@@ -204,11 +200,13 @@ async def _ingest_note(message: Message, clean: str, *, source: str = "ucho") ->
             )
             if payload is not None:
                 await _send_payload(message.bot, message.chat.id, payload)
+            await _drain_queued(message)
     except LLMError as exc:
         log.warning("note analysis unavailable; pending raw note kept")
         await _answer_llm_failure(message, exc)
     finally:
-        ratelimit.release(uid)
+        if acquired:
+            ratelimit.release(uid)
 
 
 async def _generate_question(
@@ -256,7 +254,7 @@ async def _generate_question(
         )
 
 
-def _sea_keyboard(page: int = 0, *, settings: bool = False) -> tuple[str, InlineKeyboardMarkup | None]:
+def _sea_keyboard(page: int = 0) -> tuple[str, InlineKeyboardMarkup | None]:
     library = books.list_books()
     if not library:
         return "Библиотека пока пуста. Добавь книгу через /upload.", None
@@ -267,42 +265,17 @@ def _sea_keyboard(page: int = 0, *, settings: bool = False) -> tuple[str, Inline
     for book in selected:
         book_id = str(book["id"])
         title = str(book.get("title") or book_id)[:42]
-        if settings:
-            marker = "✓" if books.reminder_enabled(book_id) else "○"
-            rows.append(
-                [
-                    InlineKeyboardButton(
-                        text=f"{marker} {title}",
-                        callback_data=f"sea:t:{book_id}:{page}",
-                    )
-                ]
-            )
-        else:
-            rows.append(
-                [InlineKeyboardButton(text=title, callback_data=f"sea:b:{book_id}")]
-            )
+        rows.append([InlineKeyboardButton(text=title, callback_data=f"sea:b:{book_id}")])
     if pages > 1:
         navigation: list[InlineKeyboardButton] = []
-        prefix = "sea:s" if settings else "sea:p"
+        prefix = "sea:p"
         if page > 0:
             navigation.append(InlineKeyboardButton(text="←", callback_data=f"{prefix}:{page - 1}"))
         navigation.append(InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data="sea:no"))
         if page + 1 < pages:
             navigation.append(InlineKeyboardButton(text="→", callback_data=f"{prefix}:{page + 1}"))
         rows.append(navigation)
-    rows.append(
-        [
-            InlineKeyboardButton(
-                text="К списку книг" if settings else "Настройки напоминаний",
-                callback_data=f"sea:p:{page}" if settings else f"sea:s:{page}",
-            )
-        ]
-    )
-    if settings:
-        text = "Книжные напоминания. ✓ — книга участвует в выборе цитат."
-    else:
-        text = "Выбери книгу для разговора:"
-    return text, InlineKeyboardMarkup(inline_keyboard=rows)
+    return "Выбери книгу для разговора:", InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 @router.message(CommandStart())
@@ -311,7 +284,7 @@ async def cmd_start(message: Message) -> None:
         await set_chat_commands(message.bot, message.chat.id, owner=_is_owner(message))
     except Exception:
         log.exception("failed to set commands after /start")
-    text = "Я — Ухо. Задаю вопросы, храню raw-разговор, замечаю настроение и черты. "
+    text = "Я — Лиза. Здесь можно вести дневник. По /mirror я соберу наблюдения по твоим записям. "
     if _is_owner(message):
         text += "Общая библиотека открывается через /sea. "
     await message.answer(text + "Команды — /help.")
@@ -323,22 +296,20 @@ async def cmd_help(message: Message) -> None:
         "<b>Разговор</b>\n"
         "/ask — вопрос по одной из десяти тем\n"
         "/ucho &lt;текст&gt; — свободная заметка\n"
-        "/about — каким я тебя вижу\n"
-        "/pebble — проверить, что я жив"
+        "/mirror — разбор всего дневника\n"
+        "/pebble — проверить, что я жива"
     )
     if _is_owner(message):
         text += (
             "\n\n<b>Книги</b>\n"
             "/upload — загрузить EPUB, FB2, Markdown или TXT до 20 МБ\n"
-            "/sea — библиотека, разговоры и настройки цитат"
+            "/sea — библиотека и книжные разговоры"
         )
     text += (
         "\n\n<b>Данные</b>\n"
         "/leta — удалить активные личные данные (копии хранятся до ротации)\n"
         "/start, /help — начало и эта справка"
     )
-    if _is_owner(message):
-        text += "\n\n<b>Админ</b>\n/adduser &lt;id&gt;, /removeuser &lt;id&gt;, /users"
     await message.answer(text, parse_mode="HTML")
 
 
@@ -415,31 +386,17 @@ async def cmd_ucho(message: Message, command: CommandObject) -> None:
         await _ingest_note(message, clean)
 
 
-@router.message(Command("about"))
-async def cmd_about(message: Message) -> None:
+@router.message(Command("mirror"))
+async def cmd_mirror(message: Message) -> None:
     uid = userctx.current_uid()
-    if not ratelimit.try_acquire(uid):
-        await message.answer(ratelimit.BUSY_MESSAGE)
-        return
     try:
         async with session.lock_for(uid):
-            notice, profile, version = await about_service.refresh_profile(at=message.date)
-            if version:
-                log.info("about synthesized uid=%s version=%s", uid, version)
-            if not profile:
-                await message.answer(
-                    "Пока недостаточно данных. Поговори с ботом через /ask или /ucho."
-                )
-                return
-            if notice:
-                await message.answer(safe_chat_html(notice), parse_mode="HTML")
-            for chunk in about_messages.format_full_profile(profile):
-                await message.answer(chunk, parse_mode="HTML")
+            report = await diary.mirror()
+            for chunk in session_messages.split_for_telegram(report):
+                await message.answer(chunk)
     except LLMError as exc:
-        log.warning("about unavailable; pending deltas unchanged")
+        log.warning("mirror unavailable")
         await message.answer(exc.user_message)
-    finally:
-        ratelimit.release(uid)
 
 
 @router.message(Command("upload"))
@@ -524,21 +481,12 @@ async def cb_sea(callback: CallbackQuery) -> None:
     if action == "no":
         await callback.answer()
         return
-    if action in {"p", "s"}:
+    if action == "p":
         page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        text, keyboard = _sea_keyboard(page, settings=action == "s")
+        text, keyboard = _sea_keyboard(page)
         if callback.message:
             await callback.message.edit_text(text, reply_markup=keyboard)
         await callback.answer()
-        return
-    if action == "t" and len(parts) >= 4:
-        book_id, page_text = parts[2], parts[3]
-        books.set_reminder_enabled(book_id, not books.reminder_enabled(book_id))
-        page = int(page_text) if page_text.isdigit() else 0
-        text, keyboard = _sea_keyboard(page, settings=True)
-        if callback.message:
-            await callback.message.edit_text(text, reply_markup=keyboard)
-        await callback.answer("Настройка сохранена")
         return
     if action != "b" or len(parts) < 3:
         await callback.answer("Неизвестное действие", show_alert=True)
@@ -646,96 +594,6 @@ async def _delete_chat_messages_after_leta(
             await asyncio.sleep(delay)
 
 
-@admin_router.message(Command("adduser"))
-async def cmd_adduser(message: Message, command: CommandObject) -> None:
-    if not _is_owner(message):
-        return
-    try:
-        uid = int((command.args or "").strip())
-    except ValueError:
-        await message.answer("Использование: /adduser <telegram_user_id>")
-        return
-    if uid <= 0 or uid > 10**15:
-        await message.answer("Некорректный id.")
-        return
-    added = users.add_user(uid, by=message.from_user.id)
-    await message.answer(f"Пользователь {uid} {'добавлен' if added else 'уже в списке'}.")
-
-
-@admin_router.message(Command("removeuser"))
-async def cmd_removeuser(message: Message, command: CommandObject) -> None:
-    if not _is_owner(message):
-        return
-    try:
-        uid = int((command.args or "").strip())
-    except ValueError:
-        await message.answer("Использование: /removeuser <telegram_user_id>")
-        return
-    if users.is_owner(uid):
-        await message.answer("Нельзя убрать владельца.")
-        return
-    removed = users.remove_user(uid)
-    await message.answer(
-        f"Пользователь {uid} убран; его данные сохранены."
-        if removed
-        else f"Пользователя {uid} не было в списке."
-    )
-
-
-@admin_router.message(Command("users"))
-async def cmd_users(message: Message) -> None:
-    if not _is_owner(message):
-        return
-    lines = [f"Владелец: {message.from_user.id}", "Доверенные:"]
-    lines.extend(
-        f"• {item.get('id')} (consent {'✓' if item.get('consent') else '—'})"
-        for item in users.list_users()
-    )
-    await message.answer("\n".join(lines))
-
-
-def _reply_targets_pending(message: Message, pending: dict) -> bool:
-    if message.reply_to_message is None:
-        return True
-    try:
-        return int(message.reply_to_message.message_id) == int(pending.get("message_id"))
-    except (TypeError, ValueError):
-        return False
-
-
-async def _open_book_reminder() -> None:
-    consumed = books.consume_pending_reminder()
-    if consumed is None:
-        return
-    current = session.start(domain="knowledge")
-    q_num = vault.next_q_num()
-    excerpt = str(consumed.get("excerpt") or "")
-    metadata = {
-        "source": "book_reminder",
-        "book_id": consumed.get("book_id"),
-        "title": consumed.get("title"),
-        "author": consumed.get("author"),
-        "excerpt": excerpt,
-        "chapter_id": consumed.get("chapter_id"),
-        "chapter_title": consumed.get("chapter_title"),
-        "section_path": consumed.get("section_path") or [],
-        "source_locator": consumed.get("source_locator"),
-        "reminder_event_id": consumed.get("raw_event_id"),
-    }
-    session.set_question(excerpt, "knowledge", q_num=q_num, metadata=metadata)
-    current.main_question = excerpt
-    session_log.append_required(
-        session_id=current.id,
-        role="assistant",
-        kind="book_question",
-        text=excerpt,
-        q_num=q_num,
-        domain="knowledge",
-        metadata=metadata,
-    )
-    session.persist()
-
-
 @router.message(F.text.startswith("/"))
 async def unknown_command(message: Message) -> None:
     await message.answer("Не знаю такой команды. Список доступных — /help.")
@@ -749,17 +607,15 @@ async def on_text(message: Message) -> None:
 
     if message.reply_to_message is not None:
         session_id = session_log.find_session_by_message_id(message.reply_to_message.message_id)
-        if session_id is not None:
-            session.resume(session_id)
+        current = session.get()
+        if session_id is not None and (current is None or current.id != session_id):
+            async with session.lock_for(userctx.current_uid()):
+                session.resume(session_id)
 
-    pending = books.pending_reminder()
-    targets_pending = bool(pending and _reply_targets_pending(message, pending))
-
-    if not targets_pending and (session.get() is None or not session.get().last_question):
+    if session.get() is None or not session.get().last_question:
         await _ingest_note(message, clean, source="plain_text")
         return
     await _process_current_text(
         message,
         clean,
-        pending_reminder=pending if targets_pending else None,
     )

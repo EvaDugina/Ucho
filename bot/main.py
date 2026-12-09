@@ -21,7 +21,7 @@ from .config import (
     VAULT_PATH,
 )
 from .errors import BILLING_MESSAGE
-from .handlers import admin_router, router
+from .handlers import router
 from .logging_setup import configure_logging
 from .middleware import AccessMiddleware
 from .scheduler import start_scheduler
@@ -31,8 +31,7 @@ log = logging.getLogger("ucho.main")
 
 
 async def _setup_commands(bot: Bot) -> None:
-    """Команды видны только доверенным (per-chat scope). Глобально — пусто.
-    Владельцу дополнительно показываем админ-команды."""
+    """Установить меню в личном чате владельца."""
     try:
         await bot.delete_my_commands()  # для всех остальных — пусто
         for uid in users.allowed_ids():
@@ -53,13 +52,7 @@ async def main() -> None:
     # Контекст владельца + структура его данных (на случай свежего вольта).
     userctx.set_user(OWNER_TELEGRAM_ID)
     vault.ensure_layout()
-    users_root = VAULT_PATH / "users"
-    if users_root.is_dir():
-        for user_dir in users_root.iterdir():
-            if user_dir.is_dir() and not user_dir.is_symlink() and user_dir.name.isdigit():
-                userctx.set_user(int(user_dir.name))
-                session_log.rebuild_views()
-    userctx.set_user(OWNER_TELEGRAM_ID)
+    session_log.rebuild_views()
     if BACKUP_ENABLED:
         removed = backup.prune_backups(BACKUP_PATH, keep=BACKUP_KEEP)
         if removed:
@@ -68,8 +61,8 @@ async def main() -> None:
             result = backup.create_backup(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP)
             log.info("startup backup complete path=%s files=%s", result.path, result.files)
 
-    # Восстановление сессий всех пользователей + список pending для recovery.
-    restored = session.restore_all()
+    # Учитываем только незавершённую работу в дневнике владельца.
+    restored = session.restore_all(only_uid=OWNER_TELEGRAM_ID)
     pending_uids = [
         uid for uid, s in restored if users.is_allowed(uid) and session.has_pending(s)
     ]
@@ -90,9 +83,6 @@ async def main() -> None:
     dp = Dispatcher()
     dp.message.middleware(AccessMiddleware())
     dp.callback_query.middleware(AccessMiddleware())
-    # admin_router ПЕРВЫМ: его Command-хэндлеры должны матчиться раньше catch-all
-    # on_text(F.text) в основном router.
-    dp.include_router(admin_router)
     dp.include_router(router)
 
     @dp.errors()
@@ -105,13 +95,10 @@ async def main() -> None:
         return True
 
     await _setup_commands(bot)
-    scheduler = start_scheduler(bot) if BACKGROUND_JOBS_ENABLED or BACKUP_ENABLED else None
     if not BACKGROUND_JOBS_ENABLED:
         log.info("background jobs disabled by config")
 
-    # Recovery несработавшего LLM-цикла — синхронно (await), ДО склейки офлайн-
-    # бэклога: прерванный ответ дожимается и может задать новый вопрос, на который
-    # затем лягут офлайн-сообщения. (Раньше был create_task — гонка с поллингом.)
+    # Завершаем сохранённые записи до обработки очереди Telegram.
     if STARTUP_RECOVERY_ENABLED:
         for uid in pending_uids:
             try:
@@ -127,8 +114,7 @@ async def main() -> None:
             except Exception:
                 log.exception("queued recovery failed for uid=%s", uid)
 
-        # Сообщения, пришедшие пока контейнер лежал, — обработать склеенными в один
-        # ответ (один итоговый комментарий), ДО старта обычного поллинга.
+        # Восстанавливаем сообщения по порядку с исходными датами.
         try:
             await recovery.process_offline_backlog(bot, dp)
         except Exception:
@@ -136,21 +122,7 @@ async def main() -> None:
     else:
         log.info("startup recovery disabled by config")
 
-    # Догон расписания: после часа рассылки проверить предварительную реплику и
-    # сохранённую дату следующего вопроса. Пропущенные даты не бэкфиллим.
-    if BACKGROUND_JOBS_ENABLED:
-        try:
-            from .scheduler import catch_up_daily
-            await catch_up_daily(bot)
-        except Exception:
-            log.exception("catch_up_daily failed")
-
-        try:
-            from .scheduler import catch_up_daily_reminders
-            await catch_up_daily_reminders(bot, scheduler)
-        except Exception:
-            log.exception("catch_up_daily_reminders failed")
-
+    scheduler = start_scheduler(bot) if BACKGROUND_JOBS_ENABLED or BACKUP_ENABLED else None
     log.info("bot starting polling…")
     try:
         await dp.start_polling(bot)

@@ -58,5 +58,5 @@ print(json.dumps([llm.LLM_PROVIDER_NAME, {t: llm._models_for(t) for t in llm._TA
     ask = [prefix + "custom-primary", prefix + "custom-fallback"] if override_ask else default
     assert routes == {
         "process": default, "reaction": default, "mood": default, "about": default,
-        "communication": default, "select_mask": default, "ask": ask, "unanswered": ask,
+        "communication": default, "select_mask": default, "ask": ask, "margins": ask, "mirror": default,
     }

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
 from types import SimpleNamespace
 
 import pytest
@@ -56,21 +55,15 @@ def test_fenced_profile_still_formats_metadata_and_headings():
 
 
 @pytest.mark.asyncio
-async def test_about_sends_only_full_neutral_profile(as_user, monkeypatch):
+async def test_mirror_sends_complete_report(as_user, monkeypatch):
     sent = []
 
-    async def refresh(*, at):
-        return "", "### Манера речи\nПолное описание.", None
+    async def report():
+        return "В начале недели было принято решение."
 
     async def answer(text, **kwargs):
-        sent.append((text, kwargs))
+        sent.append(text)
 
-    monkeypatch.setattr(handlers.about_service, "refresh_profile", refresh)
-    message = SimpleNamespace(date=datetime(2026, 9, 19), answer=answer)
-    await handlers.cmd_about(message)
-
-    assert len(sent) == 1
-    assert sent[0][0].startswith("<b>Полная версия описания</b>")
-    assert "<b>Манера речи</b>" in sent[0][0]
-    assert "Полное описание." in sent[0][0]
-    assert sent[0][1] == {"parse_mode": "HTML"}
+    monkeypatch.setattr(handlers.diary, "mirror", report)
+    await handlers.cmd_mirror(SimpleNamespace(answer=answer))
+    assert sent == ["В начале недели было принято решение."]

@@ -147,12 +147,12 @@ def voice_sent(metadata: dict | None) -> None:
         _persist()
 
 
-def restore_all() -> list[tuple[int, Session]]:
+def restore_all(*, only_uid: int | None = None) -> list[tuple[int, Session]]:
     restored: list[tuple[int, Session]] = []
     users_dir = VAULT_PATH / "users"
     if not users_dir.exists():
         return restored
-    for directory in sorted(users_dir.iterdir()):
+    for directory in ([users_dir / str(only_uid)] if only_uid is not None else sorted(users_dir.iterdir())):
         path = directory / "_session.json"
         if (
             not directory.is_dir()
@@ -272,13 +272,27 @@ def enqueue_answer(
     message_id: int | None = None,
     at: object | None = None,
     reply_to_message_id: int | None = None,
-    source: str = "text",
+    source: str = "answer",
+    metadata: dict | None = None,
 ) -> Optional[dict]:
     clean = (text or "").strip()
     current = get()
-    if not clean or current is None or not current.last_question:
+    if not clean or current is None or (source != "note" and not current.last_question):
         return None
+    is_note = source == "note"
+    anchor = {
+        "question": "(свободная заметка)" if is_note else current.last_question,
+        "domain": "everyday" if is_note else current.last_domain or current.domain,
+        "origin_q_num": None if is_note else current.current_q_num,
+        "metadata": metadata if metadata is not None else ({} if is_note else current.question_metadata),
+    }
+    event = session_log.append_required(
+        session_id=current.id, role="user", kind="note" if is_note else "answer",
+        text=clean, at=at, message_id=message_id, reply_to_message_id=reply_to_message_id,
+        domain=anchor["domain"], q_num=anchor["origin_q_num"], metadata=anchor["metadata"],
+    )
     fragment = {
+        **anchor, "event_id": event["event_id"],
         "text": clean,
         "source": source,
         "message_id": message_id,
@@ -298,10 +312,10 @@ def enqueue_answer(
             "metadata": current.question_metadata,
         }
     else:
-        queued["text"] = f"{queued['text']}\n\n{clean}"
-        queued.setdefault("fragments", []).append(fragment)
+        queued = {**queued, "text": f"{queued['text']}\n\n{clean}",
+                  "fragments": [*queued.get("fragments", []), fragment]}
     current.queued_answer = queued
-    _persist()
+    persist_required()
     return queued
 
 
@@ -310,9 +324,20 @@ def pop_queued_answer(value: Optional[Session] = None) -> Optional[dict]:
     if current is None or not has_queued(current):
         return None
     queued = current.queued_answer
-    current.queued_answer = None
-    _persist()
-    return queued if isinstance(queued, dict) else None
+    fragments = queued.get("fragments") or []
+    if len(fragments) > 1:
+        first, *rest = fragments
+        current.queued_answer = {**queued, "fragments": rest, "text": "\n\n".join(f["text"] for f in rest)}
+        queued = {**queued, "fragments": [first], "text": first["text"]}
+    else:
+        current.queued_answer = None
+    if fragments and fragments[0].get("event_id"):
+        first = fragments[0]
+        current.pending_answer_event_id = first["event_id"]
+        current.pending_answer = first["text"]
+        queued = {**queued, **{k: first[k] for k in ("question", "domain", "origin_q_num", "metadata")}}
+    persist_required()
+    return queued
 
 
 def set_question(

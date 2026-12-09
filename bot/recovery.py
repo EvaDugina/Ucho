@@ -6,13 +6,13 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.types import Message
 
-from . import about, mood_file, moods, ratelimit, session, session_log, userctx, users, vault
+from . import about, mood_file, moods, session, session_log, userctx, users, vault
 from .errors import LLMError
 from .llm import classify_mood, process_answer
 from .middleware import is_private_user_chat
 from .services import conversation_service, note_service, session_messages, voice_service
 from .services.answer_service import apply_processed
-from .validation import MAX_USER_TEXT, safe_user_text
+from .validation import safe_user_text
 
 log = logging.getLogger(__name__)
 
@@ -139,7 +139,7 @@ async def process_queued_on_startup(bot: Bot, uid: int) -> None:
     current = session.get()
     if current is None:
         return
-    while session.has_queued(current):
+    while session.has_queued(current) and not session.has_pending(current):
         item = session.pop_queued_answer()
         if not isinstance(item, dict):
             return
@@ -156,9 +156,11 @@ async def process_queued_on_startup(bot: Bot, uid: int) -> None:
                 reply_to_message_id=last.get("reply_to_message_id"),
                 question=str(item.get("question") or ""),
                 domain_hint=item.get("domain"),
-                q_num=item.get("origin_q_num") or vault.next_q_num(),
+                q_num=item.get("origin_q_num"),
                 session_context_snapshot=str(item.get("session_context") or ""),
-                event_kind=str(item.get("source") or "answer"),
+                event_kind="note" if last.get("source") == "note" else "answer",
+                raw_event_id=last.get("event_id"),
+                metadata=item.get("metadata"),
             )
         except LLMError as exc:
             log.warning("queued recovery LLM unavailable uid=%s", uid)
@@ -186,48 +188,29 @@ async def _send_payload(
 
 
 async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher) -> None:
-    """Склеить офлайн-тексты пользователя, остальные updates вернуть dispatcher."""
-    drained: list = []
+    """Доставить накопленные записи и команды в порядке Telegram update_id."""
     offset: int | None = None
-    try:
-        while True:
-            batch = await bot.get_updates(offset=offset, timeout=0, limit=100)
-            if not batch:
-                break
-            drained.extend(batch)
-            offset = batch[-1].update_id + 1
-    except Exception:
-        log.exception("offline backlog get_updates failed")
-        return
-    if not drained:
-        return
-
-    grouped: dict[int, list[Message]] = {}
-    other: list = []
-    for update in drained:
-        message = getattr(update, "message", None)
-        text = (message.text or "").strip() if message is not None and message.text else ""
-        uid = message.from_user.id if message is not None and message.from_user else None
-        if (
-            text
-            and not text.startswith("/")
-            and uid is not None
-            and users.is_allowed(uid)
-            and is_private_user_chat(message, uid)
-        ):
-            grouped.setdefault(uid, []).append(message.as_(bot))
-        else:
-            other.append(update)
-    for uid, messages in grouped.items():
+    while True:
         try:
-            await _process_offline_user(bot, uid, messages)
+            updates = await bot.get_updates(offset=offset, timeout=0, limit=100)
         except Exception:
-            log.exception("offline backlog failed uid=%s", uid)
-    for update in other:
-        try:
-            await dispatcher.feed_update(bot, update)
-        except Exception:
-            log.exception("offline update replay failed")
+            log.exception("offline backlog get_updates failed")
+            return
+        if not updates:
+            return
+        for update in updates:
+            message = update.message
+            uid = message.from_user.id if message and message.from_user else None
+            try:
+                if (message and message.text and not message.text.startswith("/") and uid is not None
+                        and users.is_allowed(uid) and is_private_user_chat(message, uid)):
+                    await _process_offline_user(bot, uid, [message.as_(bot)])
+                else:
+                    await dispatcher.feed_update(bot, update)
+            except Exception:
+                log.exception("offline update replay failed")
+                return
+            offset = update.update_id + 1
 
 
 async def _process_offline_user(bot: Bot, uid: int, messages: list[Message]) -> None:
@@ -237,43 +220,22 @@ async def _process_offline_user(bot: Bot, uid: int, messages: list[Message]) -> 
         return
     userctx.set_user(uid)
     vault.ensure_layout()
-    combined = "\n\n".join(
-        (message.text or "").strip() for message in messages if message.text
-    ).strip()
-    clean, truncated = safe_user_text(combined)
-    if not clean:
-        return
-    if truncated:
-        vault.append_log(
-            "warn",
-            "offline_text_truncated",
-            f"len={len(combined)}>{MAX_USER_TEXT}",
-        )
-    carrier = messages[-1]
-    if not ratelimit.try_acquire(uid):
-        return
-    try:
-        current = session.get()
-        if current is not None and current.last_question:
-            payload = await conversation_service.process_probe_answer(
-                clean,
-                message_id=carrier.message_id,
-                at=carrier.date,
-                reply_to_message_id=(
-                    carrier.reply_to_message.message_id if carrier.reply_to_message else None
-                ),
-            )
-        else:
-            payload = await note_service.ingest_note(
-                clean,
-                at=carrier.date,
-                message_id=carrier.message_id,
-                metadata={"source": "offline"},
-            )
-        if payload is not None:
-            await _send_payload(bot, uid, payload)
-    except LLMError as exc:
-        log.warning("offline analysis unavailable uid=%s", uid)
-        await _reply_billing_failure(bot, uid, exc)
-    finally:
-        ratelimit.release(uid)
+    for carrier in messages:
+        clean, _ = safe_user_text(carrier.text or "")
+        if not clean:
+            continue
+        try:
+            current = session.get()
+            if current is not None and current.last_question:
+                payload = await conversation_service.process_probe_answer(
+                    clean, message_id=carrier.message_id, at=carrier.date,
+                    reply_to_message_id=carrier.reply_to_message.message_id if carrier.reply_to_message else None,
+                )
+            else:
+                payload = await note_service.ingest_note(
+                    clean, at=carrier.date, message_id=carrier.message_id, metadata={"source": "offline"},
+                )
+            if payload is not None:
+                await _send_payload(bot, uid, payload)
+        except LLMError as exc:
+            await _reply_billing_failure(bot, uid, exc)

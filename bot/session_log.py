@@ -191,13 +191,17 @@ def rebuild_views() -> int:
     return count
 
 
-def iter_events() -> list[dict]:
+def iter_events(*, strict: bool = False) -> list[dict]:
     """Все события текущего пользователя по порядку файлов/строк."""
     d = _sessions_dir()
     if not d.exists():
         return []
+    if strict and d.is_symlink():
+        raise ValueError("raw sessions directory is a symlink")
     out: list[dict] = []
     for path in sorted(d.glob("*.jsonl")):
+        if strict and path.is_symlink():
+            raise ValueError("raw session is a symlink")
         try:
             for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
                 if not line.strip():
@@ -205,12 +209,18 @@ def iter_events() -> list[dict]:
                 try:
                     row = json.loads(line)
                 except json.JSONDecodeError:
+                    if strict:
+                        raise
                     log.warning("bad session log json in %s:%s", path, idx)
                     continue
                 if not isinstance(row, dict):
+                    if strict:
+                        raise ValueError("invalid raw event")
                     continue
                 out.append(row)
         except OSError:
+            if strict:
+                raise
             log.exception("failed to read session log %s", path)
     return out
 

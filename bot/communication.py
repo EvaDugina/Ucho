@@ -129,8 +129,8 @@ def _rules_from_content(content: str) -> list[str]:
     return [line[2:].strip() for line in content.splitlines() if line.startswith("- ")]
 
 
-async def refresh_before_daily(*, rebuild_all: bool = False) -> str:
-    """Перед scheduled-вопросом учесть все новые user-сообщения и сохранить версию."""
+async def refresh_for_report(*, rebuild_all: bool = False) -> str:
+    """Перед разбором учесть все новые user-сообщения и сохранить версию."""
     from .llm import synthesize_communication, validate_communication_rules
 
     previous = "" if rebuild_all else current_guidance()

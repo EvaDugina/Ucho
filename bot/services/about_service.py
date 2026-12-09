@@ -13,14 +13,12 @@ async def refresh_profile(*, at: datetime | None = None) -> tuple[str, str, str 
     current = about.current_profile()
     pending = about.pending_deltas()
     version_id: str | None = None
+    # Даже первая команда после долгого перерыва помещается в окно модели.
     if pending:
-        synthesized = await llm.synthesize_about(current, pending)
+        for start in range(0, len(pending), 12):
+            current = await llm.synthesize_about(current, pending[start:start + 12])
         with vault.user_write("personality synthesis"):
-            version_id = about.save_synthesis(
-                synthesized,
-                [str(item["id"]) for item in pending],
-                at=at,
-            )
+            version_id = about.save_synthesis(current, [str(item["id"]) for item in pending], at=at)
         current = about.current_profile()
     if not current.strip():
         return "", "", version_id

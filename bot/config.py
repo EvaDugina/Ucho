@@ -165,13 +165,6 @@ LLM_COOLDOWN_SEC = float(os.getenv("LLM_COOLDOWN_SEC", "4"))
 
 OWNER_TELEGRAM_ID = int(os.environ["OWNER_TELEGRAM_ID"])
 
-# Дополнительные доверенные пользователи (multi-user). Через запятую, например
-# "111,222". Владелец добавляется автоматически. Рантайм-добавления — в
-# <vault>/.ucho/users.json (см. bot/users.py), env — лишь начальный список.
-ALLOWED_TELEGRAM_IDS = tuple(
-    int(x) for x in os.getenv("ALLOWED_TELEGRAM_IDS", "").replace(" ", "").split(",") if x
-)
-
 # Dev/prod режим. DEBUG=true оставляет ручной Telegram-путь рабочим, но по
 # умолчанию выключает фоновые задачи и startup recovery.
 DEBUG = _env_bool("DEBUG", False)
@@ -185,21 +178,8 @@ STARTUP_RECOVERY_ENABLED = _env_bool("STARTUP_RECOVERY_ENABLED", not DEBUG)
 # только метаданные (uid, q_num, длины). LOG_LEVEL=DEBUG включать осознанно и не на проде.
 LOG_LEVEL = os.getenv("LOG_LEVEL", "INFO").upper()
 
-DAILY_HOUR = int(os.getenv("DAILY_HOUR", "19"))
-# Для каждого следующего автоматического вопроса один раз выбирается календарный
-# интервал из этого включительного диапазона и сохраняется в пользовательском state.
-DAILY_INTERVAL_MIN_DAYS = 4
-DAILY_INTERVAL_MAX_DAYS = 7
-# Часовой пояс расписания дневного вопроса. По умолчанию МСК (UTC+3, без DST).
+# Зона времени журнала и резервных копий. Расписание дневника фиксировано по МСК.
 DAILY_TZ = os.getenv("DAILY_TZ", "Europe/Moscow")
-# Книжная автодоставка временно выключена независимо от остальных фоновых задач.
-# Отдельный флаг оставляет ручные книжные сценарии рабочими и позволяет вернуть
-# рассылку без изменения кода.
-BOOK_REMINDERS_ENABLED = _env_bool("BOOK_REMINDERS_ENABLED", False)
-# Окно вечернего напоминания по сегодняшнему daily-вопросу. Если конец меньше
-# старта, окно считается переходящим через полночь (`23:00` → `01:00`).
-DAILY_REMINDER_START = os.getenv("DAILY_REMINDER_START", "23:00")
-DAILY_REMINDER_END = os.getenv("DAILY_REMINDER_END", "01:00")
 VAULT_PATH = Path(os.getenv("VAULT_PATH", "/vault"))
 BACKUP_PATH = Path(os.getenv("BACKUP_PATH", "/backups"))
 BACKUP_ENABLED = _env_bool("BACKUP_ENABLED", not DEBUG)

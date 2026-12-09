@@ -75,6 +75,15 @@ def collect_chat_message_ids(
                         with suppress(TypeError, ValueError):
                             ids.add(int(value))
 
+    deliveries = root / "_diary_delivery.json"
+    if deliveries.is_file() and not deliveries.is_symlink():
+        try:
+            for slot in json.loads(deliveries.read_text("utf-8"))["slots"].values():
+                if isinstance(slot.get("message_id"), int):
+                    ids.add(slot["message_id"])
+        except (ValueError, KeyError, TypeError, OSError):
+            log.warning("could not read scheduled message IDs for chat purge")
+
     if extra_ids:
         for value in extra_ids:
             if value is not None:

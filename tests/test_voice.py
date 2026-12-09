@@ -7,8 +7,7 @@ from pydantic import ValidationError
 
 from bot import handlers, llm, recovery, session, session_log, userctx, voice
 from bot.errors import LLMError
-from bot.repositories import state_repo
-from bot.services import conversation_service, daily_service, session_messages, voice_service
+from bot.services import conversation_service, session_messages, voice_service
 
 
 def proposal(mask="solar", reason="context", evidence=""):
@@ -50,8 +49,6 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
     await llm.ask_book_question(title="Книга", author="Автор", chapter_title="Глава",
                                 section_path=[], excerpt="Текст", mask=mask)
     await llm.process_answer("Вопрос", "Ответ", None, mask=mask, metadata={"voice": {"mask": mask}})
-    await llm.generate_unanswered_followup(unanswered_question="Вопрос", last_user_session="",
-                                           mood="miss", mask=mask)
     for task, system in captured:
         if task == "process":
             assert "# Маска" not in system and "Мона Лиза" not in system
@@ -183,25 +180,6 @@ async def test_manual_question_uses_chosen_mask_and_logs_it(as_user, monkeypatch
     await handlers._generate_question(SimpleNamespace(send_message=send), as_user, domain="ethics")
     assert session.get().voice_mask == "solar"
     assert session.get().voice_replies == 1
-
-
-@pytest.mark.asyncio
-async def test_followup_keeps_mask_and_motive_on_retry(as_user, monkeypatch):
-    current = session.start()
-    previous = {"session_id": current.id, "q_num": 1, "text": "Вопрос"}
-    calls = []
-
-    async def fail(**kwargs):
-        calls.append((kwargs["mask"], kwargs["mood"]))
-        raise LLMError("offline")
-
-    monkeypatch.setattr(daily_service, "generate_unanswered_followup", fail)
-    for _ in range(2):
-        assert not await daily_service._send_unanswered_followup(
-            None, as_user, previous=previous, next_question_date="2026-10-07",
-        )
-    assert len(calls) == 2 and calls[0] == calls[1]
-    assert state_repo.followup_voice(1, "2026-10-07")["decision"]["mask"] == calls[0][0]
 
 
 def test_restore_uses_each_users_sent_log_even_if_runtime_is_stale(as_user):

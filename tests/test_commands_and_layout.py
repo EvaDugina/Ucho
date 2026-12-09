@@ -14,7 +14,7 @@ def test_exact_command_list_and_removed_handlers_absent():
         "pebble",
         "ucho",
         "ask",
-        "about",
+        "mirror",
         "leta",
         "help",
         "start",
@@ -22,11 +22,12 @@ def test_exact_command_list_and_removed_handlers_absent():
     assert [item.command for item in commands.ADMIN_COMMANDS] == [
         "upload",
         "sea",
-        "adduser",
-        "removeuser",
-        "users",
     ]
     for name in (
+        "cmd_about",
+        "cmd_adduser",
+        "cmd_removeuser",
+        "cmd_users",
         "cmd_echo",
         "cmd_requestion",
         "cmd_history",
@@ -73,7 +74,7 @@ def test_start_registers_commands_after_chat_becomes_available():
     bot.set_my_commands.assert_awaited_once()
     sent = bot.set_my_commands.await_args.kwargs
     assert sent["scope"].chat_id == 1
-    assert sent["commands"][-1].command == "users"
+    assert sent["commands"][-1].command == "sea"
     message.answer.assert_awaited_once()
 
 
@@ -87,9 +88,7 @@ def test_non_owner_start_and_help_hide_book_commands():
     )
 
     asyncio.run(handlers.cmd_start(message))
-    assert [item.command for item in bot.set_my_commands.await_args.kwargs["commands"]] == [
-        item.command for item in commands.BOT_COMMANDS
-    ]
+    assert [item.command for item in bot.set_my_commands.await_args.kwargs["commands"]] == []
     assert "/sea" not in message.answer.await_args.args[0]
 
     asyncio.run(handlers.cmd_help(message))
@@ -253,7 +252,6 @@ def test_library_navigation_only_appears_for_multiple_pages(monkeypatch):
     assert keyboard is not None
     assert [button.text for row in keyboard.inline_keyboard for button in row] == [
         "Книга 0",
-        "Настройки напоминаний",
     ]
 
     monkeypatch.setattr(handlers.books, "list_books", lambda: library)

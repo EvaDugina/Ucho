@@ -170,136 +170,6 @@ async def test_failed_manual_question_preserves_current_session(as_user, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_failed_daily_question_preserves_current_session(as_user, monkeypatch):
-    from bot.services import daily_service
-
-    current = session.start(domain="ethics")
-    session.set_question("Текущий вопрос", "ethics", q_num=1)
-
-    async def fail(*args, **kwargs):
-        raise LLMError("offline")
-
-    monkeypatch.setattr(daily_service, "ask_next", fail)
-    monkeypatch.setattr(daily_service.users, "is_allowed", lambda _: True)
-    monkeypatch.setattr(daily_service.vault, "daily_question_due", lambda *_: True)
-
-    class Bot:
-        async def send_chat_action(self, *args, **kwargs):
-            return None
-
-    assert await daily_service.send_daily_question(Bot(), as_user) is False
-    assert session.get().id == current.id
-    assert session.get().last_question == "Текущий вопрос"
-
-
-@pytest.mark.asyncio
-async def test_contextual_followup_is_sent_before_next_question_for_unanswered_previous(
-    as_user, monkeypatch,
-):
-    from bot.services import daily_service
-
-    answered_q_num = vault.next_q_num()
-    answered = session.start(domain="identity")
-    session.set_question("Что ты защищаешь в себе?", "identity", q_num=answered_q_num)
-    session_log.append_required(
-        session_id=answered.id,
-        role="assistant",
-        kind="question",
-        text="Что ты защищаешь в себе?",
-        q_num=answered_q_num,
-        domain="identity",
-    )
-    session_log.append_required(
-        session_id=answered.id,
-        role="user",
-        kind="answer",
-        text="Я защищаю право менять решение.",
-        q_num=answered_q_num,
-        domain="identity",
-    )
-
-    unanswered_q_num = vault.next_q_num()
-    unanswered = session.start(domain="ethics")
-    session.set_question("Что для тебя дороже обещания?", "ethics", q_num=unanswered_q_num)
-    session_log.append_required(
-        session_id=unanswered.id,
-        role="assistant",
-        kind="question",
-        text="Что для тебя дороже обещания?",
-        q_num=unanswered_q_num,
-        domain="ethics",
-    )
-    vault.mark_daily_sent_details(
-        daily_service.DAILY_TZ,
-        q_num=unanswered_q_num,
-        session_id=unanswered.id,
-    )
-
-    captured = {}
-
-    async def followup(**kwargs):
-        captured.update(kwargs)
-        return "Я требую ответа: твоё право менять решение не спасёт вчерашнее обещание."
-
-    monkeypatch.setattr(daily_service.users, "is_allowed", lambda _: True)
-    monkeypatch.setattr(daily_service.vault, "unanswered_followup_due", lambda *_: True)
-    monkeypatch.setattr(
-        daily_service.vault,
-        "daily_schedule",
-        lambda *_: {"next_date": "2026-09-25"},
-    )
-    monkeypatch.setattr(daily_service, "generate_unanswered_followup", followup)
-
-    sent_texts = []
-
-    class Bot:
-        async def send_message(self, chat_id, text, **kwargs):
-            sent_texts.append(text)
-            return SimpleNamespace(message_id=100 + len(sent_texts), date=None)
-
-    assert await daily_service.send_unanswered_followup_if_due(Bot(), as_user) is True
-    assert len(sent_texts) == 1
-    assert captured["unanswered_question"] == "Что для тебя дороже обещания?"
-    assert "Я защищаю право менять решение." in captured["last_user_session"]
-    assert captured["mood"] in daily_service.UNANSWERED_MOODS
-    events = session_log.session_events(unanswered.id)
-    assert [event["kind"] for event in events] == ["question", "unanswered_followup"]
-    assert events[-1]["metadata"]["unanswered_q_num"] == unanswered_q_num
-    assert events[-1]["metadata"]["next_question_date"] == "2026-09-25"
-
-
-@pytest.mark.asyncio
-async def test_scheduled_question_does_not_append_unanswered_followup(as_user, monkeypatch):
-    from bot.services import daily_service
-
-    async def ask(*args, **kwargs):
-        return {"question": "Кого ты прощаешь слишком легко?", "domain": "relationships"}
-
-    async def fail_followup(**kwargs):
-        raise AssertionError("followup must run on the previous day")
-
-    monkeypatch.setattr(daily_service.users, "is_allowed", lambda _: True)
-    monkeypatch.setattr(daily_service.vault, "daily_question_due", lambda *_: True)
-    monkeypatch.setattr(daily_service, "ask_next", ask)
-    monkeypatch.setattr(daily_service, "generate_unanswered_followup", fail_followup)
-    sent_texts = []
-
-    class Bot:
-        async def send_chat_action(self, *args, **kwargs):
-            return None
-
-        async def send_message(self, chat_id, text, **kwargs):
-            sent_texts.append(text)
-            return SimpleNamespace(message_id=200 + len(sent_texts), date=None)
-
-    assert await daily_service.send_daily_question(Bot(), as_user) is True
-    assert len(sent_texts) == 1
-    assert [event["kind"] for event in session_log.session_events(session.get().id)] == [
-        "question"
-    ]
-
-
-@pytest.mark.asyncio
 async def test_note_service_uses_current_process_contract(as_user, monkeypatch):
     from bot.services import note_service
 
@@ -433,10 +303,14 @@ async def test_busy_non_answer_generation_does_not_queue_old_session(
     async def answer(text):
         replies.append(text)
 
+    from unittest.mock import AsyncMock
+    note = AsyncMock()
+    monkeypatch.setattr(handlers, "_ingest_note", note)
     message = SimpleNamespace(answer=answer)
     await handlers._process_current_text(message, "Ответ не на тот вопрос")
     assert session.has_queued() is False
-    assert replies == [handlers.ratelimit.BUSY_MESSAGE]
+    note.assert_awaited_once_with(message, "Ответ не на тот вопрос", source="plain_text")
+    assert replies == []
 
 
 @pytest.mark.asyncio
