@@ -258,6 +258,7 @@ async def cmd_start(message: Message) -> None:
         log.exception("failed to set commands after /start")
     await message.answer_photo(
         photo=FSInputFile(Path(__file__).parent / "assets" / "start-mirror.png"),
+        has_spoiler=True,
         caption="Пришли мне текст, и я сохраню его навсегда в своем зеркальце",
     )
 

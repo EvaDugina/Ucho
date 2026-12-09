@@ -78,6 +78,7 @@ async def test_start_registers_commands_and_sends_mirror_photo():
     assert sent["commands"] == commands.BOT_COMMANDS
     message.answer_photo.assert_awaited_once()
     greeting = message.answer_photo.await_args.kwargs
+    assert greeting["has_spoiler"] is True
     assert greeting["caption"] == "Пришли мне текст, и я сохраню его навсегда в своем зеркальце"
     photo = b"".join([chunk async for chunk in greeting["photo"].read(bot)])
     assert photo.startswith(b"\x89PNG\r\n\x1a\n")
