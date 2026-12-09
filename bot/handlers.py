@@ -9,12 +9,14 @@ import asyncio
 import html
 import logging
 from contextlib import suppress
+from pathlib import Path
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     CallbackQuery,
+    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -254,9 +256,9 @@ async def cmd_start(message: Message) -> None:
         await set_owner_commands(message.bot)
     except Exception:
         log.exception("failed to set commands after /start")
-    await message.answer(
-        "Я — Лиза. Пришли текст, и я сохраню его в дневнике. "
-        "По /mirror я соберу наблюдения по твоим записям. Команды — /help."
+    await message.answer_photo(
+        photo=FSInputFile(Path(__file__).parent / "assets" / "start-mirror.png"),
+        caption="Пришли мне текст, и я сохраню его навсегда в своем зеркальце",
     )
 
 

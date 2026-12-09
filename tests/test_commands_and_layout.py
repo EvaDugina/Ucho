@@ -62,20 +62,25 @@ def test_unknown_command_handler_is_registered_after_known_handlers():
     assert callback_names.index("unknown_command") > callback_names.index("cmd_leta")
 
 
-def test_start_registers_commands_after_chat_becomes_available():
+@pytest.mark.asyncio
+async def test_start_registers_commands_and_sends_mirror_photo():
     bot = SimpleNamespace(set_my_commands=AsyncMock())
     message = SimpleNamespace(
         bot=bot,
         chat=SimpleNamespace(id=1),
         from_user=SimpleNamespace(id=OWNER_TELEGRAM_ID),
-        answer=AsyncMock(),
+        answer_photo=AsyncMock(),
     )
-    asyncio.run(handlers.cmd_start(message))
+    await handlers.cmd_start(message)
     bot.set_my_commands.assert_awaited_once()
     sent = bot.set_my_commands.await_args.kwargs
     assert sent["scope"].chat_id == OWNER_TELEGRAM_ID
     assert sent["commands"] == commands.BOT_COMMANDS
-    message.answer.assert_awaited_once()
+    message.answer_photo.assert_awaited_once()
+    greeting = message.answer_photo.await_args.kwargs
+    assert greeting["caption"] == "Пришли мне текст, и я сохраню его навсегда в своем зеркальце"
+    photo = b"".join([chunk async for chunk in greeting["photo"].read(bot)])
+    assert photo.startswith(b"\x89PNG\r\n\x1a\n")
 
 
 def test_help_matches_telegram_menu():
