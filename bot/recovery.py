@@ -225,11 +225,12 @@ async def _process_offline_user(bot: Bot, uid: int, messages: list[Message]) -> 
         if not clean:
             continue
         try:
-            current = session.get()
+            reply_id = carrier.reply_to_message.message_id if carrier.reply_to_message else None
+            current = await session.for_reply(reply_id)
             if current is not None and current.last_question:
                 payload = await conversation_service.process_probe_answer(
                     clean, message_id=carrier.message_id, at=carrier.date,
-                    reply_to_message_id=carrier.reply_to_message.message_id if carrier.reply_to_message else None,
+                    reply_to_message_id=reply_id,
                 )
             else:
                 payload = await note_service.ingest_note(

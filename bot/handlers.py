@@ -605,14 +605,9 @@ async def on_text(message: Message) -> None:
     if clean is None:
         return
 
-    if message.reply_to_message is not None:
-        session_id = session_log.find_session_by_message_id(message.reply_to_message.message_id)
-        current = session.get()
-        if session_id is not None and (current is None or current.id != session_id):
-            async with session.lock_for(userctx.current_uid()):
-                session.resume(session_id)
-
-    if session.get() is None or not session.get().last_question:
+    reply_id = message.reply_to_message.message_id if message.reply_to_message else None
+    current = await session.for_reply(reply_id)
+    if current is None or not current.last_question:
         await _ingest_note(message, clean, source="plain_text")
         return
     await _process_current_text(

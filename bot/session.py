@@ -240,6 +240,21 @@ def resume(session_id: str) -> Optional[Session]:
     return current
 
 
+async def for_reply(message_id: int | None) -> Optional[Session]:
+    """Найти контекст ответа владельца как при polling, так и при восстановлении."""
+    current = get()
+    if message_id is None:
+        return current
+    target = session_log.find_session_by_message_id(message_id)
+    if target is None or (current is not None and current.id == target):
+        return current
+    async with lock_for(userctx.current_uid()):
+        current = get()
+        if current is None or current.id != target:
+            return resume(target) or current
+        return current
+
+
 def has_pending(value: Optional[Session] = None) -> bool:
     current = value or get()
     return bool(current and (current.pending_answer or current.pending_answer_event_id))

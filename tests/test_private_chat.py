@@ -9,7 +9,7 @@ import pytest
 from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Chat, Message, Update, User
 
-from bot import recovery, users
+from bot import recovery, session, session_log, users
 from bot.middleware import AccessMiddleware
 
 
@@ -114,3 +114,35 @@ async def test_direct_offline_processing_rejects_group(monkeypatch):
     )
 
     ensure_layout.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reply_id", "expected_index"), [(11, 0), (22, 1), (99, 1)])
+async def test_offline_reply_keeps_session_and_original_message(as_user, monkeypatch, reply_id, expected_index):
+    questions = []
+    for number, mid in enumerate((11, 22), start=1):
+        current = session.start(domain="everyday")
+        question = f"Вопрос {number}"
+        session.set_question(question, "everyday", q_num=number)
+        questions.append(session_log.append_required(session_id=current.id, role="assistant", kind="question",
+                                                     text=question, message_id=mid, q_num=number, domain="everyday"))
+    expected = questions[expected_index]
+    at = datetime(2026, 12, 2, 18, 15, tzinfo=timezone.utc)
+    target = _message(as_user, as_user, ChatType.PRIVATE, reply_id)
+    message = _message(as_user, as_user, ChatType.PRIVATE, 33).model_copy(update={"reply_to_message": target, "date": at})
+    monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
+    service = recovery.conversation_service
+    monkeypatch.setattr(service, "classify_mood", AsyncMock(return_value={
+        "sign": "+", "energy": "low", "direction": "auto", "quality": "радость", "dominance": "low",
+    }))
+    process = AsyncMock(return_value={"reaction": "Я поняла.", "personality_delta": []})
+    monkeypatch.setattr(service, "process_answer", process)
+    monkeypatch.setattr(recovery, "_send_payload", AsyncMock())
+    await recovery._process_offline_user(SimpleNamespace(), as_user, [message])
+
+    answer, = [e for e in session_log.iter_events() if e["role"] == "user"]
+    assert answer["session_id"] == expected["session_id"]
+    assert answer["q_num"] == expected["q_num"]
+    assert process.await_args.kwargs["question"] == expected["text"]
+    assert (answer["telegram_message_id"], answer["reply_to_message_id"]) == (33, reply_id)
+    assert datetime.fromisoformat(answer["ts"]) == at
