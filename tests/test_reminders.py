@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bot import diary, scheduler, userctx, vault
+from bot import diary, scheduler, telegram_ids, userctx, vault
 from bot.services import diary_delivery as delivery
 
 
@@ -32,7 +32,12 @@ async def test_sunday_empty_week_one_margin_even_after_restart(owner, bot, monke
     await delivery.dispatch(bot, now=when(13, 9))
     bot.send_message.assert_not_awaited()
     await delivery.dispatch(bot, now=when(13, 10))
+    path = userctx.user_root() / "_diary_delivery.json"
+    before = path.read_bytes()
+    assert json.loads(before)["slots"]["2026-12-13"]["telegram_bot_id"] == 1
+    monkeypatch.setattr(telegram_ids, "TELEGRAM_BOT_TOKEN", "2:new")
     await delivery.dispatch(bot, now=when(13, 19))
+    assert path.read_bytes() == before
     bot.send_message.assert_awaited_once_with(owner, "Скатерть помнит складку.")
     weekly.assert_awaited_once_with(when(13, 10), [])
 

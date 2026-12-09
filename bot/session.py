@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from . import session_log, userctx, voice
+from . import session_log, telegram_ids, userctx, voice
 from .atomic import atomic_write_json
 from .config import DAILY_TZ, VAULT_PATH
 
@@ -61,7 +61,6 @@ class Session:
     pending_answer_event_id: Optional[str] = None
     queued_answer: Optional[dict] = None
     id: str = ""
-    message_ids: list[int] = field(default_factory=list)
     mood_trajectory: list[dict] = field(default_factory=list)
     question_metadata: dict = field(default_factory=dict)
     voice_mask: str = "lunar"
@@ -73,16 +72,12 @@ class Session:
             self.mood_trajectory = (self.mood_trajectory + [per_msg])[-40:]
             _persist()
 
-    def add_message_id(self, mid: int) -> None:
-        self.message_ids = (self.message_ids + [int(mid)])[-50:]
-        _persist()
-
     def render_transcript(self, max_chars: int = SESSION_TRANSCRIPT_MAX_CHARS) -> str:
         return session_log.transcript(self.id, max_chars=max_chars)
 
     def to_dict(self) -> dict:
         data = asdict(self)
-        data["message_ids"] = session_log.message_ids(self.id)[-50:] or self.message_ids[-50:]
+        data["message_ids"] = session_log.message_ids(self.id)[-50:]
         return data
 
     @classmethod
@@ -229,7 +224,6 @@ def resume(session_id: str) -> Optional[Session]:
         current_q_num=int(last["q_num"]) if last.get("q_num") is not None else None,
         main_question=str(main.get("text") or ""),
         id=session_id,
-        message_ids=session_log.message_ids(session_id)[-50:],
         question_metadata=dict(last.get("metadata") or {}),
     )
     current.voice_mask, current.voice_replies = voice.snapshot(events)
@@ -310,6 +304,7 @@ def enqueue_answer(
         **anchor, "event_id": event["event_id"],
         "text": clean,
         "source": source,
+        "telegram_bot_id": event["telegram_bot_id"],
         "message_id": message_id,
         "reply_to_message_id": reply_to_message_id,
         "at": _ts_iso(at),
@@ -346,6 +341,9 @@ def pop_queued_answer(value: Optional[Session] = None) -> Optional[dict]:
         queued = {**queued, "fragments": [first], "text": first["text"]}
     else:
         current.queued_answer = None
+    if fragments and not fragments[0].get("event_id") and not telegram_ids.ChatMessages.current().owns(fragments[0]):
+        # В старой очереди текста может ещё не быть в raw. Переносим сам текст без чужого адреса.
+        queued = {**queued, "fragments": [{**fragments[0], "message_id": None, "reply_to_message_id": None}]}
     if fragments and fragments[0].get("event_id"):
         first = fragments[0]
         current.pending_answer_event_id = first["event_id"]

@@ -63,7 +63,6 @@ async def send_question(
     sent = await bot.send_message(chat_id, body, parse_mode="HTML")
     current = session.get()
     if current is not None:
-        current.add_message_id(sent.message_id)
         session_log.append_required(
             session_id=current.id,
             role="assistant",

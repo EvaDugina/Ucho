@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import userctx
+from . import telegram_ids, userctx
 from .atomic import atomic_write_text
 from .errors import VaultError
 
@@ -109,6 +109,7 @@ def append(
             "session_id": session_id,
             "role": role,
             "kind": kind,
+            "telegram_bot_id": telegram_ids.current_bot_id(),
             "telegram_message_id": telegram_mid,
             "reply_to_message_id": (
                 int(reply_to_message_id) if reply_to_message_id is not None else None
@@ -294,8 +295,9 @@ def latest_user_session_transcript(
 def message_ids(session_id: str | None = None) -> list[int]:
     ids: list[int] = []
     events = session_events(session_id) if session_id else iter_events()
+    chat = telegram_ids.ChatMessages.current()
     for e in events:
-        mid = e.get("telegram_message_id")
+        mid = chat.message_id(e)
         if mid is None:
             continue
         try:
@@ -307,8 +309,9 @@ def message_ids(session_id: str | None = None) -> list[int]:
 
 def find_session_by_message_id(message_id: int) -> str | None:
     mid = int(message_id)
+    chat = telegram_ids.ChatMessages.current()
     for e in reversed(iter_events()):
-        if e.get("telegram_message_id") == mid:
+        if chat.message_id(e) == mid:
             sid = e.get("session_id")
             return str(sid) if sid else None
     return None

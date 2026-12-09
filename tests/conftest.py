@@ -14,7 +14,7 @@ import itertools
 import os
 import tempfile
 
-os.environ.setdefault("TELEGRAM_BOT_TOKEN", "test-token")
+os.environ["TELEGRAM_BOT_TOKEN"] = "1:offline"
 os.environ.setdefault("OWNER_TELEGRAM_ID", "1")
 os.environ["AITUNNEL_BASE_URL"] = "https://api.aitunnel.ru/v1"
 os.environ["AITUNNEL_API_KEY"] = "test-aitunnel-key"

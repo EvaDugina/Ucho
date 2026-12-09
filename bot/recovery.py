@@ -6,7 +6,7 @@ import logging
 from aiogram import Bot, Dispatcher
 from aiogram.types import Message
 
-from . import about, mood_file, moods, session, session_log, userctx, users, vault
+from . import about, mood_file, moods, session, session_log, telegram_ids, userctx, users, vault
 from .errors import LLMError
 from .llm import classify_mood, process_answer
 from .middleware import is_private_user_chat
@@ -123,7 +123,7 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
             domain=domain,
             text=reaction,
             plain=True,
-            reply_to_message_id=event.get("telegram_message_id"),
+            reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event),
             metadata=metadata,
         )
     except Exception:

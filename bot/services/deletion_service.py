@@ -16,7 +16,7 @@ from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import session, userctx, vault
+from .. import session, session_log, telegram_ids, userctx, vault
 from ..errors import VaultError
 
 log = logging.getLogger(__name__)
@@ -52,34 +52,20 @@ def collect_chat_message_ids(
     """
     ids: set[int] = set()
     root = userctx.user_root()
-    sessions_dir = root / "00_raw" / "sessions"
-    if sessions_dir.exists():
-        for path in sorted(sessions_dir.glob("*.jsonl")):
-            try:
-                lines = path.read_text(encoding="utf-8").splitlines()
-            except OSError:
-                log.exception("failed to read session log for chat purge: %s", path)
-                continue
-            for line in lines:
-                if not line.strip():
-                    continue
-                try:
-                    row = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                if not isinstance(row, dict):
-                    continue
-                for key in ("telegram_message_id", "message_id", "reply_to_message_id"):
-                    value = row.get(key)
-                    if value is not None:
-                        with suppress(TypeError, ValueError):
-                            ids.add(int(value))
+    chat = telegram_ids.ChatMessages.current()
+    for row in session_log.iter_events():
+        if chat.owns(row):
+            for key in ("telegram_message_id", "message_id", "reply_to_message_id"):
+                value = row.get(key)
+                if value is not None:
+                    with suppress(TypeError, ValueError):
+                        ids.add(int(value))
 
     deliveries = root / "_diary_delivery.json"
     if deliveries.is_file() and not deliveries.is_symlink():
         try:
             for slot in json.loads(deliveries.read_text("utf-8"))["slots"].values():
-                if isinstance(slot.get("message_id"), int):
+                if chat.owns(slot) and isinstance(slot.get("message_id"), int):
                     ids.add(slot["message_id"])
         except (ValueError, KeyError, TypeError, OSError):
             log.warning("could not read scheduled message IDs for chat purge")

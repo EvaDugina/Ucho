@@ -149,38 +149,51 @@ def create_backup(
     return BackupResult(final, count, total)
 
 
+def _matches_manifest(data: Path, manifest: dict) -> bool:
+    files = manifest["files"]
+    if not isinstance(manifest["created_at"], str):
+        return False
+    if not isinstance(files, dict) or data.is_symlink() or not data.is_dir():
+        return False
+    seen = set()
+    total_bytes = 0
+    for item in data.rglob("*"):
+        if item.is_symlink():
+            return False
+        if item.is_dir():
+            continue
+        name = item.relative_to(data).as_posix()
+        if not item.is_file() or name not in files:
+            return False
+        expected = files[name]
+        if item.stat().st_size != expected["bytes"]:
+            return False
+        with item.open("rb") as handle:
+            if hashlib.file_digest(handle, "sha256").hexdigest() != expected["sha256"]:
+                return False
+        seen.add(name)
+        total_bytes += expected["bytes"]
+    return seen == set(files) and len(seen) == manifest["file_count"] and total_bytes == manifest["total_bytes"]
+
+
 def verify_backup(path: Path) -> bool:
     """Проверить состав и хеши готового снимка перед восстановлением."""
     try:
-        manifest = json.loads((path / "manifest.json").read_text(encoding="utf-8"))
-        files = manifest["files"]
-        if not isinstance(files, dict):
+        manifest_path = path / "manifest.json"
+        if path.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
             return False
-        data = path / "data"
-        actual = {item.relative_to(data).as_posix() for item in data.rglob("*") if item.is_file()}
-        if actual != set(files):
-            return False
-        for name, expected in files.items():
-            target = data / name
-            if target.is_symlink() or not target.resolve(strict=False).is_relative_to(
-                data.resolve(strict=False)
-            ):
-                return False
-            with target.open("rb") as handle:
-                digest = hashlib.file_digest(handle, "sha256").hexdigest()
-            if digest != expected["sha256"] or target.stat().st_size != expected["bytes"]:
-                return False
-        return True
-    except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError):
+        return _matches_manifest(path / "data", json.loads(manifest_path.read_text("utf-8")))
+    except (OSError, ValueError, KeyError, TypeError):
         return False
 
 
 def restore_backup(snapshot: Path, destination: Path) -> Path:
     """Восстановить проверенный снимок только в новый каталог."""
-    snapshot = snapshot.resolve(strict=True)
-    destination = destination.resolve(strict=False)
     if not verify_backup(snapshot):
         raise ValueError("backup verification failed")
+    manifest = json.loads((snapshot / "manifest.json").read_text("utf-8"))
+    snapshot = snapshot.resolve(strict=True)
+    destination = destination.resolve(strict=False)
     if destination.exists() or snapshot == destination:
         raise ValueError("restore destination must not exist")
     if snapshot in destination.parents or destination in snapshot.parents:
@@ -188,7 +201,9 @@ def restore_backup(snapshot: Path, destination: Path) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     staging = destination.parent / f".{destination.name}-restore-{uuid.uuid4().hex}"
     try:
-        shutil.copytree(snapshot / "data", staging, symlinks=False)
+        shutil.copytree(snapshot / "data", staging, symlinks=True)
+        if not _matches_manifest(staging, manifest):
+            raise ValueError("restored files differ from backup")
         os.rename(staging, destination)
     except Exception:
         if staging.exists() and staging.resolve(strict=False).parent == destination.parent:
@@ -204,12 +219,20 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("source", type=Path)
     create.add_argument("destination", type=Path)
     create.add_argument("--keep", type=int, default=4)
+    latest = commands.add_parser("latest", help="Имя последнего готового снимка")
+    latest.add_argument("directory", type=Path)
     verify = commands.add_parser("verify")
     verify.add_argument("snapshot", type=Path)
     restore = commands.add_parser("restore")
     restore.add_argument("snapshot", type=Path)
     restore.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "latest":
+        snapshots = _snapshots(args.directory)
+        if not snapshots:
+            parser.exit(1, "Готовых снимков нет\n")
+        print(snapshots[-1].name)
+        return 0
     if args.command == "create":
         result = create_backup(args.source, args.destination, keep=args.keep)
         print(f"{result.path} files={result.files} bytes={result.bytes}")

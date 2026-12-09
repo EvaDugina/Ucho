@@ -8,7 +8,7 @@ from datetime import date, datetime, time, timedelta
 
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 
-from .. import diary, llm, session, userctx, vault
+from .. import diary, llm, session, telegram_ids, userctx, vault
 from ..atomic import atomic_write_json
 from ..config import OWNER_TELEGRAM_ID, PROMPTS_DIR
 from ..errors import LLMError
@@ -77,6 +77,7 @@ async def dispatch(bot, *, now: datetime | None = None) -> None:
         old_date = state["next_margin"]
         if slot["kind"] == "margins":
             state["next_margin"] = next_margin(now.date())
+        slot["telegram_bot_id"] = telegram_ids.current_bot_id()
         slot["status"] = "sending"
         atomic_write_json(path, state)
         try:

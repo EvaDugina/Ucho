@@ -5,7 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bot import about, backup, diary, llm, session, session_log, userctx, vault
+from bot import about, backup, diary, llm, session, session_log, telegram_ids, userctx, vault
+from deploy.activate_vault import activate
 from deploy.remove_legacy_library import remove_library
 
 
@@ -66,15 +67,25 @@ async def test_restored_diary_keeps_sessions_and_profile(as_user, monkeypatch, t
     assert backup.verify_backup(snapshot) and (snapshot / "data/books/old/source.txt").is_file()
     assert book.is_file()
 
+    telegram_ids.bind_legacy(1)
+    cutover = backup.create_backup(restored, snapshots / "cutover").path
+    local = tmp_path / "local"
+    activate(cutover, local)
+    assert not (local / "books").exists()
+    assert (local / ".ucho" / "legacy_telegram_bot.json").is_file()
+    monkeypatch.setattr(telegram_ids, "TELEGRAM_BOT_TOKEN", "2:new")
+    session_log.append_required(session_id="new-bot", role="user", kind="note", text="Теперь легче.",
+                                at="2026-12-03T09:00:00+03:00", message_id=1)
+
     monkeypatch.setattr(llm, "synthesize_communication", AsyncMock(return_value=[]))
     monkeypatch.setattr(llm, "classify_mood", AsyncMock(return_value={
         "sign": "+", "energy": "low", "direction": "auto", "quality": "радость", "dominance": "low",
     }))
-    model = AsyncMock(side_effect=[{"facts": []}, {"facts": []}, {"text": "Для решения тебе важно время."}])
+    model = AsyncMock(side_effect=[{"facts": []}, {"facts": []}, {"facts": []}, {"text": "Для решения тебе важно время."}])
     monkeypatch.setattr(llm, "diary_json", model)
     assert await diary.mirror() == "Для решения тебе важно время."
     payload = model.await_args.args[1]
-    assert payload["total_entries"] == 2 and profile in payload["profile"]
+    assert payload["total_entries"] == 3 and profile in payload["profile"]
     assert about.path().read_text("utf-8") == version.read_text("utf-8") == profile
     assert vault.next_q_num() == 13
     assert vault._load_state() == {**old_state, "last_q_num": 13}

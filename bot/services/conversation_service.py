@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from .. import about, mood_file, moods, session, session_log, vault
+from .. import about, mood_file, moods, session, session_log, telegram_ids, vault
 from ..config import DOMAINS
 from ..errors import VaultError
 from ..llm import classify_mood, process_answer
@@ -125,6 +125,6 @@ async def process_probe_answer(
         q_num=new_q_num,
         domain=active_domain,
         text=reaction,
-        reply_to_user_message_id=message_id,
+        reply_to_user_message_id=telegram_ids.ChatMessages.current().message_id(event),
         metadata=reaction_metadata,
     )
