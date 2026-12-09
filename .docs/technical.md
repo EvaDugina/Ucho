@@ -58,8 +58,8 @@
 7. Реакция отправляется через `session_messages`, которое сохраняет assistant event.
 
 Для `ask` и `reaction` системное сообщение собирается из
-`prompts/base.md`, общей личности в `prompts/mona-lisa.md`, ровно одной маски
-`mona-lisa-solar.md` или `mona-lisa-lunar.md` и соответствующего режима.
+`prompts/base.md`, общей личности в `prompts/lisa.md`, ровно одной маски
+`lisa-solar.md` или `lisa-lunar.md` и соответствующего режима.
 `prompts/process.md` задаёт отдельный нейтральный анализ без роли; mood также
 классифицируется нейтрально. `prompts/reaction.md` требует использовать результат
 анализа для ответа по существу. Общий промпт задаёт женский род для речи Моны
@@ -119,7 +119,7 @@ temperature 0.1. Он получает задачу, текущую маску, 
 `communication` не читает personality-дельты и профиль `/mirror`; синтез и
 представление `/mirror` не получают памятку.
 Перед записью `llm.validate_communication_rules` отдельным вызовом сверяет
-предложенные правила с `prompts/base.md` и `prompts/mona-lisa.md`. Результат заменяет
+предложенные правила с `prompts/base.md` и `prompts/lisa.md`. Результат заменяет
 кандидатов в файле; при сбое проверки курсор raw-событий не продвигается.
 
 Книжные вопросы отправляются при ручном выборе книги в `/sea`.
@@ -271,7 +271,7 @@ FB2 — верхние section основного body; Markdown — CommonMark 
 
 ```text
 bot/        runtime
-prompts/    личность Моны Лизы и контракты LLM-режимов
+prompts/    личность Лизы и контракты LLM-режимов
 tests/      pytest и smoke
 deploy/     server scripts
 .docs/      продукт, требования, техника, демо
@@ -470,12 +470,12 @@ Intentionally deferred:
 
 - `select_mask`: рекомендация solar/lunar по контексту; код ограничивает смену.
 
-- `ask`: один вопрос голосом Моны Лизы по теме или затравке.
+- `ask`: один вопрос голосом Лизы по теме или затравке.
 - `ask_book_question`: вопрос только по уже выбранному фрагменту и его chapter
   metadata; полная книга модели не передаётся.
 - `classify_mood`: categorical sign/energy/direction/quality/dominance.
 - `process`: нейтральные personality deltas с цитатой из текущего сообщения.
-- `reaction`: ответ голосом Моны Лизы после mood и personality анализа.
+- `reaction`: ответ голосом Лизы после mood и personality анализа.
 - `communication`: нейтральное обновление правил общения по новым raw-сообщениям.
 - `diary-entry` и `diary-links`: извлечение и сопоставление фактов по датам.
 - `diary-week`, `diary-mirror`: разборы без цитат.

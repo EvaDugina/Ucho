@@ -30,8 +30,8 @@ async def test_profile_question_and_answer_are_fenced_user_data(monkeypatch):
     analysis_system = captured[0][1][0]["content"]
     reaction_system = captured[1][1][0]["content"]
     reaction_user = captured[1][1][-1]["content"]
-    assert "Мона Лиза" not in analysis_system
-    assert "Ты — Мона Лиза" in reaction_system
+    assert "Лиза" not in analysis_system
+    assert "Ты — Лиза" in reaction_system
     assert "Ваше знакомство складывается сейчас" in reaction_system
     assert "учител" not in reaction_system.lower()
     assert malicious not in reaction_system
@@ -85,7 +85,7 @@ async def test_generated_question_is_single_line_and_limited(monkeypatch):
 
     monkeypatch.setattr(llm, "_chat_json", chat)
     result = await llm.ask_next(domain="ethics")
-    assert "Ты — Мона Лиза" in captured["system"]
+    assert "Ты — Лиза" in captured["system"]
     assert "Задай собеседнику один конкретный вопрос" in captured["system"]
     assert "\n" not in result["question"]
     assert len(result["question"]) <= 2_001
@@ -113,7 +113,7 @@ async def test_book_metadata_and_excerpt_are_fenced_user_data(monkeypatch):
 
     system = captured["messages"][0]["content"]
     user = captured["messages"][-1]["content"]
-    assert "Ты — Мона Лиза" in system
+    assert "Ты — Лиза" in system
     assert malicious not in system
     assert "<<<BOOK_METADATA" in user
     assert "<<<BOOK_EXCERPT" in user
@@ -134,7 +134,7 @@ async def test_about_synthesis_returns_validated_metadata_and_unwrapped_markdown
 
     monkeypatch.setattr(llm, "_chat_json", chat)
     profile = await llm.synthesize_about("", [{"quote": "Мой ответ"}])
-    assert "Мона Лиза" not in captured["system"]
+    assert "Лиза" not in captured["system"]
     assert profile.startswith(
         '---\nРегистр речи: "книжный: образный"\nТон речи: "спокойный"\n'
         'Открытость: "4/5"\nПереносимость провокаций: "..."\n'

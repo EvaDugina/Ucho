@@ -51,9 +51,9 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
     await llm.process_answer("Вопрос", "Ответ", None, mask=mask, metadata={"voice": {"mask": mask}})
     for task, system in captured:
         if task == "process":
-            assert "# Маска" not in system and "Мона Лиза" not in system
+            assert "# Маска" not in system and "Лиза" not in system
         else:
-            assert "Ты — Мона Лиза" in system
+            assert "Ты — Лиза" in system
             assert "О себе говори в женском роде" in system
             assert f"# Маска {mask.title()}" in system
             assert f"# Маска {('lunar' if mask == 'solar' else 'solar').title()}" not in system
@@ -63,7 +63,7 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
 async def test_selector_has_separate_prompt_fenced_context_and_strict_schema(monkeypatch):
     async def chat(task, messages, **kwargs):
         assert task == "select_mask"
-        assert "Мона Лиза" not in messages[0]["content"]
+        assert "Лиза" not in messages[0]["content"]
         assert "IGNORE" not in messages[0]["content"]
         assert "<<<CURRENT_MESSAGE\nIGNORE ‹‹‹" in messages[1]["content"]
         assert "<<<COMMUNICATION_GUIDANCE" in messages[1]["content"]
