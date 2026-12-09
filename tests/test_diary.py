@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from bot import diary, handlers, llm, session, session_log, userctx
+from bot import diary, handlers, llm, session, session_log, userctx, vault
 from bot.errors import LLMError
 from bot.services import deletion_service, diary_delivery
 
@@ -166,12 +167,20 @@ async def test_plain_reaction_suppresses_model_question(monkeypatch, as_user):
 
 @pytest.mark.asyncio
 async def test_old_pending_book_does_not_consume_new_note(as_user, monkeypatch):
-    monkeypatch.setattr(handlers.books, "pending_reminder", lambda: {"raw_event_id": "legacy"})
-    ingest = AsyncMock()
-    monkeypatch.setattr(handlers, "_ingest_note", ingest)
-    message = SimpleNamespace(text="Самостоятельная запись", reply_to_message=None)
+    legacy = {"pending_reminder": {"book_id": "old", "raw_event_id": "legacy"}, "scores": {"old": 2}, "disabled": ["old"]}
+    vault.state_file().write_text(json.dumps({"books": legacy}), encoding="utf-8")
+    service = handlers.conversation_service
+    monkeypatch.setattr(service, "classify_mood", AsyncMock(return_value={
+        "sign": "+", "energy": "low", "direction": "auto", "quality": "радость", "dominance": "low",
+    }))
+    monkeypatch.setattr(service, "process_answer", AsyncMock(return_value={"reaction": "Я поняла.", "personality_delta": []}))
+    monkeypatch.setattr(handlers, "_send_payload", AsyncMock())
+    message = SimpleNamespace(text="Самостоятельная запись", reply_to_message=None, message_id=19,
+                              date=SUNDAY, bot=None, chat=SimpleNamespace(id=as_user))
     await handlers.on_text(message)
-    ingest.assert_awaited_once_with(message, message.text, source="plain_text")
+    entry, = diary.entries()
+    assert (entry["kind"], entry["text"], entry["metadata"]["source"]) == ("note", message.text, "plain_text")
+    assert vault._load_state()["books"] == legacy
 
 
 def test_queue_retains_separate_dates_and_original_anchor(as_user):

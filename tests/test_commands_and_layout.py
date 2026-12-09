@@ -145,9 +145,7 @@ def test_owner_can_open_upload_and_library(monkeypatch):
 
 
 def test_non_owner_old_sea_button_does_not_change_books(monkeypatch):
-    set_reminder_enabled = Mock()
     get_book = Mock()
-    monkeypatch.setattr(handlers.books, "set_reminder_enabled", set_reminder_enabled)
     monkeypatch.setattr(handlers.books, "get_book", get_book)
     callback = SimpleNamespace(
         data="sea:t:book-id:0",
@@ -160,8 +158,20 @@ def test_non_owner_old_sea_button_does_not_change_books(monkeypatch):
     callback.answer.assert_awaited_once_with(
         "Библиотека доступна только владельцу.", show_alert=True
     )
-    set_reminder_enabled.assert_not_called()
     get_book.assert_not_called()
+
+
+def test_owner_old_sea_button_keeps_saved_state(as_user, monkeypatch):
+    monkeypatch.setattr(handlers.users, "is_owner", lambda uid: uid == as_user)
+    ask = AsyncMock()
+    monkeypatch.setattr(handlers, "ask_book_question", ask)
+    state = {"books": {"disabled": ["old"], "scores": {"old": 3}}}
+    vault._save_state(state)
+    callback = SimpleNamespace(data="sea:t:old:0", from_user=SimpleNamespace(id=as_user), answer=AsyncMock())
+    asyncio.run(handlers.cb_sea(callback))
+    callback.answer.assert_awaited_once_with("Неизвестное действие", show_alert=True)
+    ask.assert_not_awaited()
+    assert vault._load_state() == state
 
 
 def test_ask_button_deletes_topic_menu_after_question(as_user, monkeypatch):

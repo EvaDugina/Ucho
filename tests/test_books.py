@@ -3,7 +3,6 @@ from __future__ import annotations
 import io
 import json
 import zipfile
-from random import Random
 
 import pytest
 
@@ -333,60 +332,38 @@ def test_excerpt_never_crosses_top_level_chapter(as_user):
     assert {item.chapter_title for item in candidates} == {"Первая", "Вторая"}
 
 
-def test_library_global_but_toggles_and_scores_personal(as_user):
+def test_upload_wait_creates_only_the_deadline(as_user):
+    books.begin_upload_wait(seconds=600)
+    assert books.upload_waiting()
+    assert set(books.vault._load_state()["books"]) == {"upload_pending_until"}
+    books.clear_upload_wait()
+    assert not books.upload_waiting()
+
+
+def test_library_is_shared_between_user_contexts(as_user):
     book = books.ingest(MARKDOWN.encode(), "global.md", uploader_uid=as_user)
-    books.set_reminder_enabled(book["id"], False)
     userctx.set_user(as_user + 100_000)
     books.vault.ensure_layout()
     assert books.get_book(book["id"]) is not None
-    assert books.reminder_enabled(book["id"]) is True
-    assert books.score(book["id"]) == 0
-
-
-def test_weight_formula_and_score_only_once(as_user):
-    first = books.ingest((MARKDOWN + "\n\nfirst").encode(), "first.md", uploader_uid=as_user)
-    second = books.ingest((MARKDOWN + "\n\nsecond").encode(), "second.md", uploader_uid=as_user)
-    state = books.vault._load_state()
-    state["books"] = {"disabled": [], "scores": {first["id"]: 2, second["id"]: 5}}
-    books.vault._save_state(state)
-
-    class Capture(Random):
-        def choices(self, population, weights=None, k=1):
-            self.population = population
-            self.weights = weights
-            return [population[0]]
-
-    rng = Capture()
-    books.choose_for_reminder(rng=rng)
-    weighted = {book["id"]: weight for book, weight in zip(rng.population, rng.weights)}
-    assert weighted[first["id"]] == 3
-    assert weighted[second["id"]] == 6
-    excerpt = books.choose_excerpt(first["id"], rng=Random(1))
-    books.set_pending_reminder(first, excerpt, message_id=7)
-    assert books.consume_pending_reminder()["book_id"] == first["id"]
-    assert books.consume_pending_reminder() is None
-    assert books.score(first["id"]) == 3
 
 
 def test_leta_keeps_global_books(as_user):
     book = books.ingest(MARKDOWN.encode(), "keep.md", uploader_uid=as_user)
-    books.set_reminder_enabled(book["id"], False)
+    books.begin_upload_wait(seconds=600)
     deletion_service.delete_current_user_data()
     assert books.get_book(book["id"]) is not None
-    assert books.reminder_enabled(book["id"]) is True
+    assert not books.upload_waiting()
 
 
 def test_corrupt_metadata_and_unusable_structure_are_not_candidates(as_user):
     book = books.ingest((MARKDOWN + "\n\ncorrupt").encode(), "corrupt.md", uploader_uid=as_user)
-    for item in books.list_books():
-        books.set_reminder_enabled(str(item["id"]), item["id"] == book["id"])
     directory = books.vault.books_dir() / book["id"]
     structure_path = directory / "structure.json"
     structure_path.write_text("{broken", encoding="utf-8")
     assert books.get_book(book["id"]) is None
     with pytest.raises(books.BookError, match="индекс повреждён"):
         books.choose_excerpt(book["id"])
-    assert books.choose_for_reminder() is None
+    assert book["id"] not in {item["id"] for item in books.list_books()}
 
     structure_path.write_text(
         json.dumps(
@@ -402,7 +379,7 @@ def test_corrupt_metadata_and_unusable_structure_are_not_candidates(as_user):
         encoding="utf-8",
     )
     assert books.get_book(book["id"]) is None
-    assert books.choose_for_reminder() is None
+    assert book["id"] not in {item["id"] for item in books.list_books()}
 
     bad_dir = books.vault.books_dir() / "aaaaaaaaaaaaaaaa"
     bad_dir.mkdir()
@@ -413,16 +390,11 @@ def test_corrupt_metadata_and_unusable_structure_are_not_candidates(as_user):
 @pytest.mark.asyncio
 async def test_sea_callback_passes_only_selected_excerpt_to_llm(as_user, monkeypatch):
     book = books.ingest((MARKDOWN + "\n\ncallback").encode(), "callback.md", uploader_uid=as_user)
-    excerpt = books.BookExcerpt(
-        "Фрагмент книги",
-        "a" * 16,
-        "Первая глава",
-        ("Подраздел",),
-        "chapter.xhtml#one",
-    )
-    monkeypatch.setattr(handlers.books, "get_book", lambda _: book)
+    book_id = book["id"]
+    legacy = {"disabled": [book_id], "scores": {book_id: 3}, "pending_reminder": {"book_id": book_id}}
+    books.vault._save_state({"books": legacy})
+    assert book_id in {item["id"] for item in books.list_books()}
     monkeypatch.setattr(handlers.users, "is_owner", lambda _: True)
-    monkeypatch.setattr(handlers.books, "choose_excerpt", lambda _: excerpt)
     monkeypatch.setattr(handlers.ratelimit, "try_acquire", lambda _: True)
     monkeypatch.setattr(handlers.ratelimit, "release", lambda _: None)
 
@@ -450,7 +422,8 @@ async def test_sea_callback_passes_only_selected_excerpt_to_llm(as_user, monkeyp
             return None
 
     await handlers.cb_sea(Callback())
-    assert llm_input["excerpt"] == "Фрагмент книги"
-    assert llm_input["chapter_title"] == "Первая глава"
-    assert captured["metadata"]["chapter_id"] == "a" * 16
+    excerpt, = {item for item in books._excerpt_candidates(book_id)
+                if item.text == llm_input["excerpt"] and item.chapter_id == captured["metadata"]["chapter_id"]}
+    assert llm_input["chapter_title"] == excerpt.chapter_title
+    assert books.vault._load_state()["books"] == legacy
     assert captured["text"] == "Как ты понимаешь этот фрагмент?"
