@@ -151,7 +151,7 @@ def log_turn(
     trigger: str = "message",
     analyzed_at: object | None = None,
 ) -> bool:
-    """Один анализ на сообщение; явные /about фиксируются каждый раз отдельно."""
+    """Один анализ на сообщение; вызовы /mirror фиксируются каждый раз отдельно."""
     if not raw_event_id or (trigger == "message" and event_already_logged(raw_event_id)):
         return False
     try:

@@ -207,6 +207,6 @@ DOMAINS = (
 
 PROMPTS_DIR = Path(__file__).resolve().parent.parent / "prompts"
 
-# Служебная папка внутри vault: whitelist и нейтральный технический лог.
+# Служебная папка внутри vault: технический лог и состояние служебных уведомлений.
 META_DIR = VAULT_PATH / ".ucho"
 LOG_PATH = META_DIR / "log.md"

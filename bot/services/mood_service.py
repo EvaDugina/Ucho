@@ -1,4 +1,4 @@
-"""Повторный анализ последней содержательной реплики по явному /about."""
+"""Повторный анализ последней содержательной реплики по явному /mirror."""
 from __future__ import annotations
 
 import logging
@@ -32,7 +32,7 @@ async def refresh_from_latest(*, at: datetime | None = None) -> str:
             event["text"], about.render_for_prompt(),
             session_context=session_log.transcript(event["session_id"]),
         )
-        # Одна повторная оценка с контекстом, без смешивания с прошлым /about.
+        # Одна повторная оценка с контекстом, без смешивания с прошлым /mirror.
         vector = moods.session_mood([classified], prior=moods._to_numeric(classified))
         mood_file.set_current(vector, source_at=event["ts"], analyzed_at=at, trigger="about")
         if not moods.log_turn(

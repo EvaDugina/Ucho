@@ -30,7 +30,7 @@ class AccessMiddleware(BaseMiddleware):
         user = data.get("event_from_user")
         uid = user.id if user is not None else None
         if uid is None or not users.is_allowed(uid) or not is_private_user_chat(event, uid):
-            return  # не в whitelist или не личный чат — тишина
+            return
         userctx.set_user(uid)
         if isinstance(event, Message):
             if event.text is None and event.document is None:

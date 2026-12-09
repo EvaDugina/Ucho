@@ -557,7 +557,7 @@ async def cmd_leta(message: Message, command: CommandObject) -> None:
     expected = deletion_service.confirmation_args(uid)
     if (command.args or "").strip() != expected:
         await message.answer(
-            "Это удалит активные raw/mood/personality и книжные настройки. "
+            "Это удалит записи дневника, наблюдения, профиль и историю рассылок. "
             "Общие книги и данные других людей останутся. "
             "Резервные снимки удаляются по расписанию ротации.\n\n"
             f"Для подтверждения отправь:\n<code>{html.escape(deletion_service.confirmation_command(uid))}</code>",
