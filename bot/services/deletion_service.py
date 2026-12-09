@@ -14,6 +14,7 @@ import logging
 import shutil
 from contextlib import suppress
 from dataclasses import dataclass
+from itertools import chain
 from pathlib import Path
 
 from .. import session, session_log, telegram_ids, userctx, vault
@@ -64,11 +65,12 @@ def collect_chat_message_ids(
     deliveries = root / "_diary_delivery.json"
     if deliveries.is_file() and not deliveries.is_symlink():
         try:
-            for slot in json.loads(deliveries.read_text("utf-8"))["slots"].values():
+            state = json.loads(deliveries.read_text("utf-8"))
+            for slot in chain(state["slots"].values(), state.get("manual", {}).values()):
                 if chat.owns(slot) and isinstance(slot.get("message_id"), int):
                     ids.add(slot["message_id"])
         except (ValueError, KeyError, TypeError, OSError):
-            log.warning("could not read scheduled message IDs for chat purge")
+            log.warning("could not read delivery message IDs for chat purge")
 
     if extra_ids:
         for value in extra_ids:

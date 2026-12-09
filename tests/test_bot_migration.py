@@ -91,10 +91,12 @@ def test_purge_scopes_history_and_delivery_slots(diary_root, monkeypatch):
     question("Прежняя", 41)
     monkeypatch.setattr(telegram_ids, "TELEGRAM_BOT_TOKEN", "2:new")
     question("Новая", 42)
-    (userctx.user_root() / "_diary_delivery.json").write_text(json.dumps({"slots": {
-        "old": {"message_id": 77}, "new": {"telegram_bot_id": 2, "message_id": 78}
-    }}), "utf-8")
-    assert deletion_service.collect_chat_message_ids(extra_ids=[80]) == [42, 78, 80]
+    (userctx.user_root() / "_diary_delivery.json").write_text(json.dumps({
+        "slots": {"old": {"message_id": 77}, "new": {"telegram_bot_id": 2, "message_id": 78}},
+        "manual": {"1:10": {"telegram_bot_id": 1, "message_id": 20},
+                   "2:10": {"telegram_bot_id": 2, "message_id": 79}},
+    }), "utf-8")
+    assert deletion_service.collect_chat_message_ids(extra_ids=[80]) == [42, 78, 79, 80]
 
 
 @pytest.mark.asyncio

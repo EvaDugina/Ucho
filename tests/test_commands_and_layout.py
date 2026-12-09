@@ -18,6 +18,7 @@ from bot.errors import LLMError
 def test_exact_command_list_and_removed_handlers_absent():
     assert [item.command for item in commands.BOT_COMMANDS] == [
         "pebble",
+        "telo",
         "ask",
         "mirror",
         "leta",
@@ -116,6 +117,38 @@ async def test_pebble_sends_only_text(dispatcher, monkeypatch):
     reply = request.await_args.args[1]
     assert isinstance(reply, SendMessage) and reply.text == "Больно."
     assert reply.chat_id == owner
+
+
+@pytest.mark.asyncio
+async def test_telo_routes_only_private_owner_commands(dispatcher, as_user, monkeypatch):
+    monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
+    generate = AsyncMock(side_effect=["Белый налив.", LLMError("generation failed")])
+    monkeypatch.setattr(handlers.diary_delivery, "margin", generate)
+    request = AsyncMock(return_value=SimpleNamespace(message_id=50))
+    bot = Bot("1:test", session=request)
+
+    async def command(uid, chat_type, chat_id, message_id):
+        update = Update.model_validate({"update_id": message_id, "message": {
+            "message_id": message_id, "date": 10, "chat": {"id": chat_id, "type": chat_type},
+            "from": {"id": uid, "first_name": "Автор", "is_bot": False}, "text": "/telo",
+        }})
+        await dispatcher.feed_update(bot, update)
+
+    await command(as_user + 1, "private", as_user + 1, 1)
+    await command(as_user, "group", -10, 2)
+    generate.assert_not_awaited()
+    request.assert_not_awaited()
+
+    await command(as_user, "private", as_user, 3)
+    request.assert_awaited_once()
+    reply = request.await_args.args[1]
+    assert isinstance(reply, SendMessage) and reply.text == "Белый налив." and reply.chat_id == as_user
+    path = userctx.user_root() / "_diary_delivery.json"
+    before = path.read_bytes()
+    await command(as_user, "private", as_user, 4)
+    assert request.await_args.args[1].text == LLMError("generation failed").user_message
+    assert path.read_bytes() == before
+    assert list(vault.sessions_dir().iterdir()) == []
 
 
 @pytest.mark.asyncio

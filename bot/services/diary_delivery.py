@@ -1,11 +1,14 @@
-"""Один вечерний слот либо одна воскресная отправка владельцу."""
+"""Плановые отправки владельцу и реплики «В саду» по команде."""
 from __future__ import annotations
 
 import json
 import random
 import re
 from datetime import date, datetime, time, timedelta
+from itertools import chain
+from pathlib import Path
 
+from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 
 from .. import diary, llm, session, telegram_ids, userctx, vault
@@ -36,15 +39,69 @@ async def margin(recent: list[str]) -> str:
     raise LLMError("invalid margins reply")
 
 
+def _load_state() -> tuple[Path, dict]:
+    path = userctx.user_root() / "_diary_delivery.json"
+    if path.exists():
+        return path, json.loads(path.read_text("utf-8"))
+    return path, {"slots": {}}
+
+
+def _recent_margins(state: dict) -> list[str]:
+    records = chain(state["slots"].items(), state.get("manual", {}).items())
+    # У прежних плановых отправок известна только дата в ключе слота.
+    history = sorted(
+        (slot.get("sending_at", key), slot["text"]) for key, slot in records
+        if slot["kind"] == "margins" and slot["status"] in {"sent", "sending"}
+    )
+    return [text for _, text in history[-7:]]
+
+
+async def _send_slot(
+    bot: Bot, uid: int, path: Path, state: dict, slot: dict, *, next_date: str | None = None,
+) -> None:
+    old_date = state.get("next_margin")
+    if next_date is not None:
+        state["next_margin"] = next_date
+    # Telegram не даёт идемпотентного ключа. При неизвестном результате не дублируем отправку.
+    slot.update(
+        status="sending", telegram_bot_id=telegram_ids.current_bot_id(),
+        sending_at=datetime.now(diary.MOSCOW).isoformat(),
+    )
+    atomic_write_json(path, state)
+    try:
+        sent = await bot.send_message(uid, slot["text"])
+    except (TelegramRetryAfter, TelegramBadRequest):
+        slot["status"] = "ready"
+        if next_date is not None:
+            state["next_margin"] = old_date
+        atomic_write_json(path, state)
+        raise
+    slot.update(status="sent", message_id=sent.message_id)
+    atomic_write_json(path, state)
+
+
+async def send_manual_margin(bot: Bot, uid: int, command_id: int) -> None:
+    async with session.lock_for(uid):
+        path, state = _load_state()
+        # Один и тот же Telegram update может прийти повторно после перезапуска.
+        key = f"{telegram_ids.current_bot_id()}:{command_id}"
+        manual = state.setdefault("manual", {})
+        slot = manual.get(key)
+        if slot is None:
+            slot = {"kind": "margins", "text": await margin(_recent_margins(state))}
+            manual[key] = slot
+        elif slot["status"] in {"sent", "sending"}:
+            return
+        await _send_slot(bot, uid, path, state, slot)
+
+
 async def dispatch(bot, *, now: datetime | None = None) -> None:
     now = (now or datetime.now(diary.MOSCOW)).astimezone(diary.MOSCOW)
     userctx.set_user(OWNER_TELEGRAM_ID)
     async with session.lock_for(OWNER_TELEGRAM_ID):
-        path = userctx.user_root() / "_diary_delivery.json"
-        if path.exists():
-            state = json.loads(path.read_text("utf-8"))
-        else:
-            state = {"next_margin": next_margin(now.date()), "slots": {}}
+        path, state = _load_state()
+        if "next_margin" not in state:
+            state["next_margin"] = next_margin(now.date())
             atomic_write_json(path, state)
         day = now.date().isoformat()
         sunday = now.weekday() == 6
@@ -68,27 +125,11 @@ async def dispatch(bot, *, now: datetime | None = None) -> None:
                 text = "\n\n".join(item["text"] for item in observations)
                 kind = "weekly"
             else:
-                recent = [s["text"] for s in slots.values()
-                          if s["kind"] == "margins" and s["status"] in {"sent", "sending"}]
-                text, kind = await margin(recent[-7:]), "margins"
+                text, kind = await margin(_recent_margins(state)), "margins"
             slot = {"kind": kind, "text": text, "status": "ready", "observations": observations}
             slots[day] = slot
-        # Telegram не даёт идемпотентного ключа. При неизвестном результате не дублируем отправку.
-        old_date = state["next_margin"]
-        if slot["kind"] == "margins":
-            state["next_margin"] = next_margin(now.date())
-        slot["telegram_bot_id"] = telegram_ids.current_bot_id()
-        slot["status"] = "sending"
-        atomic_write_json(path, state)
-        try:
-            sent = await bot.send_message(OWNER_TELEGRAM_ID, slot["text"])
-        except (TelegramRetryAfter, TelegramBadRequest):
-            slot["status"] = "ready"
-            state["next_margin"] = old_date
-            atomic_write_json(path, state)
-            raise
-        slot.update(status="sent", message_id=sent.message_id)
-        atomic_write_json(path, state)
+        next_date = next_margin(now.date()) if slot["kind"] == "margins" else None
+        await _send_slot(bot, OWNER_TELEGRAM_ID, path, state, slot, next_date=next_date)
 
 
 async def backfill() -> None:

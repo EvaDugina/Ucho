@@ -38,6 +38,7 @@ from .middleware import AccessMiddleware
 from .services import (
     conversation_service,
     deletion_service,
+    diary_delivery,
     note_service,
     session_messages,
     voice_service,
@@ -272,6 +273,14 @@ async def cmd_help(message: Message) -> None:
 @router.message(Command("pebble"))
 async def cmd_pebble(message: Message) -> None:
     await message.answer("Больно.")
+
+
+@router.message(Command("telo"))
+async def cmd_telo(message: Message) -> None:
+    try:
+        await diary_delivery.send_manual_margin(message.bot, message.chat.id, message.message_id)
+    except LLMError as exc:
+        await message.answer(exc.user_message)
 
 
 @router.message(Command("ask"))
