@@ -164,7 +164,7 @@ def _decode_text(data: bytes) -> str:
             return data.decode(encoding)
         except UnicodeDecodeError:
             continue
-    raise BookError("Не смог определить кодировку текста.")
+    raise BookError("Не смогла определить кодировку текста.")
 
 
 def _normalize_text(text: str) -> str:

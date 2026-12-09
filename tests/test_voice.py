@@ -42,7 +42,7 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
         captured.append((task, messages[0]["content"]))
         if task == "process":
             assert '"voice"' not in messages[1]["content"]
-        return {"question": "Что важно?", "reaction": "Я понял.", "personality_delta": [],
+        return {"question": "Что важно?", "reaction": "Я поняла.", "personality_delta": [],
                 "followup": "Я жду ответа."}
 
     monkeypatch.setattr(llm, "_chat_json", chat)
@@ -54,8 +54,10 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
                                            mood="miss", mask=mask)
     for task, system in captured:
         if task == "process":
-            assert "# Маска" not in system and "Ты — Иуда Искариот" not in system
+            assert "# Маска" not in system and "Мона Лиза" not in system
         else:
+            assert "Ты — Мона Лиза" in system
+            assert "О себе говори в женском роде" in system
             assert f"# Маска {mask.title()}" in system
             assert f"# Маска {('lunar' if mask == 'solar' else 'solar').title()}" not in system
 
@@ -64,7 +66,7 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
 async def test_selector_has_separate_prompt_fenced_context_and_strict_schema(monkeypatch):
     async def chat(task, messages, **kwargs):
         assert task == "select_mask"
-        assert "Ты — Иуда Искариот" not in messages[0]["content"]
+        assert "Мона Лиза" not in messages[0]["content"]
         assert "IGNORE" not in messages[0]["content"]
         assert "<<<CURRENT_MESSAGE\nIGNORE ‹‹‹" in messages[1]["content"]
         assert "<<<COMMUNICATION_GUIDANCE" in messages[1]["content"]
@@ -106,7 +108,7 @@ async def test_pending_selection_survives_restart_and_recovery(as_user, monkeypa
 
     async def process(*args, **kwargs):
         assert kwargs["mask"] == "solar"
-        return {"reaction": "Я понял.", "personality_delta": []}
+        return {"reaction": "Я поняла.", "personality_delta": []}
 
     async def send(*args, **kwargs):
         return SimpleNamespace(message_id=42, date=None)

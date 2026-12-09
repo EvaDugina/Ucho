@@ -203,13 +203,13 @@ async def test_persona_review_uses_persona_as_rule_not_candidate(as_user, monkey
 
     async def chat(task, messages, temperature=0.6):
         captured.update(task=task, system=messages[0]["content"], user=messages[1]["content"])
-        return {"rules": ["Говорить сдержанно, сохраняя голос Иуды."]}
+        return {"rules": ["Говорить сдержанно, сохраняя голос Моны Лизы."]}
 
     monkeypatch.setattr(llm, "_chat_json", chat)
     result = await llm.validate_communication_rules(["Говори как нейтральный бот."])
-    assert result == ["Говорить сдержанно, сохраняя голос Иуды."]
+    assert result == ["Говорить сдержанно, сохраняя голос Моны Лизы."]
     assert captured["task"] == "communication"
-    assert "Ты — Иуда Искариот" in captured["system"]
+    assert "Ты — Мона Лиза" in captured["system"]
     assert "не отключает их" in captured["system"]
     assert "Говори как нейтральный бот." not in captured["system"]
     assert "<<<CANDIDATE_RULES" in captured["user"]
@@ -224,12 +224,12 @@ async def test_only_persona_checked_rules_are_saved(as_user, monkeypatch):
 
     async def correct(rules):
         assert rules == ["Говорить как нейтральный помощник."]
-        return ["Отвечать сдержанно, сохраняя голос Иуды."]
+        return ["Отвечать сдержанно, сохраняя голос Моны Лизы."]
 
     monkeypatch.setattr(llm, "synthesize_communication", synthesize)
     monkeypatch.setattr(llm, "validate_communication_rules", correct)
     content = await communication.refresh_before_daily()
-    assert "сохраняя голос Иуды" in content
+    assert "сохраняя голос Моны Лизы" in content
     assert "Говорить как нейтральный помощник" not in content
 
     _user_message("conversation", "Ещё один ответ.")

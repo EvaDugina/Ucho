@@ -624,7 +624,7 @@ async def cmd_leta(message: Message, command: CommandObject) -> None:
         async with session.lock_for(uid):
             deletion_service.delete_current_user_data()
     except VaultError:
-        await message.answer("Не удалил: проверка безопасности не прошла.")
+        await message.answer("Проверка безопасности не прошла. Я не удалила данные.")
         return
     await _delete_chat_messages_after_leta(message, message_ids)
     await message.answer("Активные личные данные удалены. Старые снимки остаются до ротации.")

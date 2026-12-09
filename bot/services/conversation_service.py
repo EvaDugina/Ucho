@@ -110,7 +110,7 @@ async def process_probe_answer(
     current.pending_answer_event_id = None
     session.persist()
 
-    reaction = str(result.get("reaction") or "").strip() or "Я услышал тебя."
+    reaction = str(result.get("reaction") or "").strip() or "Я услышала тебя."
     new_q_num = vault.next_q_num()
     reaction_metadata = {"voice": decision}
     session.set_question(reaction, active_domain, q_num=new_q_num, metadata=reaction_metadata)

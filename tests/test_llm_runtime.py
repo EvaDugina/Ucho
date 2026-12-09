@@ -30,9 +30,9 @@ async def test_profile_question_and_answer_are_fenced_user_data(monkeypatch):
     analysis_system = captured[0][1][0]["content"]
     reaction_system = captured[1][1][0]["content"]
     reaction_user = captured[1][1][-1]["content"]
-    assert "Ты — Иуда Искариот" not in analysis_system
-    assert "Ты — Иуда Искариот" in reaction_system
-    assert "Твой путь с человеком напротив происходит" in reaction_system
+    assert "Мона Лиза" not in analysis_system
+    assert "Ты — Мона Лиза" in reaction_system
+    assert "Ваше знакомство складывается сейчас" in reaction_system
     assert "учител" not in reaction_system.lower()
     assert malicious not in reaction_system
     assert "<<<PROFILE_CONTEXT" in reaction_user
@@ -85,7 +85,7 @@ async def test_generated_question_is_single_line_and_limited(monkeypatch):
 
     monkeypatch.setattr(llm, "_chat_json", chat)
     result = await llm.ask_next(domain="ethics")
-    assert "Ты — Иуда Искариот" in captured["system"]
+    assert "Ты — Мона Лиза" in captured["system"]
     assert "Задай собеседнику один конкретный вопрос" in captured["system"]
     assert "\n" not in result["question"]
     assert len(result["question"]) <= 2_001
@@ -123,7 +123,7 @@ async def test_unanswered_followup_uses_fenced_question_and_session(monkeypatch)
 @pytest.mark.asyncio
 async def test_unanswered_followup_rejects_multiple_sentences(monkeypatch):
     async def chat(*args, **kwargs):
-        return {"followup": "Я ждал тебя. Теперь отвечай."}
+        return {"followup": "Я ждала тебя. Теперь отвечай."}
 
     monkeypatch.setattr(llm, "_chat_json", chat)
     with pytest.raises(LLMError, match="malformed unanswered"):
@@ -156,7 +156,7 @@ async def test_book_metadata_and_excerpt_are_fenced_user_data(monkeypatch):
 
     system = captured["messages"][0]["content"]
     user = captured["messages"][-1]["content"]
-    assert "Ты — Иуда Искариот" in system
+    assert "Ты — Мона Лиза" in system
     assert malicious not in system
     assert "<<<BOOK_METADATA" in user
     assert "<<<BOOK_EXCERPT" in user
@@ -177,7 +177,7 @@ async def test_about_synthesis_returns_validated_metadata_and_unwrapped_markdown
 
     monkeypatch.setattr(llm, "_chat_json", chat)
     profile = await llm.synthesize_about("", [{"quote": "Мой ответ"}])
-    assert "Ты — Иуда Искариот" not in captured["system"]
+    assert "Мона Лиза" not in captured["system"]
     assert profile.startswith(
         '---\nРегистр речи: "книжный: образный"\nТон речи: "спокойный"\n'
         'Открытость: "4/5"\nПереносимость провокаций: "..."\n'
