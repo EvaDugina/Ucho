@@ -1,3 +1,4 @@
+import json
 from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -38,8 +39,6 @@ async def test_sunday_empty_week_one_margin_even_after_restart(owner, bot, monke
 
 @pytest.mark.asyncio
 async def test_sunday_failure_retries_and_report_preserves_evening_date(owner, bot, monkeypatch):
-    import json
-
     await delivery.dispatch(bot, now=when(11, 9))
     path = userctx.user_root() / "_diary_delivery.json"
     before = json.loads(path.read_text())["next_margin"]
@@ -55,9 +54,20 @@ async def test_sunday_failure_retries_and_report_preserves_evening_date(owner, b
 
 @pytest.mark.asyncio
 async def test_legacy_dates_ignored_and_missed_evenings_do_not_accumulate(owner, bot, monkeypatch):
-    vault.mark_daily_sent_details("Europe/Moscow", q_num=1, session_id="legacy", day="2025-01-01")
+    legacy = {
+        "last_q_num": 7,
+        "last_daily_date": "2026-11-27", "last_daily_q_num": 7, "last_daily_session_id": "legacy",
+        "daily_interval_days": 5, "next_daily_date": "2026-12-02", "unanswered_followup_date": "2026-12-01",
+        "daily_reminder_date": "2026-12-01", "daily_reminder_at": "2026-12-01T19:00:00+03:00",
+    }
+    path = vault.state_file()
+    path.write_text(json.dumps(legacy), encoding="utf-8")
     monkeypatch.setattr(delivery, "margin", AsyncMock(return_value="Свет на краю стола."))
     await delivery.dispatch(bot, now=when(1, 20))
+    await delivery.dispatch(bot, now=when(2, 20))
+    bot.send_message.assert_not_awaited()
+    assert vault.next_q_num() == 8
+    assert json.loads(path.read_text("utf-8")) == {**legacy, "last_q_num": 8}
     await delivery.dispatch(bot, now=when(11, 18))
     bot.send_message.assert_not_awaited()
     await delivery.dispatch(bot, now=when(11, 19))
