@@ -17,12 +17,12 @@ TELEGRAM_BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 TELEGRAM_PROXY_URL = (os.getenv("TELEGRAM_PROXY_URL") or "").strip()
 
 _AITUNNEL_BASE_URL = "https://api.aitunnel.ru/v1"
-_AITUNNEL_PRIMARY_MODEL = "qwen3-235b-a22b-2507"
-_AITUNNEL_FALLBACK_MODELS = ("deepseek-v4-flash",)
+_AITUNNEL_PRIMARY_MODEL = "gemini-3.8-flash"
+_AITUNNEL_FALLBACK_MODELS = ("gemini-3.7-flash",)
 
 _OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-_OPENROUTER_PRIMARY_MODEL = "qwen/qwen3-235b-a22b-2507"
-_OPENROUTER_FALLBACK_MODELS = ("deepseek/deepseek-v4-flash",)
+_OPENROUTER_PRIMARY_MODEL = "google/gemini-3.8-flash"
+_OPENROUTER_FALLBACK_MODELS = ("google/gemini-3.7-flash",)
 
 
 def _aitunnel_base_url(value: str | None) -> str:

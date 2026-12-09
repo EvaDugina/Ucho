@@ -9,7 +9,8 @@
 
 - Python 3.12, aiogram 3.13, APScheduler 3.10, markdown-it-py 4.2.
 - OpenAI-compatible LLM: OpenRouter при непустом `OPENROUTER_API_KEY`, иначе
-  AITunnel. Primary/fallback задаются env.
+  AITunnel. Для всех LLM-задач основная модель по умолчанию — Gemini 3.8 Flash,
+  резервная — Gemini 3.7 Flash.
 - Файловый vault вместо БД; Git для данных не используется.
 - Docker Compose — единственный runtime и тестовый контур.
 - Контейнер работает с `TZ=Europe/Moscow`: локальные `datetime.now()` и имена
@@ -483,7 +484,18 @@ Intentionally deferred:
 - `synthesize_about`: нейтральный внутренний профиль.
 - `/about`: отправка полного нейтрального профиля без дополнительной генерации.
 
-Primary и fallback выбираются per task из env; специальных внешних скиллов нет.
+OpenRouter использует `google/gemini-3.8-flash` и `google/gemini-3.7-flash`,
+AITunnel — `gemini-3.8-flash` и `gemini-3.7-flash`. При ошибке запроса или
+ответе без JSON-объекта бот пробует следующую модель.
+
+При обновлении существующего экземпляра значения `OPENROUTER_MODEL_DEFAULT`
+и `OPENROUTER_MODEL_FALLBACKS` из окружения имеют приоритет над парой по умолчанию.
+Чтобы применить новую пару, удалите прежние значения этих двух переменных или
+укажите в них новые ID. Для AITunnel общую пару задаёт Docker Compose.
+Настройки отдельных задач также имеют приоритет, например `OPENROUTER_MODEL_ASK`
+и `OPENROUTER_FALLBACK_ASK` для OpenRouter или `LLM_MODEL_ASK` и
+`LLM_FALLBACK_ASK` для AITunnel.
+
 После исчерпания маршрута `llm.py` распознаёт HTTP 402 и код
 `insufficient_quota` в HTTP 429 как платёжный отказ. Уведомление через текущий
 экземпляр Telegram Bot отправляется только `OWNER_TELEGRAM_ID` при ошибке любого

@@ -33,19 +33,9 @@ def _reply(content: str):
 
 
 def _stub_client(monkeypatch, results):
-    pending = iter(results)
-
-    async def create(**kwargs):
-        result = next(pending)
-        if isinstance(result, Exception):
-            raise result
-        return result
-
-    monkeypatch.setattr(
-        llm,
-        "_client",
-        SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))),
-    )
+    create = AsyncMock(side_effect=results)
+    monkeypatch.setattr(llm._client.chat.completions, "create", create)
+    return create
 
 
 @pytest.mark.asyncio
@@ -118,17 +108,23 @@ async def test_other_model_success_does_not_rearm_billing_alert(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_successful_fallback_does_not_alert(monkeypatch):
-    monkeypatch.setattr(llm, "_models_for", lambda task: ("primary", "fallback"))
-    _stub_client(monkeypatch, [_api_error(402), _reply('{"reply": "Ответ запасной модели"}')])
-    sent = []
-
-    async def notify():
-        sent.append("alert")
-
+@pytest.mark.parametrize(("first", "uses_fallback"), [
+    (_reply('{"reply": "Основная"}'), False),
+    (_api_error(402), True),
+    (_reply("Некорректный JSON"), True),
+])
+async def test_successful_model_route_does_not_alert(monkeypatch, first, uses_fallback):
+    primary, fallback = "gemini-3.8-flash", "gemini-3.7-flash"
+    monkeypatch.setitem(llm._TASK_ROUTES, "about", (primary, (fallback,)))
+    create = _stub_client(monkeypatch, [first, _reply('{"reply": "Резервная"}')])
+    notify = AsyncMock()
     llm.set_billing_notifier(notify)
-    assert await llm._chat_json("about", []) == {"reply": "Ответ запасной модели"}
-    assert sent == []
+
+    assert await llm._chat_json("about", []) == {"reply": "Резервная" if uses_fallback else "Основная"}
+    assert [call.kwargs["model"] for call in create.await_args_list] == (
+        [primary, fallback] if uses_fallback else [primary]
+    )
+    notify.assert_not_awaited()
 
 
 @pytest.mark.asyncio
