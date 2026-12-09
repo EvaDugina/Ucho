@@ -50,8 +50,6 @@ router.message.outer_middleware(AccessMiddleware())
 router.callback_query.outer_middleware(AccessMiddleware())
 
 LETA_CHAT_PURGE_DELAY_SECONDS = 0.08
-# Telegram file_id стикера 🖕 из VYABLOKAH для @YablonnayaLizaBot.
-PEBBLE_STICKER_ID = "CAACAgIAAxUAAWsZ2NE04STqpQZ1sUfkv4ENeoANAALsoQAC31k4S9cO5yUbzX1QPQQ"
 PENDING_ANALYSIS_MESSAGE = (
     "Не удалось завершить анализ. Сообщение сохранено и будет обработано после "
     "восстановления связи с LLM."
@@ -273,10 +271,6 @@ async def cmd_help(message: Message) -> None:
 
 @router.message(Command("pebble"))
 async def cmd_pebble(message: Message) -> None:
-    try:
-        await message.answer_sticker(PEBBLE_STICKER_ID)
-    except TelegramAPIError as exc:
-        log.warning("pebble sticker unavailable: %s", type(exc).__name__)
     await message.answer("Больно.")
 
 

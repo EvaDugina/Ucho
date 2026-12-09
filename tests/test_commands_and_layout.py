@@ -7,8 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.methods import SendMessage, SendSticker
+from aiogram.methods import SendMessage
 from aiogram.types import Update
 
 from bot import commands, handlers, userctx, users, vault
@@ -102,8 +101,7 @@ def dispatcher():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("sticker_rejected", [False, True])
-async def test_pebble_sends_sticker_then_text(dispatcher, monkeypatch, sticker_rejected):
+async def test_pebble_sends_only_text(dispatcher, monkeypatch):
     owner = OWNER_TELEGRAM_ID
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == owner)
     sender = {"id": owner, "first_name": "Автор", "is_bot": False}
@@ -112,16 +110,12 @@ async def test_pebble_sends_sticker_then_text(dispatcher, monkeypatch, sticker_r
         "from": sender, "text": "/pebble",
     }})
 
-    async def send(bot, method, **kwargs):
-        if sticker_rejected and isinstance(method, SendSticker):
-            raise TelegramBadRequest(method, "invalid sticker")
-
-    request = AsyncMock(side_effect=send)
+    request = AsyncMock()
     await dispatcher.feed_update(Bot("1:test", session=request), update)
-    sticker, reply = [call.args[1] for call in request.await_args_list]
-    assert isinstance(sticker, SendSticker) and sticker.sticker == handlers.PEBBLE_STICKER_ID
+    request.assert_awaited_once()
+    reply = request.await_args.args[1]
     assert isinstance(reply, SendMessage) and reply.text == "Больно."
-    assert sticker.chat_id == reply.chat_id == owner
+    assert reply.chat_id == owner
 
 
 @pytest.mark.asyncio
