@@ -187,7 +187,7 @@ async def test_note_service_uses_current_process_contract(as_user, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_ucho_starts_new_context_and_followup_stays_there(as_user, monkeypatch):
+async def test_note_starts_new_context_and_followup_stays_there(as_user, monkeypatch):
     from bot.services import note_service
 
     old = session.start(domain="ethics")
@@ -221,7 +221,7 @@ async def test_ucho_starts_new_context_and_followup_stays_there(as_user, monkeyp
     assert len(new_events) == 1
     assert new_events[0]["kind"] == "note"
     assert new_events[0]["q_num"] is None
-    assert new_events[0]["metadata"]["source"] == "ucho"
+    assert new_events[0]["metadata"]["source"] == "plain_text"
     assert prompts[0][0] == "(свободная заметка)"
     assert "Новая тема" in prompts[0][2]
     assert "Старый вопрос" not in prompts[0][2]
@@ -246,7 +246,7 @@ async def test_ucho_starts_new_context_and_followup_stays_there(as_user, monkeyp
 
 
 @pytest.mark.asyncio
-async def test_pending_ucho_recovers_as_note_in_new_session(as_user, monkeypatch):
+async def test_pending_note_recovers_as_note_in_new_session(as_user, monkeypatch):
     from bot.services import note_service
 
     old = session.start(domain="ethics")
@@ -309,7 +309,7 @@ async def test_busy_non_answer_generation_does_not_queue_old_session(
     message = SimpleNamespace(answer=answer)
     await handlers._process_current_text(message, "Ответ не на тот вопрос")
     assert session.has_queued() is False
-    note.assert_awaited_once_with(message, "Ответ не на тот вопрос", source="plain_text")
+    note.assert_awaited_once_with(message, "Ответ не на тот вопрос")
     assert replies == []
 
 

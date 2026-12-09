@@ -26,18 +26,5 @@ fi
 
 preflight_env
 
-cd "$APP_DIR"
-
-if [ "$SKIP_TESTS" = "1" ]; then
-  log "Skipping smoke tests because SKIP_TESTS=1"
-else
-  log "Running smoke tests in Docker (base image: $PYTHON_BASE_IMAGE)"
-  compose_cmd run --rm --build -e VAULT_PATH=/tmp/ucho-test bot pytest tests/smoke
-fi
-
-log "Rebuilding and restarting bot (base image: $PYTHON_BASE_IMAGE)"
-compose_cmd up -d --build bot
-compose_cmd ps bot
-compose_cmd logs --tail=80 bot
-
+release_bot
 log "Update done"

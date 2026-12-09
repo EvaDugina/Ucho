@@ -14,9 +14,3 @@ def user_write(op_name: str) -> Iterator[None]:
     if userctx.current_uid() is None:
         raise VaultError(f"{op_name}: user-scoped write requires current uid")
     yield
-
-
-@contextmanager
-def books_write(_op_name: str) -> Iterator[None]:
-    """Общая библиотека не зависит от пользовательского контекста."""
-    yield

@@ -4,6 +4,21 @@ log() {
   printf '\n==> %s\n' "$*"
 }
 
+release_bot() {
+  cd "$APP_DIR"
+  compose_cmd build bot
+  if [ "$SKIP_TESTS" != "1" ]; then
+    compose_cmd run --rm --no-deps -e VAULT_PATH=/tmp/ucho-test bot pytest tests/smoke
+  fi
+  compose_cmd stop bot
+  compose_cmd run --rm --no-deps bot python -m deploy.remove_legacy_library
+  compose_cmd up -d --no-build bot
+  compose_cmd exec -T bot sh -ec 'test ! -e /vault/books && test ! -L /vault/books'
+  compose_cmd exec -T bot python -m deploy.verify_menu
+  compose_cmd ps bot
+  compose_cmd logs --tail=80 bot
+}
+
 die() {
   printf '\nERROR: %s\n' "$*" >&2
   exit 1

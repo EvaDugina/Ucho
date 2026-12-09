@@ -7,10 +7,10 @@
 
 ## Команды владельца
 
-- Обычный текст продолжает разговор. `/ucho <текст>` начинает отдельную запись.
+- Пришлите обычный текст. Он начнёт запись или продолжит текущий разговор.
 - `/mirror` собирает развёрнутый разбор всего дневника своими словами.
-- `/ask [тема или затравка]` вызывает вопрос. Книжный вопрос доступен через `/sea`.
-- `/upload` добавляет книгу. `/pebble`, `/help`, `/start` и `/leta` доступны в меню.
+- `/ask [тема или затравка]` вызывает вопрос.
+- `/pebble`, `/help`, `/start` и `/leta` доступны в меню.
 
 По воскресеньям в 10:00 МСК приходит до трёх наблюдений с опорой на разные дни.
 Если содержательных связей за неделю нет, Лиза присылает короткую реплику «На полях».
@@ -35,11 +35,6 @@ vault/
 │   ├── _diary_delivery.json
 │   ├── _session.json
 │   └── _state.json
-├── books/<book-id>/
-│   ├── source.<ext>
-│   ├── text.txt
-│   ├── structure.json
-│   └── metadata.json
 └── .ucho/
     └── log.md
 ```
@@ -48,9 +43,8 @@ vault/
 JSONL автоматически создаётся читаемая Markdown-страница для Obsidian. Бот
 пересоздаёт её из JSONL после новой записи и при старте, поэтому правки страницы
 будут перезаписаны. `_session.json` нужен
-для восстановления незавершённых записей. В `_state.json` остаются номера вопросов
-и срок ожидания файла по `/upload`. Дата следующей реплики и подтверждения отправок записываются
-в `_diary_delivery.json`. Библиотека `books/` общая.
+для восстановления незавершённых записей. В `_state.json` хранится номер вопроса.
+Дата следующей реплики и результат отправки записываются в `_diary_delivery.json`.
 Имена пары файлов имеют вид `YYYYMMDDTHHMMSS_<uuid>.jsonl` и
 `YYYYMMDDTHHMMSS_<uuid>.md`, поэтому разговоры сортируются по времени начала.
 
@@ -74,7 +68,7 @@ BACKUP_HOST_PATH=C:/path/to/UchoBackups
 
 Если задан `OPENROUTER_API_KEY`, он используется вместо AITunnel.
 Рассылками дневника управляет существующий флаг `BACKGROUND_JOBS_ENABLED`.
-Старые даты вопросов и книжных напоминаний при обновлении игнорируются.
+Старые даты автоматических вопросов при обновлении игнорируются.
 
 ```powershell
 docker compose up -d --build bot
@@ -82,26 +76,6 @@ docker compose logs -f bot
 ```
 
 Исходники копируются в image, поэтому после правок нужен `--build`.
-
-## Книги
-
-Владелец может загрузить EPUB, FB2, `.md`, `.markdown` и `.txt` до 20 МБ.
-PDF отклоняется.
-
-- Отправьте документ с caption `/upload`; или
-- отправьте `/upload`, затем один документ в течение десяти минут.
-
-Структура извлекается обычными парсерами без LLM. EPUB использует nav/NCX или
-linear spine fallback, FB2 — верхние section основного body, Markdown — CommonMark
-headings, TXT — абзацы в одном разделе с названием файла. EPUB разбирается в памяти
-без извлечения ZIP на диск; проверяются
-traversal, DTD/entity, повреждения, число файлов и общий распакованный объём.
-
-Фрагмент выбирается только внутри одной верхней главы. Лишь после этого LLM
-получает цитату до 1200 символов и формирует вопрос; полная книга модели не
-передаётся. SHA-256 нормализованного текста определяет дедупликацию новых книг.
-
-Владелец выбирает книгу в постраничном списке `/sea`.
 
 ## Резервные копии
 
@@ -124,22 +98,21 @@ docker compose run --rm bot python -m bot.backup verify "/backups/<имя-сни
 
 Восстановление делает копию в новый пустой каталог. Остановите бота, проверьте
 снимок, затем смонтируйте на хосте отдельный каталог назначения как
-`/restore-parent` и выполните команду ниже. После сверки укажите новый
-путь в `VAULT_HOST_PATH` и запустите бота. Ничего не перезаписывается поверх
-текущих данных. Копии находятся на том же хосте; перенос на другой хост пока
-выполняется вручную.
+`/restore-parent` и выполните команду ниже. После сверки укажите восстановленную
+папку в `VAULT_HOST_PATH`. Перед запуском бота выполните шаг очистки ниже.
 
 ```powershell
 docker compose run --rm -v "C:/path/to/restore-parent:/restore-parent" bot python -m bot.backup restore "/backups/<имя-снимка>" /restore-parent/ucho-restored
 ```
 
-Если индекс старой EPUB/FB2/Markdown/TXT-книги повреждён, при остановленном боте
-сначала проверьте состояние, затем восстановите его из сохранённого исходника:
+При остановленном боте выполните на актуальном образе:
 
 ```powershell
-docker compose run --rm bot python scripts/repair_books.py
-docker compose run --rm bot python scripts/repair_books.py --apply
+docker compose run --rm --no-deps bot python -m deploy.remove_legacy_library
+docker compose up -d bot
 ```
+
+Шаг удаляет `books/` только из рабочей копии. Скрипты выпуска выполняют его автоматически.
 
 ## Тесты и проверки
 
@@ -149,7 +122,7 @@ docker compose run --rm bot python scripts/repair_books.py --apply
 docker compose build bot
 docker compose run --rm -e VAULT_PATH=/tmp/ucho-test bot pytest
 docker compose run --rm -e VAULT_PATH=/tmp/ucho-smoke bot pytest tests/smoke
-docker compose run --rm bot ruff check bot scripts tests
+docker compose run --rm bot ruff check bot deploy tests
 docker run --rm -v "${PWD}:/repo" zricethezav/gitleaks:latest detect --source=/repo
 ```
 
@@ -167,8 +140,7 @@ docker run --rm -v "${PWD}:/repo" zricethezav/gitleaks:latest detect --source=/r
 ## Приватность и безопасность
 
 - Владелец инфраструктуры имеет доступ к vault.
-- Принятый текст и выбранная книжная цитата передаются настроенному внешнему
-  LLM-провайдеру; полная книга не передаётся.
+- Принятый текст передаётся настроенному внешнему LLM-провайдеру.
 - Незнакомые пользователи игнорируются middleware.
 - Дневник открывается только в личном чате владельца.
 - В обеих масках, solar и lunar, Лиза говорит о себе в женском роде, обращаясь к

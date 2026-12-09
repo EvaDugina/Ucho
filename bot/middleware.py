@@ -33,7 +33,7 @@ class AccessMiddleware(BaseMiddleware):
             return
         userctx.set_user(uid)
         if isinstance(event, Message):
-            if event.text is None and event.document is None:
+            if event.text is None:
                 log.info(
                     "ignored non-text message: uid=%s kind=%s message_id=%s",
                     uid,
@@ -41,11 +41,11 @@ class AccessMiddleware(BaseMiddleware):
                     event.message_id,
                 )
                 try:
-                    await event.answer("Я принимаю текст и книги через /upload.")
+                    await event.answer("Я принимаю только текст.")
                 except Exception:
                     log.exception("failed to send non-text reply to %s", uid)
                 return
-            text = event.text or event.caption or ""
+            text = event.text
             kind = "command" if text.startswith("/") else "text"
             log.info(
                 "incoming message: uid=%s kind=%s message_id=%s text_len=%s",

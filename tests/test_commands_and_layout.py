@@ -1,10 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock
 
-from bot import commands, handlers, userctx, vault
+import pytest
+from aiogram import Bot, Dispatcher
+from aiogram.types import Update
+
+from bot import commands, handlers, userctx, users, vault
 from bot.config import OWNER_TELEGRAM_ID
 from bot.errors import LLMError
 
@@ -12,16 +17,11 @@ from bot.errors import LLMError
 def test_exact_command_list_and_removed_handlers_absent():
     assert [item.command for item in commands.BOT_COMMANDS] == [
         "pebble",
-        "ucho",
         "ask",
         "mirror",
         "leta",
         "help",
         "start",
-    ]
-    assert [item.command for item in commands.ADMIN_COMMANDS] == [
-        "upload",
-        "sea",
     ]
     for name in (
         "cmd_about",
@@ -59,7 +59,7 @@ def test_unknown_command_handler_is_registered_after_known_handlers():
     observers = handlers.router.message.handlers
     callback_names = [item.callback.__name__ for item in observers]
     assert "unknown_command" in callback_names
-    assert callback_names.index("unknown_command") > callback_names.index("cmd_sea")
+    assert callback_names.index("unknown_command") > callback_names.index("cmd_leta")
 
 
 def test_start_registers_commands_after_chat_becomes_available():
@@ -73,105 +73,64 @@ def test_start_registers_commands_after_chat_becomes_available():
     asyncio.run(handlers.cmd_start(message))
     bot.set_my_commands.assert_awaited_once()
     sent = bot.set_my_commands.await_args.kwargs
-    assert sent["scope"].chat_id == 1
-    assert sent["commands"][-1].command == "sea"
+    assert sent["scope"].chat_id == OWNER_TELEGRAM_ID
+    assert sent["commands"] == commands.BOT_COMMANDS
     message.answer.assert_awaited_once()
 
 
-def test_non_owner_start_and_help_hide_book_commands():
-    bot = SimpleNamespace(set_my_commands=AsyncMock())
-    message = SimpleNamespace(
-        bot=bot,
-        chat=SimpleNamespace(id=2),
-        from_user=SimpleNamespace(id=OWNER_TELEGRAM_ID + 1),
-        answer=AsyncMock(),
-    )
-
-    asyncio.run(handlers.cmd_start(message))
-    assert [item.command for item in bot.set_my_commands.await_args.kwargs["commands"]] == []
-    assert "/sea" not in message.answer.await_args.args[0]
-
+def test_help_matches_telegram_menu():
+    message = SimpleNamespace(answer=AsyncMock())
     asyncio.run(handlers.cmd_help(message))
-    help_text = message.answer.await_args.args[0]
-    assert "/upload" not in help_text
-    assert "/sea" not in help_text
+    assert set(re.findall(r"^/([a-z]+) ", message.answer.await_args.args[0], re.M)) == {
+        item.command for item in commands.BOT_COMMANDS
+    }
 
 
-def test_non_owner_cannot_upload_or_open_library(monkeypatch):
-    non_owner = OWNER_TELEGRAM_ID + 1
-    begin_upload_wait = Mock()
-    ingest = Mock()
-    list_books = Mock()
-    monkeypatch.setattr(handlers.books, "begin_upload_wait", begin_upload_wait)
-    monkeypatch.setattr(handlers.books, "ingest", ingest)
-    monkeypatch.setattr(handlers.books, "list_books", list_books)
-    bot = SimpleNamespace(download=AsyncMock())
-    message = SimpleNamespace(
-        from_user=SimpleNamespace(id=non_owner),
-        document=SimpleNamespace(file_name="book.txt", file_size=100),
-        caption="/upload",
-        bot=bot,
-        answer=AsyncMock(),
-    )
-
-    asyncio.run(handlers.cmd_upload(message))
-    asyncio.run(handlers.on_document(message))
-    asyncio.run(handlers._handle_upload_document(message))
-    asyncio.run(handlers.cmd_sea(message))
-
-    begin_upload_wait.assert_not_called()
-    ingest.assert_not_called()
-    list_books.assert_not_called()
-    bot.download.assert_not_awaited()
-    assert message.answer.await_count == 4
+@pytest.fixture(scope="module")
+def dispatcher():
+    dp = Dispatcher()
+    dp.include_router(handlers.router)
+    return dp
 
 
-def test_owner_can_open_upload_and_library(monkeypatch):
-    begin_upload_wait = Mock()
-    monkeypatch.setattr(handlers.books, "begin_upload_wait", begin_upload_wait)
-    monkeypatch.setattr(handlers, "_sea_keyboard", lambda: ("Книги", None))
-    message = SimpleNamespace(
-        from_user=SimpleNamespace(id=OWNER_TELEGRAM_ID),
-        document=None,
-        answer=AsyncMock(),
-    )
-
-    asyncio.run(handlers.cmd_upload(message))
-    asyncio.run(handlers.cmd_sea(message))
-
-    begin_upload_wait.assert_called_once()
-    assert message.answer.await_count == 2
-    assert message.answer.await_args.args[0] == "Книги"
-
-
-def test_non_owner_old_sea_button_does_not_change_books(monkeypatch):
-    get_book = Mock()
-    monkeypatch.setattr(handlers.books, "get_book", get_book)
-    callback = SimpleNamespace(
-        data="sea:t:book-id:0",
-        from_user=SimpleNamespace(id=OWNER_TELEGRAM_ID + 1),
-        answer=AsyncMock(),
-    )
-
-    asyncio.run(handlers.cb_sea(callback))
-
-    callback.answer.assert_awaited_once_with(
-        "Библиотека доступна только владельцу.", show_alert=True
-    )
-    get_book.assert_not_called()
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("content", "expected"), [
+    *[({"text": "/" + name + " текст"}, "Не знаю такой команды.") for name in ("ucho", "upload", "sea")],
+    ({"document": {"file_id": "f", "file_unique_id": "u"}}, "Я принимаю только текст."),
+    ({"document": {"file_id": "f", "file_unique_id": "u"}, "caption": "/upload"}, "Я принимаю только текст."),
+    ({"document": {"file_id": "f", "file_unique_id": "u"}, "caption": "/ask"}, "Я принимаю только текст."),
+    ({"data": "sea:b:old"}, "Действие недоступно"),
+])
+async def test_retired_inputs_only_reply(dispatcher, as_user, monkeypatch, content, expected):
+    monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
+    sender = {"id": as_user, "first_name": "Автор", "is_bot": False}
+    message = {"message_id": 1, "date": 10, "chat": {"type": "private", "id": as_user}, "from": sender}
+    if "data" in content:
+        update = {"callback_query": {"id": "q", "from": sender, "message": message, "chat_instance": "c", **content}}
+    else:
+        update = {"message": {**message, **content}}
+    request = AsyncMock()
+    bot = Bot("1:test", session=request)
+    await dispatcher.feed_update(bot, Update.model_validate({"update_id": 1, **update}))
+    request.assert_awaited_once()
+    assert request.await_args.args[1].text.startswith(expected)
+    assert list(vault.sessions_dir().iterdir()) == []
+    assert not vault.state_file().exists()
 
 
-def test_owner_old_sea_button_keeps_saved_state(as_user, monkeypatch):
-    monkeypatch.setattr(handlers.users, "is_owner", lambda uid: uid == as_user)
-    ask = AsyncMock()
-    monkeypatch.setattr(handlers, "ask_book_question", ask)
-    state = {"books": {"disabled": ["old"], "scores": {"old": 3}}}
-    vault._save_state(state)
-    callback = SimpleNamespace(data="sea:t:old:0", from_user=SimpleNamespace(id=as_user), answer=AsyncMock())
-    asyncio.run(handlers.cb_sea(callback))
-    callback.answer.assert_awaited_once_with("Неизвестное действие", show_alert=True)
-    ask.assert_not_awaited()
-    assert vault._load_state() == state
+@pytest.mark.asyncio
+async def test_topic_button_still_routes_to_manual_question(dispatcher, as_user, monkeypatch):
+    monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
+    generate = AsyncMock()
+    monkeypatch.setattr(handlers, "_generate_question", generate)
+    sender = {"id": as_user, "first_name": "Автор", "is_bot": False}
+    update = Update.model_validate({"update_id": 2, "callback_query": {
+        "id": "q", "chat_instance": "c", "from": sender, "data": "ask:work",
+        "message": {"message_id": 2, "date": 10, "chat": {"type": "private", "id": as_user}},
+    }})
+    bot = Bot("1:test", session=AsyncMock())
+    await dispatcher.feed_update(bot, update)
+    generate.assert_awaited_once_with(bot, as_user, domain="work")
 
 
 def test_ask_button_deletes_topic_menu_after_question(as_user, monkeypatch):
@@ -243,28 +202,3 @@ def test_ask_button_billing_failure_sends_chat_reply(as_user, monkeypatch):
     asyncio.run(handlers.cb_ask_domain(callback))
 
     send_message.assert_awaited_once_with(as_user, "Я без денег.")
-
-
-def test_empty_library_has_no_inactive_controls(monkeypatch):
-    monkeypatch.setattr(handlers.books, "list_books", lambda: [])
-
-    text, keyboard = handlers._sea_keyboard()
-
-    assert text == "Библиотека пока пуста. Добавь книгу через /upload."
-    assert keyboard is None
-
-
-def test_library_navigation_only_appears_for_multiple_pages(monkeypatch):
-    library = [{"id": str(index), "title": f"Книга {index}"} for index in range(9)]
-    monkeypatch.setattr(handlers.books, "list_books", lambda: library[:1])
-
-    _, keyboard = handlers._sea_keyboard()
-    assert keyboard is not None
-    assert [button.text for row in keyboard.inline_keyboard for button in row] == [
-        "Книга 0",
-    ]
-
-    monkeypatch.setattr(handlers.books, "list_books", lambda: library)
-    _, keyboard = handlers._sea_keyboard()
-    assert keyboard is not None
-    assert any(button.text == "1/2" for row in keyboard.inline_keyboard for button in row)

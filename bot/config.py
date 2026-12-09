@@ -186,10 +186,6 @@ BACKUP_ENABLED = _env_bool("BACKUP_ENABLED", not DEBUG)
 BACKUP_WEEKDAY = os.getenv("BACKUP_WEEKDAY", "mon")
 BACKUP_HOUR = int(os.getenv("BACKUP_HOUR", "3"))
 BACKUP_KEEP = min(4, int(os.getenv("BACKUP_KEEP", "4")))
-BOOKS_PATH = VAULT_PATH / "books"
-BOOK_UPLOAD_MAX_BYTES = 20 * 1024 * 1024
-BOOK_EXTRACTED_MAX_BYTES = 60 * 1024 * 1024
-UPLOAD_PENDING_SECONDS = 10 * 60
 
 # Темы используются только для навигации `/ask` и metadata raw-события.
 DOMAINS = (

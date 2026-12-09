@@ -27,7 +27,6 @@ def _message(uid: int, chat_id: int, chat_type: ChatType, message_id: int) -> Me
 async def test_middleware_accepts_only_sender_private_chat(monkeypatch):
     uid = 42
     monkeypatch.setattr(users, "is_allowed", lambda value: value == uid)
-    monkeypatch.setattr(users, "is_owner", lambda value: value == uid)
     handler = AsyncMock()
     middleware = AccessMiddleware()
     user = User(id=uid, is_bot=False, first_name="Тест")
@@ -52,7 +51,6 @@ async def test_middleware_accepts_only_sender_private_chat(monkeypatch):
 async def test_middleware_blocks_group_and_inline_callbacks(monkeypatch):
     uid = 42
     monkeypatch.setattr(users, "is_allowed", lambda value: value == uid)
-    monkeypatch.setattr(users, "is_owner", lambda value: value == uid)
     handler = AsyncMock()
     middleware = AccessMiddleware()
     user = User(id=uid, is_bot=False, first_name="Тест")

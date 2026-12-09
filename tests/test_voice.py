@@ -46,8 +46,6 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
 
     monkeypatch.setattr(llm, "_chat_json", chat)
     await llm.ask_next(mask=mask)
-    await llm.ask_book_question(title="Книга", author="Автор", chapter_title="Глава",
-                                section_path=[], excerpt="Текст", mask=mask)
     await llm.process_answer("Вопрос", "Ответ", None, mask=mask, metadata={"voice": {"mask": mask}})
     for task, system in captured:
         if task == "process":

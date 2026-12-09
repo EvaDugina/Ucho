@@ -9,7 +9,6 @@ from __future__ import annotations
 from .repositories.state_repo import _load_state, _save_state, next_q_num
 from .storage import log as _log
 from .storage.layout import (
-    books_dir,
     ensure_layout,
     mood_dir,
     personality_dir,
@@ -17,7 +16,7 @@ from .storage.layout import (
     sessions_dir,
     state_file,
 )
-from .storage.transaction import books_write, user_write
+from .storage.transaction import user_write
 
 _LOG_MAX_BYTES = _log._LOG_MAX_BYTES
 
@@ -38,8 +37,6 @@ __all__ = [
     "_rotate_log_if_large",
     "_save_state",
     "append_log",
-    "books_dir",
-    "books_write",
     "ensure_layout",
     "user_write",
     "mood_dir",

@@ -5,6 +5,8 @@ import shlex
 import subprocess
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "deploy" / "lib.sh"
 
@@ -79,3 +81,30 @@ def test_preflight_accepts_openrouter_instead_of_aitunnel(tmp_path: Path) -> Non
     result = _run_lib(app_dir, "preflight_env")
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("fail_at", ["none", "pytest tests/smoke", "deploy.remove_legacy_library"])
+def test_release_sequence_and_failures(tmp_path, fail_at):
+    app = tmp_path / "app"
+    app.mkdir()
+    result = _run_lib(app, (
+        'SKIP_TESTS=0; compose_cmd() { echo "$*"; '
+        f'[[ "$*" != *{shlex.quote(fail_at)}* ]]; }}; release_bot'
+    ))
+    calls = result.stdout.splitlines()
+    expected = [
+        "build bot",
+        "run --rm --no-deps -e VAULT_PATH=/tmp/ucho-test bot pytest tests/smoke",
+        "stop bot",
+        "run --rm --no-deps bot python -m deploy.remove_legacy_library",
+        "up -d --no-build bot",
+        "exec -T bot sh -ec test ! -e /vault/books && test ! -L /vault/books",
+        "exec -T bot python -m deploy.verify_menu",
+        "ps bot",
+        "logs --tail=80 bot",
+    ]
+    if fail_at == "none":
+        assert result.returncode == 0 and calls == expected
+    else:
+        stop_at = next(i for i, cmd in enumerate(expected) if fail_at in cmd)
+        assert result.returncode != 0 and calls == expected[:stop_at + 1]

@@ -48,7 +48,7 @@ def atomic_write_json(path: Path, obj: Any, indent: int = 2) -> None:
 
 
 def atomic_write_bytes(path: Path, content: bytes) -> None:
-    """Атомарно записать бинарный файл (например, исходник книги)."""
+    """Атомарно записать бинарный файл."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")

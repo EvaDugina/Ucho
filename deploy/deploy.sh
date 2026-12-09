@@ -114,31 +114,11 @@ prepare_env() {
   [ "$VAULT_DIR" != "$BACKUP_DIR" ] || die "Vault and backup directories must differ"
 }
 
-run_checks() {
-  if [ "$SKIP_TESTS" = "1" ]; then
-    log "Skipping smoke tests because SKIP_TESTS=1"
-    return
-  fi
-
-  log "Running smoke tests in Docker (base image: $PYTHON_BASE_IMAGE)"
-  cd "$APP_DIR"
-  compose_cmd run --rm --build -e VAULT_PATH=/tmp/ucho-test bot pytest tests/smoke
-}
-
-start_bot() {
-  log "Building and starting bot (base image: $PYTHON_BASE_IMAGE)"
-  cd "$APP_DIR"
-  compose_cmd up -d --build bot
-  compose_cmd ps bot
-  compose_cmd logs --tail=80 bot
-}
-
 install_system_packages
 install_docker
 prepare_dirs
 sync_app_repo
 prepare_env
-run_checks
-start_bot
+release_bot
 
 log "Done. Bot app: $APP_DIR; data: $VAULT_DIR; backups: $BACKUP_DIR"

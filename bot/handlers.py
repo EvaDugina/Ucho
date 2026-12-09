@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import asyncio
 import html
-import io
 import logging
 from contextlib import suppress
 
@@ -22,19 +21,18 @@ from aiogram.types import (
 )
 
 from . import (
-    books,
     diary,
     ratelimit,
     session,
     session_log,
     userctx,
-    users,
     vault,
 )
-from .commands import set_chat_commands
-from .config import BOOK_UPLOAD_MAX_BYTES, DOMAINS, UPLOAD_PENDING_SECONDS
+from .commands import BOT_COMMANDS, set_owner_commands
+from .config import DOMAINS
 from .errors import LLMError, VaultError
-from .llm import ask_book_question, ask_next
+from .llm import ask_next
+from .middleware import AccessMiddleware
 from .services import (
     conversation_service,
     deletion_service,
@@ -46,9 +44,10 @@ from .validation import MAX_USER_TEXT, safe_user_text
 
 log = logging.getLogger(__name__)
 router = Router()
+router.message.outer_middleware(AccessMiddleware())
+router.callback_query.outer_middleware(AccessMiddleware())
 
 LETA_CHAT_PURGE_DELAY_SECONDS = 0.08
-SEA_PAGE_SIZE = 8
 PENDING_ANALYSIS_MESSAGE = (
     "Не удалось завершить анализ. Сообщение сохранено и будет обработано после "
     "восстановления связи с LLM."
@@ -68,10 +67,6 @@ async def _answer_callback_llm_failure(callback: CallbackQuery, exc: LLMError) -
 
 
 _DOMAIN_LABELS = session_messages.DOMAIN_LABELS
-
-
-def _is_owner(message: Message | CallbackQuery) -> bool:
-    return bool(message.from_user and users.is_owner(message.from_user.id))
 
 
 def _ask_keyboard() -> InlineKeyboardMarkup:
@@ -118,7 +113,7 @@ async def _process_current_text(
     uid = userctx.current_uid()
     if ratelimit.is_inflight(uid):
         if not session.has_pending(session.get()):
-            await _ingest_note(message, clean, source="plain_text")
+            await _ingest_note(message, clean)
             return
         session.enqueue_answer(
             clean,
@@ -181,12 +176,12 @@ async def _drain_queued(message: Message) -> None:
             await _send_payload(message.bot, message.chat.id, payload)
 
 
-async def _ingest_note(message: Message, clean: str, *, source: str = "ucho") -> None:
+async def _ingest_note(message: Message, clean: str) -> None:
     payload = None
     uid = userctx.current_uid()
     if ratelimit.is_inflight(uid) and session.has_pending():
         session.enqueue_answer(clean, message_id=message.message_id, at=message.date,
-                               source="note", metadata={"source": source})
+                               source="note", metadata={"source": "plain_text"})
         await message.answer(ratelimit.BUSY_MESSAGE)
         return
     acquired = ratelimit.try_acquire(uid)
@@ -196,7 +191,6 @@ async def _ingest_note(message: Message, clean: str, *, source: str = "ucho") ->
                 clean,
                 at=message.date,
                 message_id=message.message_id,
-                metadata={"source": source},
             )
             if payload is not None:
                 await _send_payload(message.bot, message.chat.id, payload)
@@ -254,63 +248,22 @@ async def _generate_question(
         )
 
 
-def _sea_keyboard(page: int = 0) -> tuple[str, InlineKeyboardMarkup | None]:
-    library = books.list_books()
-    if not library:
-        return "Библиотека пока пуста. Добавь книгу через /upload.", None
-    pages = max(1, (len(library) + SEA_PAGE_SIZE - 1) // SEA_PAGE_SIZE)
-    page = min(max(0, page), pages - 1)
-    selected = library[page * SEA_PAGE_SIZE : (page + 1) * SEA_PAGE_SIZE]
-    rows: list[list[InlineKeyboardButton]] = []
-    for book in selected:
-        book_id = str(book["id"])
-        title = str(book.get("title") or book_id)[:42]
-        rows.append([InlineKeyboardButton(text=title, callback_data=f"sea:b:{book_id}")])
-    if pages > 1:
-        navigation: list[InlineKeyboardButton] = []
-        prefix = "sea:p"
-        if page > 0:
-            navigation.append(InlineKeyboardButton(text="←", callback_data=f"{prefix}:{page - 1}"))
-        navigation.append(InlineKeyboardButton(text=f"{page + 1}/{pages}", callback_data="sea:no"))
-        if page + 1 < pages:
-            navigation.append(InlineKeyboardButton(text="→", callback_data=f"{prefix}:{page + 1}"))
-        rows.append(navigation)
-    return "Выбери книгу для разговора:", InlineKeyboardMarkup(inline_keyboard=rows)
-
-
 @router.message(CommandStart())
 async def cmd_start(message: Message) -> None:
     try:
-        await set_chat_commands(message.bot, message.chat.id, owner=_is_owner(message))
+        await set_owner_commands(message.bot)
     except Exception:
         log.exception("failed to set commands after /start")
-    text = "Я — Лиза. Здесь можно вести дневник. По /mirror я соберу наблюдения по твоим записям. "
-    if _is_owner(message):
-        text += "Общая библиотека открывается через /sea. "
-    await message.answer(text + "Команды — /help.")
+    await message.answer(
+        "Я — Лиза. Пришли текст, и я сохраню его в дневнике. "
+        "По /mirror я соберу наблюдения по твоим записям. Команды — /help."
+    )
 
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
-    text = (
-        "<b>Разговор</b>\n"
-        "/ask — вопрос по одной из десяти тем\n"
-        "/ucho &lt;текст&gt; — свободная заметка\n"
-        "/mirror — разбор всего дневника\n"
-        "/pebble — проверить, что я жива"
-    )
-    if _is_owner(message):
-        text += (
-            "\n\n<b>Книги</b>\n"
-            "/upload — загрузить EPUB, FB2, Markdown или TXT до 20 МБ\n"
-            "/sea — библиотека и книжные разговоры"
-        )
-    text += (
-        "\n\n<b>Данные</b>\n"
-        "/leta — удалить активные личные данные (копии хранятся до ротации)\n"
-        "/start, /help — начало и эта справка"
-    )
-    await message.answer(text, parse_mode="HTML")
+    commands = "\n".join(f"/{item.command} — {item.description}" for item in BOT_COMMANDS)
+    await message.answer(f"Для записи в дневнике просто пришли текст.\n\n{commands}")
 
 
 @router.message(Command("pebble"))
@@ -379,13 +332,6 @@ async def cb_ask_domain(callback: CallbackQuery) -> None:
         ratelimit.release(uid)
 
 
-@router.message(Command("ucho"))
-async def cmd_ucho(message: Message, command: CommandObject) -> None:
-    clean = await _accept_text(message, command.args or "")
-    if clean is not None:
-        await _ingest_note(message, clean)
-
-
 @router.message(Command("mirror"))
 async def cmd_mirror(message: Message) -> None:
     uid = userctx.current_uid()
@@ -399,158 +345,6 @@ async def cmd_mirror(message: Message) -> None:
         await message.answer(exc.user_message)
 
 
-@router.message(Command("upload"))
-async def cmd_upload(message: Message) -> None:
-    if not _is_owner(message):
-        await message.answer("Загрузка книг доступна только владельцу.")
-        return
-    if message.document is not None:
-        await _handle_upload_document(message)
-        return
-    books.begin_upload_wait(seconds=UPLOAD_PENDING_SECONDS)
-    await message.answer(
-        "Пришли один EPUB, FB2, Markdown или TXT до 20 МБ в течение 10 минут."
-    )
-
-
-@router.message(F.document)
-async def on_document(message: Message) -> None:
-    if not _is_owner(message):
-        await message.answer("Загрузка книг доступна только владельцу.")
-        return
-    caption_command = (message.caption or "").split(maxsplit=1)[0].split("@", 1)[0].lower()
-    if caption_command != "/upload" and not books.upload_waiting():
-        await message.answer("Чтобы добавить книгу, пришли документ с подписью /upload.")
-        return
-    await _handle_upload_document(message)
-
-
-async def _handle_upload_document(message: Message) -> None:
-    if not _is_owner(message):
-        await message.answer("Загрузка книг доступна только владельцу.")
-        return
-    document = message.document
-    if document is None:
-        return
-    if document.file_size and document.file_size > BOOK_UPLOAD_MAX_BYTES:
-        books.clear_upload_wait()
-        await message.answer("Книга больше 20 МБ.")
-        return
-    filename = document.file_name or "book.md"
-    buffer = io.BytesIO()
-    try:
-        await message.bot.download(document, destination=buffer)
-        payload = buffer.getvalue()
-        result = books.ingest(
-            payload,
-            filename,
-            uploader_uid=int(userctx.current_uid() or 0),
-            at=message.date,
-        )
-    except books.BookError as exc:
-        await message.answer(str(exc))
-        return
-    except Exception:
-        log.exception("book upload failed")
-        await message.answer("Не удалось принять книгу.")
-        return
-    finally:
-        books.clear_upload_wait()
-    if result.get("duplicate"):
-        await message.answer(f"Эта книга уже есть: {result.get('title') or result['id']}.")
-    else:
-        await message.answer(f"Книга добавлена: {result.get('title') or result['id']}.")
-
-
-@router.message(Command("sea"))
-async def cmd_sea(message: Message) -> None:
-    if not _is_owner(message):
-        await message.answer("Библиотека доступна только владельцу.")
-        return
-    text, keyboard = _sea_keyboard()
-    await message.answer(text, reply_markup=keyboard)
-
-
-@router.callback_query(F.data.startswith("sea:"))
-async def cb_sea(callback: CallbackQuery) -> None:
-    if not _is_owner(callback):
-        await callback.answer("Библиотека доступна только владельцу.", show_alert=True)
-        return
-    parts = (callback.data or "").split(":")
-    action = parts[1] if len(parts) > 1 else ""
-    if action == "no":
-        await callback.answer()
-        return
-    if action == "p":
-        page = int(parts[2]) if len(parts) > 2 and parts[2].isdigit() else 0
-        text, keyboard = _sea_keyboard(page)
-        if callback.message:
-            await callback.message.edit_text(text, reply_markup=keyboard)
-        await callback.answer()
-        return
-    if action != "b" or len(parts) < 3:
-        await callback.answer("Неизвестное действие", show_alert=True)
-        return
-    selected = books.get_book(parts[2])
-    if selected is None:
-        await callback.answer("Книга не найдена", show_alert=True)
-        return
-    uid = userctx.current_uid()
-    if not ratelimit.try_acquire(uid):
-        await callback.answer(ratelimit.BUSY_MESSAGE, show_alert=True)
-        return
-    try:
-        async with session.lock_for(uid):
-            excerpt = books.choose_excerpt(str(selected["id"]))
-            decision = await voice_service.choose(
-                "book_question",
-                transcript=session_log.latest_user_session_transcript(max_chars=8_000),
-                task_context={"title": selected.get("title"), "excerpt": excerpt.text[:2_000]},
-            )
-            generated = await ask_book_question(
-                title=str(selected.get("title") or selected["id"]),
-                author=str(selected.get("author") or ""),
-                chapter_title=excerpt.chapter_title,
-                section_path=list(excerpt.section_path),
-                excerpt=excerpt.text,
-                mask=decision["mask"],
-            )
-            question = str(generated["question"])
-            current = session.start(domain="knowledge")
-            q_num = vault.next_q_num()
-            metadata = {
-                "source": "book",
-                "voice": decision,
-                "book_id": selected["id"],
-                "title": selected.get("title"),
-                "author": selected.get("author"),
-                **excerpt.metadata(),
-            }
-            session.set_question(question, "knowledge", q_num=q_num, metadata=metadata)
-            current.main_question = question
-            session.persist()
-            await session_messages.send_question(
-                callback.bot,
-                callback.message.chat.id if callback.message else callback.from_user.id,
-                q_num=q_num,
-                domain="knowledge",
-                text=question,
-                event_kind="book_question",
-                metadata=metadata,
-            )
-        await callback.answer()
-    except books.BookError as exc:
-        log.warning("book question unavailable")
-        await callback.answer(str(exc), show_alert=True)
-    except LLMError as exc:
-        log.warning("book question unavailable")
-        if exc.billing:
-            await callback.answer()
-        await _answer_callback_llm_failure(callback, exc)
-    finally:
-        ratelimit.release(uid)
-
-
 @router.message(Command("leta"))
 async def cmd_leta(message: Message, command: CommandObject) -> None:
     uid = int(userctx.current_uid() or 0)
@@ -558,7 +352,6 @@ async def cmd_leta(message: Message, command: CommandObject) -> None:
     if (command.args or "").strip() != expected:
         await message.answer(
             "Это удалит записи дневника, наблюдения, профиль и историю рассылок. "
-            "Общие книги и данные других людей останутся. "
             "Резервные снимки удаляются по расписанию ротации.\n\n"
             f"Для подтверждения отправь:\n<code>{html.escape(deletion_service.confirmation_command(uid))}</code>",
             parse_mode="HTML",
@@ -608,9 +401,14 @@ async def on_text(message: Message) -> None:
     reply_id = message.reply_to_message.message_id if message.reply_to_message else None
     current = await session.for_reply(reply_id)
     if current is None or not current.last_question:
-        await _ingest_note(message, clean, source="plain_text")
+        await _ingest_note(message, clean)
         return
     await _process_current_text(
         message,
         clean,
     )
+
+
+@router.callback_query()
+async def unavailable_action(callback: CallbackQuery) -> None:
+    await callback.answer("Действие недоступно", show_alert=True)

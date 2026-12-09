@@ -5,8 +5,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bot import about, books, diary, llm, session, session_log, userctx, vault
-from bot.storage import layout
+from bot import about, backup, diary, llm, session, session_log, userctx, vault
+from deploy.remove_legacy_library import remove_library
 
 
 def test_clean_vault_smoke(as_user):
@@ -24,7 +24,7 @@ def test_clean_vault_smoke(as_user):
     )
     assert event["telegram_message_id"] == 10
     assert session_log.find_session_by_message_id(10) == current.id
-    assert books.list_books() == []
+    assert not (userctx.system_root() / "books").exists()
     root = userctx.user_root()
     assert sorted(path.name for path in root.iterdir() if path.is_dir()) == [
         "00_raw",
@@ -34,13 +34,17 @@ def test_clean_vault_smoke(as_user):
 
 
 @pytest.mark.asyncio
-async def test_existing_vault_keeps_book_sessions_and_profile(as_user, monkeypatch, tmp_path):
-    monkeypatch.setattr(layout, "BOOKS_PATH", tmp_path / "books")
+async def test_restored_diary_keeps_sessions_and_profile(as_user, monkeypatch, tmp_path):
+    legacy = tmp_path / "legacy"
+    snapshots = tmp_path / "snapshots"
+    restored = tmp_path / "restored"
+    monkeypatch.setattr(userctx, "VAULT_PATH", legacy)
     vault.ensure_layout()
-    book = books.ingest(("Осенью в сад приезжали гости. " * 20).encode(), "сад.txt", uploader_uid=as_user)
+    book = legacy / "books" / "old" / "source.txt"
+    book.parent.mkdir(parents=True)
+    book.write_text("Вымышленный текст", "utf-8")
     old_state = {"last_q_num": 12, "next_daily_date": "2026-12-02",
-                 "books": {"disabled": [book["id"]], "scores": {book["id"]: 3},
-                           "pending_reminder": {"book_id": book["id"]}}}
+                 "books": {"disabled": ["old"], "pending_reminder": {"book_id": "old"}}}
     vault.state_file().write_text(json.dumps(old_state), "utf-8")
     for day, text in [(1, "Завтра попробую поговорить."), (2, "Разговор состоялся.")]:
         session_log.append_required(session_id=f"old-{day}", role="user", kind="answer",
@@ -49,6 +53,18 @@ async def test_existing_vault_keeps_book_sessions_and_profile(as_user, monkeypat
     version = about.versions_dir() / "2026-12-01_10-00-00.md"
     version.write_text(profile, "utf-8")
     about.path().write_text(profile, "utf-8")
+
+    snapshot = backup.create_backup(legacy, snapshots).path
+    backup.restore_backup(snapshot, restored)
+    mountinfo = f"1 0 8:1 /restored {restored} rw\n2 0 8:1 /snapshots {snapshots} rw"
+    remove_library(restored, snapshots, mountinfo)
+    remove_library(restored, snapshots, mountinfo)
+    monkeypatch.setattr(userctx, "VAULT_PATH", restored)
+    vault.ensure_layout()
+    version = about.versions_dir() / version.name
+    assert not (restored / "books").exists()
+    assert backup.verify_backup(snapshot) and (snapshot / "data/books/old/source.txt").is_file()
+    assert book.is_file()
 
     monkeypatch.setattr(llm, "synthesize_communication", AsyncMock(return_value=[]))
     monkeypatch.setattr(llm, "classify_mood", AsyncMock(return_value={
@@ -60,6 +76,5 @@ async def test_existing_vault_keeps_book_sessions_and_profile(as_user, monkeypat
     payload = model.await_args.args[1]
     assert payload["total_entries"] == 2 and profile in payload["profile"]
     assert about.path().read_text("utf-8") == version.read_text("utf-8") == profile
-    assert books.choose_excerpt(book["id"]).text
     assert vault.next_q_num() == 13
     assert vault._load_state() == {**old_state, "last_q_num": 13}

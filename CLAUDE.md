@@ -3,7 +3,7 @@
 ## Что это
 
 Telegram-бот «Ухо» с голосом Лизы и масками Solar и Lunar. Стадия — **POC B**. Бот хранит
-raw-разговор, производные mood/personality и общую библиотеку книг. Рабочий язык
+raw-разговор и производные mood/personality. Рабочий язык
 кода, документации и промптов — русский.
 
 Канонические документы: `.docs/product.md`, `.docs/functionality.md`,
@@ -16,7 +16,7 @@ raw-разговор, производные mood/personality и общую би
 ```powershell
 docker compose up -d --build bot
 docker compose run --rm -e VAULT_PATH=/tmp/ucho-test bot pytest
-docker compose run --rm bot ruff check bot scripts tests
+docker compose run --rm bot ruff check bot deploy tests
 ```
 
 ## Архитектура
@@ -27,7 +27,6 @@ docker compose run --rm bot ruff check bot scripts tests
 - `/mirror` связывает записи разных дней с накопленным профилем. Перед отправкой
   проверяется, что разбор пересказывает наблюдения своими словами.
 - Per-user данные: `users/<uid>/{00_raw,01_mood,02_personality,_session,_state}`.
-- Общая библиотека: `books/<book-id>`.
 - Доступ открыт в личном чате владельца. `_diary_delivery.json` хранит расписание
   реплик и результат доставки. Технический лог находится в `.ucho/`.
 - Рабочие данные в `VAULT_HOST_PATH`; снимки в отдельном `BACKUP_HOST_PATH`.
@@ -39,9 +38,7 @@ docker compose run --rm bot ruff check bot scripts tests
 - Список команд изменяется только вместе с каноническим списком в требованиях.
 - Неизвестные slash-команды не анализировать.
 - Пользовательская запись требует текущий uid.
-- Новая книга становится видна только после полной записи файлов.
-- `/leta` не удаляет общие книги.
-- EPUB не извлекается на диск; traversal/DTD/entity/лимиты обязательны.
+- Вложения отклоняются до обработки команд. `/leta` очищает активный дневник владельца.
 - Stacktrace остаётся в логах, не в Telegram.
 
 ## Резервные копии
