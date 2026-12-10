@@ -25,7 +25,7 @@ def next_margin(day: date) -> str:
 
 
 async def margin(recent: list[str]) -> str:
-    examples = (PROMPTS_DIR / "margins.md").read_text("utf-8").split("\n\n")[1:]
+    examples = (PROMPTS_DIR / "diary" / "margins.md").read_text("utf-8").split("\n\n")[1:]
     guard = diary.QuoteCheck([*recent, *examples])
     for _ in range(2):
         data = await llm.diary_json("margins", {"recent": recent[-7:]}, route="margins")

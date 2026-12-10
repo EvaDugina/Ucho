@@ -26,14 +26,20 @@ def test_immediate_lunar_requires_current_message_evidence(reason):
     assert voice.resolve(choice, current="solar", replies=1, message="Привет")["mask"] == "solar"
 
 
-def test_explicit_request_allows_solar_and_invalid_selection_falls_back():
-    choice = proposal(reason="explicit_request", evidence="Можно сарказм")
-    assert voice.resolve(choice, current="lunar", replies=1, message="Можно сарказм")["mask"] == "solar"
+@pytest.mark.parametrize("mask,request_text", [
+    ("solar", "Можно сарказм"), ("observer", "Одно наблюдение без утешения"),
+])
+def test_explicit_request_can_switch_immediately(mask, request_text):
+    choice = proposal(mask, reason="explicit_request", evidence=request_text)
+    assert voice.resolve(choice, current="lunar", replies=1, message=request_text)["mask"] == mask
+
+
+def test_invalid_selection_falls_back():
     assert voice.resolve(None, current="solar", replies=0)["mask"] == "lunar"
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mask", ["solar", "lunar"])
+@pytest.mark.parametrize("mask", ["solar", "lunar", "observer"])
 async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monkeypatch, mask):
     captured = []
 
@@ -54,7 +60,7 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
             assert "Ты — Лиза" in system
             assert "О себе говори в женском роде" in system
             assert f"# Маска {mask.title()}" in system
-            assert f"# Маска {('lunar' if mask == 'solar' else 'solar').title()}" not in system
+            assert system.count("# Маска ") == 1
 
 
 @pytest.mark.asyncio

@@ -1,17 +1,18 @@
 """Проверка рекомендации маски и ограничение частоты переключений."""
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field
 
-MASKS = {"solar", "lunar"}
+Mask = Literal["solar", "lunar", "observer"]
+MASKS = frozenset(get_args(Mask))
 MIN_REPLIES = 3
 
 
 class MaskProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    mask: Literal["solar", "lunar"]
+    mask: Mask
     reason: Literal["keep", "context", "explicit_request", "vulnerability", "insufficient_context"]
     evidence: str = Field(max_length=400)
 
