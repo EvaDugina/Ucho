@@ -2,7 +2,6 @@
 set -Eeuo pipefail
 
 BOT_REPO_URL="${BOT_REPO_URL:-https://github.com/EvaDugina/Ucho.git}"
-BRANCH="${BRANCH:-main}"
 BASE_DIR="${BASE_DIR:-/srv/ucho}"
 APP_DIR="${APP_DIR:-$BASE_DIR/app}"
 VAULT_DIR="${VAULT_DIR:-$BASE_DIR/vault}"
@@ -61,9 +60,7 @@ prepare_dirs() {
 sync_app_repo() {
   log "Syncing bot code: $BOT_REPO_URL"
   if [ -d "$APP_DIR/.git" ]; then
-    git -C "$APP_DIR" fetch --all --prune
-    git -C "$APP_DIR" checkout "$BRANCH"
-    git -C "$APP_DIR" pull --ff-only
+    sync_release_branch
     return
   fi
 

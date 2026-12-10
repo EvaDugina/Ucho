@@ -136,8 +136,9 @@ docker run --rm -v "${PWD}:/repo" zricethezav/gitleaks:latest detect --source=/r
 ./deploy/deploy.sh
 ```
 
-Параметры репозитория, ветки, app/vault каталогов и отключение отдельных шагов
-описаны в [deploy/README.md](deploy/README.md).
+Установка и обновление по умолчанию берут код из `master`. Переход старой
+установки с `main`, выбор ветки и параметры каталогов описаны в
+[инструкции по развёртыванию](deploy/README.md).
 
 ## Приватность и безопасность
 

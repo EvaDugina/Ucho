@@ -1,7 +1,23 @@
 #!/usr/bin/env bash
 
+BRANCH="${BRANCH:-master}"
+
 log() {
   printf '\n==> %s\n' "$*"
+}
+
+sync_release_branch() {
+  local target="refs/remotes/origin/$BRANCH"
+  # Явный refspec работает и для старой копии, отслеживавшей только main.
+  git -C "$APP_DIR" fetch origin "refs/heads/$BRANCH:$target"
+  if git -C "$APP_DIR" show-ref --verify --quiet "refs/heads/$BRANCH"; then
+    git -C "$APP_DIR" merge-base --is-ancestor "refs/heads/$BRANCH" "$target" ||
+      die "Local $BRANCH has commits outside origin/$BRANCH"
+    git -C "$APP_DIR" switch "$BRANCH"
+    git -C "$APP_DIR" merge --ff-only "$target"
+  else
+    git -C "$APP_DIR" switch -c "$BRANCH" "$target"
+  fi
 }
 
 release_bot() {

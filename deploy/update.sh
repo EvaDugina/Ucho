@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 log "Pulling bot code"
 before_head="$(git -C "$APP_DIR" rev-parse HEAD)"
-git -C "$APP_DIR" pull --ff-only
+sync_release_branch
 after_head="$(git -C "$APP_DIR" rev-parse HEAD)"
 if [ "${UCHO_UPDATE_REEXECED:-0}" != "1" ] && [ "$before_head" != "$after_head" ]; then
   log "Bot code changed; restarting update script from the new checkout"
