@@ -275,10 +275,13 @@ async def cmd_pebble(message: Message) -> None:
     await message.answer("Больно.")
 
 
-@router.message(Command("telo"))
-async def cmd_telo(message: Message) -> None:
+@router.message(Command("miniature", "telo"))
+async def cmd_manual_reply(message: Message, command: CommandObject) -> None:
     try:
-        await diary_delivery.send_manual_margin(message.bot, message.chat.id, message.message_id)
+        await diary_delivery.send_manual_reply(
+            message.bot, message.chat.id, message.message_id,
+            kind="telo" if command.command == "telo" else "margins",
+        )
     except LLMError as exc:
         await message.answer(exc.user_message)
 

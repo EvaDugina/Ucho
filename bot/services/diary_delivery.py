@@ -1,4 +1,4 @@
-"""Плановые отправки владельцу и реплики «В саду» по команде."""
+"""Плановые отправки, миниатюры и телесные отклики Лизы."""
 from __future__ import annotations
 
 import json
@@ -7,6 +7,7 @@ import re
 from datetime import date, datetime, time, timedelta
 from itertools import chain
 from pathlib import Path
+from typing import Literal
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
@@ -15,6 +16,7 @@ from .. import diary, llm, session, telegram_ids, userctx, vault
 from ..atomic import atomic_write_json
 from ..config import OWNER_TELEGRAM_ID, PROMPTS_DIR
 from ..errors import LLMError
+from ..validation import authored_text
 
 _completed_snapshot: tuple | None = None
 
@@ -25,10 +27,10 @@ def next_margin(day: date) -> str:
 
 
 async def margin(recent: list[str]) -> str:
-    examples = (PROMPTS_DIR / "diary" / "margins.md").read_text("utf-8").split("\n\n")[1:]
+    examples = (PROMPTS_DIR / "diary" / "miniature.md").read_text("utf-8").split("\n\n")[1:]
     guard = diary.QuoteCheck([*recent, *examples])
     for _ in range(2):
-        data = await llm.diary_json("margins", {"recent": recent[-7:]}, route="margins")
+        data = await llm.diary_json("miniature", {"recent": recent[-7:]}, route="margins")
         text = data.get("text")
         if not isinstance(text, str) or not 2 <= len(text.strip()) <= 240:
             continue
@@ -80,7 +82,15 @@ async def _send_slot(
     atomic_write_json(path, state)
 
 
-async def send_manual_margin(bot: Bot, uid: int, command_id: int) -> None:
+async def body_reply() -> str:
+    for entry in reversed(diary.entries()):
+        text = authored_text(entry["text"], entry.get("metadata"))
+        if text:
+            return await llm.telo(text)
+    return "Расскажи немного, как ты сейчас. Тогда я смогу прислушаться."
+
+
+async def send_manual_reply(bot: Bot, uid: int, command_id: int, *, kind: Literal["margins", "telo"]) -> None:
     async with session.lock_for(uid):
         path, state = _load_state()
         # Один и тот же Telegram update может прийти повторно после перезапуска.
@@ -88,7 +98,8 @@ async def send_manual_margin(bot: Bot, uid: int, command_id: int) -> None:
         manual = state.setdefault("manual", {})
         slot = manual.get(key)
         if slot is None:
-            slot = {"kind": "margins", "text": await margin(_recent_margins(state))}
+            text = await body_reply() if kind == "telo" else await margin(_recent_margins(state))
+            slot = {"kind": kind, "text": text}
             manual[key] = slot
         elif slot["status"] in {"sent", "sending"}:
             return

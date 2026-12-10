@@ -27,27 +27,30 @@ def when(day, hour):
 
 
 @pytest.mark.asyncio
-async def test_telo_and_due_reminder_share_last_seven_replies(owner, bot, monkeypatch):
+async def test_miniature_and_due_reminder_share_last_seven_replies(owner, bot, monkeypatch):
     path = userctx.user_root() / "_diary_delivery.json"
     old = [f"Прежняя реплика {i}" for i in range(8)]
     slots = {f"2025-12-{i:02}": {"kind": "margins", "status": "sent", "text": text}
              for i, text in enumerate(old, 1)}
     slots["2025-12-09"] = {"kind": "weekly", "status": "sent", "text": "Личный вывод."}
-    path.write_text(json.dumps({"slots": slots, "next_margin": "2026-12-11"}), "utf-8")
+    manual = {"1:9": {"kind": "telo", "status": "sent", "text": "Я разжала пальцы.", "sending_at": "2026-12-10"}}
+    path.write_text(json.dumps({"slots": slots, "manual": manual, "next_margin": "2026-12-11"}), "utf-8")
     replies = ["Забытый колокольчик.", "Остыла зола.", "Поздний иней.", "Сухая трава."]
     generate = AsyncMock(side_effect=replies)
     monkeypatch.setattr(delivery, "margin", generate)
 
-    await delivery.send_manual_margin(bot, owner, 10)
-    await delivery.send_manual_margin(bot, owner, 10)  # повтор того же update
-    await delivery.send_manual_margin(bot, owner, 11)
+    await delivery.send_manual_reply(bot, owner, 10, kind="margins")
+    await delivery.send_manual_reply(bot, owner, 10, kind="margins")  # повтор того же update
+    await delivery.send_manual_reply(bot, owner, 11, kind="margins")
     state = json.loads(path.read_text("utf-8"))
     assert state["slots"] == slots and state["next_margin"] == "2026-12-11"
-    assert len(state["manual"]) == 2
-    assert all(slot["message_id"] == 42 and slot["telegram_bot_id"] == 1 for slot in state["manual"].values())
+    assert state["manual"]["1:9"] == manual["1:9"]
+    assert set(state["manual"]) == {"1:9", "1:10", "1:11"}
+    assert all(state["manual"][key]["message_id"] == 42 and state["manual"][key]["telegram_bot_id"] == 1
+               for key in ("1:10", "1:11"))
 
     await delivery.dispatch(bot, now=when(11, 19))
-    await delivery.send_manual_margin(bot, owner, 12)
+    await delivery.send_manual_reply(bot, owner, 12, kind="margins")
     assert generate.await_args_list == [call((old + replies[:i])[-7:]) for i in range(4)]
     assert bot.send_message.await_args_list == [call(owner, text) for text in replies]
 
@@ -58,7 +61,7 @@ async def test_first_manual_reply_leaves_sunday_slot_available(owner, bot, monke
     monkeypatch.setattr(delivery, "margin", AsyncMock(return_value="Забытая корзина."))
     weekly = AsyncMock(return_value=[{"text": "Воскресный вывод."}])
     monkeypatch.setattr(diary, "weekly", weekly)
-    await delivery.send_manual_margin(bot, owner, 10)
+    await delivery.send_manual_reply(bot, owner, 10, kind="margins")
     assert "next_margin" not in json.loads(path.read_text("utf-8"))
     weekly.assert_not_awaited()
     await delivery.dispatch(bot, now=when(13, 10))
@@ -78,7 +81,7 @@ async def test_rate_limited_reminder_retries_after_manual_reply(owner, bot, monk
     ]
     with pytest.raises(TelegramRetryAfter):
         await delivery.dispatch(bot, now=when(11, 19))
-    await delivery.send_manual_margin(bot, owner, 10)
+    await delivery.send_manual_reply(bot, owner, 10, kind="margins")
     assert json.loads(path.read_text("utf-8"))["next_margin"] == "2026-12-11"
     await delivery.dispatch(bot, now=when(11, 20))
     assert generate.await_args_list == [call([]), call([])]
@@ -88,13 +91,13 @@ async def test_rate_limited_reminder_retries_after_manual_reply(owner, bot, monk
 
 
 @pytest.mark.asyncio
-async def test_telo_uncertain_send_is_not_repeated(owner, bot, monkeypatch):
+async def test_miniature_uncertain_send_is_not_repeated(owner, bot, monkeypatch):
     generate = AsyncMock(return_value="Снежная крупа.")
     monkeypatch.setattr(delivery, "margin", generate)
     bot.send_message.side_effect = TimeoutError("after send")
     with pytest.raises(TimeoutError):
-        await delivery.send_manual_margin(bot, owner, 12)
-    await delivery.send_manual_margin(bot, owner, 12)
+        await delivery.send_manual_reply(bot, owner, 12, kind="margins")
+    await delivery.send_manual_reply(bot, owner, 12, kind="margins")
     generate.assert_awaited_once_with([])
     bot.send_message.assert_awaited_once_with(owner, "Снежная крупа.")
 

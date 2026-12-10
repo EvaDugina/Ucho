@@ -207,6 +207,7 @@ _TASK_ROUTES: dict[str, tuple[str, tuple[str, ...]]] = {
     "about": (LLM_MODEL_ABOUT, LLM_FALLBACK_ABOUT),
     "mirror": (LLM_MODEL_ABOUT, LLM_FALLBACK_ABOUT),
     "margins": (LLM_MODEL_ASK, LLM_FALLBACK_ASK),
+    "telo": (LLM_MODEL_ASK, LLM_FALLBACK_ASK),
     "communication": (LLM_MODEL_PROCESS, LLM_FALLBACK_PROCESS),
     "select_mask": (LLM_MODEL_PROCESS, LLM_FALLBACK_PROCESS),
 }
@@ -279,6 +280,19 @@ async def diary_json(prompt: str, payload: dict, *, route: str = "process") -> d
         {"role": "system", "content": instruction},
         {"role": "user", "content": _fence_user(json.dumps(payload, ensure_ascii=False), "DATA")},
     ], temperature=0.85 if route == "margins" else 0.2)
+
+
+async def telo(entry: str) -> str:
+    data = await _chat_json("telo", [
+        {"role": "system", "content": _persona_prompt + "\n\n" + _read_prompt("dialogue/telo.md")},
+        {"role": "user", "content": _fence_user(entry, "ENTRY")},
+    ], temperature=0.6)
+    if "text" in data and data["text"] is None:
+        return "Я прислушалась и пока не уловила ясного ощущения."
+    text = data.get("text")
+    if not isinstance(text, str) or not 1 <= len(text.strip()) <= 160 or len(text.strip().splitlines()) != 1:
+        raise LLMError("invalid telo reply")
+    return text.strip()
 
 
 class PersonalityDelta(BaseModel):

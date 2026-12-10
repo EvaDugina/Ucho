@@ -9,7 +9,8 @@ from .config import OWNER_TELEGRAM_ID
 
 BOT_COMMANDS = [
     BotCommand(command="pebble", description="Бросить камень"),
-    BotCommand(command="telo", description="Получить реплику «В саду»"),
+    BotCommand(command="miniature", description="Получить миниатюру Лизы"),
+    BotCommand(command="telo", description="Услышать своё состояние через ощущения Лизы"),
     BotCommand(command="ask", description="Задать вопрос по теме или затравке"),
     BotCommand(command="mirror", description="Разбор всего дневника"),
     BotCommand(command="leta", description="Удалить дневник (снимки хранятся до ротации)"),

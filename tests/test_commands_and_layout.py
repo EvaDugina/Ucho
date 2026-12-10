@@ -18,6 +18,7 @@ from bot.errors import LLMError
 def test_exact_command_list_and_removed_handlers_absent():
     assert [item.command for item in commands.BOT_COMMANDS] == [
         "pebble",
+        "miniature",
         "telo",
         "ask",
         "mirror",
@@ -120,17 +121,21 @@ async def test_pebble_sends_only_text(dispatcher, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_telo_routes_only_private_owner_commands(dispatcher, as_user, monkeypatch):
+@pytest.mark.parametrize("name,generator,example", [
+    ("miniature", "margin", "Белый налив."),
+    ("telo", "body_reply", "Я расправила плечи."),
+])
+async def test_manual_replies_only_reach_private_owner(dispatcher, as_user, monkeypatch, name, generator, example):
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
-    generate = AsyncMock(side_effect=["Белый налив.", LLMError("generation failed")])
-    monkeypatch.setattr(handlers.diary_delivery, "margin", generate)
+    generate = AsyncMock(side_effect=[example, LLMError("generation failed")])
+    monkeypatch.setattr(handlers.diary_delivery, generator, generate)
     request = AsyncMock(return_value=SimpleNamespace(message_id=50))
     bot = Bot("1:test", session=request)
 
     async def command(uid, chat_type, chat_id, message_id):
         update = Update.model_validate({"update_id": message_id, "message": {
             "message_id": message_id, "date": 10, "chat": {"id": chat_id, "type": chat_type},
-            "from": {"id": uid, "first_name": "Автор", "is_bot": False}, "text": "/telo",
+            "from": {"id": uid, "first_name": "Автор", "is_bot": False}, "text": "/" + name,
         }})
         await dispatcher.feed_update(bot, update)
 
@@ -142,7 +147,7 @@ async def test_telo_routes_only_private_owner_commands(dispatcher, as_user, monk
     await command(as_user, "private", as_user, 3)
     request.assert_awaited_once()
     reply = request.await_args.args[1]
-    assert isinstance(reply, SendMessage) and reply.text == "Белый налив." and reply.chat_id == as_user
+    assert isinstance(reply, SendMessage) and reply.text == example and reply.chat_id == as_user
     path = userctx.user_root() / "_diary_delivery.json"
     before = path.read_bytes()
     await command(as_user, "private", as_user, 4)
