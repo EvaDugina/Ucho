@@ -24,7 +24,8 @@ def write(day, text, *, role="user", kind="note", metadata=None):
 
 @pytest.mark.asyncio
 async def test_telo_uses_latest_authored_words(as_user, monkeypatch):
-    chat = AsyncMock(return_value={"text": "Я расправила плечи."})
+    scene = "Я открыла форточку. Занавеска чуть приподнялась."
+    chat = AsyncMock(return_value={"text": scene})
     monkeypatch.setattr(llm, "_chat_json", chat)
     write(1, "«Он нервничал»")
     assert "Расскажи" in await diary_delivery.body_reply()
@@ -33,9 +34,10 @@ async def test_telo_uses_latest_authored_words(as_user, monkeypatch):
     write(3, "«Он нервничал». Сегодня мне легко.")
     write(4, "Реплика бота", role="assistant", kind="reaction")
     write(5, "/telo")
-    assert await diary_delivery.body_reply() == "Я расправила плечи."
+    assert await diary_delivery.body_reply() == scene
     route, messages = chat.await_args.args
     assert route == "telo" and "Ты — Лиза" in messages[0]["content"]
+    assert "Отклик Лизы через образ места" in messages[0]["content"]
     assert "Сегодня мне легко." in messages[1]["content"]
     assert all(s not in messages[1]["content"] for s in ("Он нервничал", "Вчера устала", "Реплика бота", "/telo"))
     chat.return_value = {"text": None}

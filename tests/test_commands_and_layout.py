@@ -123,7 +123,7 @@ async def test_pebble_sends_only_text(dispatcher, monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("name,generator,example", [
     ("miniature", "margin", "Белый налив."),
-    ("telo", "body_reply", "Я расправила плечи."),
+    ("telo", "body_reply", "На кухне тихо распахнулась форточка."),
 ])
 async def test_manual_replies_only_reach_private_owner(dispatcher, as_user, monkeypatch, name, generator, example):
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
