@@ -1,0 +1,28 @@
+name: ucho-dev
+
+services:
+  bot:
+    build:
+      context: .
+      args:
+        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:-mirror.gcr.io/library/python:3.12-slim}
+    command: ["python", "-m", "bot.dev"]
+    env_file: .env.dev
+    environment:
+      TZ: Europe/Moscow
+      DEBUG: "true"
+      BACKGROUND_JOBS_ENABLED: "false"
+      STARTUP_RECOVERY_ENABLED: "false"
+      BACKUP_ENABLED: "false"
+      OPENROUTER_BASE_URL: https://openrouter.ai/api/v1
+      VAULT_PATH: /vault
+      CONTAINER_LOG_DIR: ""
+      LOG_LEVEL: INFO
+      PYTHONDONTWRITEBYTECODE: "1"
+    read_only: true
+    tmpfs:
+      - /vault
+      - /tmp
+    logging:
+      driver: none
+    restart: "no"

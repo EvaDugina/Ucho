@@ -46,6 +46,11 @@ def create_bot() -> Bot:
 
 
 async def main() -> None:
+    async with create_bot() as bot:
+        await run_bot(bot)
+
+
+async def run_bot(bot: Bot) -> None:
     configure_logging(LOG_LEVEL)
     # Контекст владельца + структура его данных (на случай свежего вольта).
     userctx.set_user(OWNER_TELEGRAM_ID)
@@ -72,7 +77,6 @@ async def main() -> None:
     for uid in queued_uids:
         log.info("queued_answer detected for uid=%s — recovery will run after pending", uid)
 
-    bot = create_bot()
     llm.set_billing_notifier(lambda: _send_billing_alert(bot))
     dp = Dispatcher()
     dp.include_router(router)
@@ -117,12 +121,11 @@ async def main() -> None:
     scheduler = start_scheduler(bot) if BACKGROUND_JOBS_ENABLED or BACKUP_ENABLED else None
     log.info("bot starting polling…")
     try:
-        await dp.start_polling(bot)
+        await dp.start_polling(bot, close_bot_session=False)
     finally:
         llm.set_billing_notifier(None)
         if scheduler is not None:
             scheduler.shutdown(wait=False)
-        await bot.session.close()
 
 
 if __name__ == "__main__":
