@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from .. import about, llm, mood_file, moods, session_log
+from .. import about, llm, mood_file, moods, request_runtime, session_log
 from ..atomic import atomic_write_text
 
 log = logging.getLogger(__name__)
@@ -32,6 +32,7 @@ async def refresh_from_latest(*, at: datetime | None = None) -> str:
             event["text"], about.render_for_prompt(),
             session_context=session_log.transcript(event["session_id"]),
         )
+        request_runtime.check()
         # Одна повторная оценка с контекстом, без смешивания с прошлым /mirror.
         vector = moods.session_mood([classified], prior=moods._to_numeric(classified))
         mood_file.set_current(vector, source_at=event["ts"], analyzed_at=at, trigger="about")

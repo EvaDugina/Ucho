@@ -77,7 +77,8 @@ async def test_raw_before_llm_and_mood_personality_outputs(as_user, monkeypatch)
     assert payload is not None
     assert observed["raw_seen"] is True
     assert observed["mood"] == _mood()
-    assert session.get().pending_answer_event_id is None
+    # Генерация ещё не означает доставку: pending очищается после отправки.
+    assert session.get().pending_answer_event_id == payload.raw_event_id
     delta = about.pending_deltas()[0]
     assert delta["raw_event_id"] == observed["event_id"]
     assert delta["status"] == "pending"
@@ -212,7 +213,7 @@ async def test_note_starts_new_context_and_followup_stays_there(as_user, monkeyp
     monkeypatch.setattr(conversation_service, "classify_mood", classify)
     monkeypatch.setattr(conversation_service, "process_answer", process)
 
-    await note_service.ingest_note("Новая тема", message_id=42)
+    payload = await note_service.ingest_note("Новая тема", message_id=42)
     new = session.get()
     assert new is not None and new.id != old.id
     old_events = session_log.session_events(old.id)
@@ -226,18 +227,16 @@ async def test_note_starts_new_context_and_followup_stays_there(as_user, monkeyp
     assert "Новая тема" in prompts[0][2]
     assert "Старый вопрос" not in prompts[0][2]
 
-    session_log.append_required(
-        session_id=new.id,
-        role="assistant",
-        kind="reaction",
-        text="Расскажи подробнее.",
-        q_num=new.current_q_num,
-        domain="everyday",
-    )
+    from unittest.mock import AsyncMock
+
+    from bot.handlers import _send_payload
+
+    await _send_payload(SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=44))), as_user, payload)
+    first_q_num = new.current_q_num
     await conversation_service.process_probe_answer("Продолжение", message_id=43)
     followup = session_log.session_events(new.id)[2]
     assert followup["kind"] == "answer"
-    assert followup["q_num"] == new.current_q_num - 1
+    assert followup["q_num"] == first_q_num
     assert len(session_log.session_events(old.id)) == 1
     assert prompts[1][0] == "Расскажи подробнее."
     assert "Новая тема" in prompts[1][2]
@@ -286,31 +285,6 @@ async def test_pending_note_recovers_as_note_in_new_session(as_user, monkeypatch
     assert "Старый вопрос" not in observed["session_context"]
     assert session.has_pending(new) is False
     assert [e["kind"] for e in session_log.session_events(new.id)] == ["note", "reaction"]
-
-
-@pytest.mark.asyncio
-async def test_busy_non_answer_generation_does_not_queue_old_session(
-    as_user,
-    monkeypatch,
-):
-    from bot import handlers
-
-    session.start(domain="ethics")
-    session.set_question("Старый вопрос", "ethics", q_num=1)
-    monkeypatch.setattr(handlers.ratelimit, "is_inflight", lambda _: True)
-    replies = []
-
-    async def answer(text):
-        replies.append(text)
-
-    from unittest.mock import AsyncMock
-    note = AsyncMock()
-    monkeypatch.setattr(handlers, "_ingest_note", note)
-    message = SimpleNamespace(answer=answer)
-    await handlers._process_current_text(message, "Ответ не на тот вопрос")
-    assert session.has_queued() is False
-    note.assert_awaited_once_with(message, "Ответ не на тот вопрос")
-    assert replies == []
 
 
 @pytest.mark.asyncio
@@ -380,31 +354,16 @@ async def test_recovery_processes_existing_event_without_duplicate(as_user, monk
     ) == 1
 
 
-@pytest.mark.asyncio
-async def test_durable_queue_is_drained_with_original_anchor(as_user, monkeypatch):
-    from bot import handlers
-
+def test_legacy_queue_retains_original_anchor(as_user):
     session.start(domain="ethics")
     session.set_question("Исходный вопрос", "ethics", q_num=12)
-    session.enqueue_answer(
-        "Ответ из очереди",
-        message_id=77,
-        source="answer",
-    )
-    captured = {}
-
-    async def process(text, **kwargs):
-        captured.update({"text": text, **kwargs})
-        return None
-
-    monkeypatch.setattr(handlers.conversation_service, "process_probe_answer", process)
-    message = SimpleNamespace(from_user=SimpleNamespace(id=as_user))
-    await handlers._drain_queued(message)
-    assert captured["text"] == "Ответ из очереди"
-    assert captured["question"] == "Исходный вопрос"
-    assert captured["q_num"] == 12
-    assert session.has_queued() is False
-
+    session.enqueue_answer("Ответ из очереди", message_id=77, source="answer")
+    recovery.migrate_queued()
+    event = session_log.find_event(session.get().pending_answer_event_id)
+    assert event["text"] == "Ответ из очереди"
+    assert event["q_num"] == 12
+    assert session.get().last_question == "Исходный вопрос"
+    assert not session.has_queued()
 
 @pytest.mark.asyncio
 async def test_recovery_skips_user_removed_from_whitelist(as_user, monkeypatch):

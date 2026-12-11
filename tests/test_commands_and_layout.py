@@ -97,8 +97,10 @@ def test_help_matches_telegram_menu():
 
 @pytest.fixture(scope="module")
 def dispatcher():
-    dp = Dispatcher()
-    dp.include_router(handlers.router)
+    dp = handlers.router.parent_router
+    if dp is None:
+        dp = Dispatcher()
+        dp.include_router(handlers.router)
     return dp
 
 
@@ -145,7 +147,7 @@ async def test_manual_replies_only_reach_private_owner(dispatcher, as_user, monk
     request.assert_not_awaited()
 
     await command(as_user, "private", as_user, 3)
-    request.assert_awaited_once()
+    assert request.await_count == 3  # временная реплика, удаление, ответ
     reply = request.await_args.args[1]
     assert isinstance(reply, SendMessage) and reply.text == example and reply.chat_id == as_user
     path = userctx.user_root() / "_diary_delivery.json"
@@ -209,14 +211,12 @@ def test_ask_button_deletes_topic_menu_after_question(as_user, monkeypatch):
         order.append("delete")
 
     monkeypatch.setattr(handlers, "_generate_question", generate)
-    monkeypatch.setattr(handlers.ratelimit, "try_acquire", lambda _uid: True)
-    monkeypatch.setattr(handlers.ratelimit, "release", lambda _uid: None)
     callback = SimpleNamespace(
         data="ask:work",
         answer=AsyncMock(),
         from_user=SimpleNamespace(id=as_user),
         message=SimpleNamespace(chat=SimpleNamespace(id=as_user), message_id=42),
-        bot=SimpleNamespace(delete_message=delete_message),
+        bot=SimpleNamespace(delete_message=delete_message, send_message=AsyncMock()),
     )
 
     asyncio.run(handlers.cb_ask_domain(callback))
@@ -230,15 +230,13 @@ def test_ask_button_keeps_topic_menu_when_question_fails(as_user, monkeypatch):
         raise LLMError("offline")
 
     monkeypatch.setattr(handlers, "_generate_question", fail)
-    monkeypatch.setattr(handlers.ratelimit, "try_acquire", lambda _uid: True)
-    monkeypatch.setattr(handlers.ratelimit, "release", lambda _uid: None)
     delete_message = AsyncMock()
     callback = SimpleNamespace(
         data="ask:work",
         answer=AsyncMock(),
         from_user=SimpleNamespace(id=as_user),
         message=SimpleNamespace(chat=SimpleNamespace(id=as_user), message_id=42),
-        bot=SimpleNamespace(delete_message=delete_message),
+        bot=SimpleNamespace(delete_message=delete_message, send_message=AsyncMock()),
     )
 
     asyncio.run(handlers.cb_ask_domain(callback))
@@ -251,8 +249,6 @@ def test_ask_button_billing_failure_sends_chat_reply(as_user, monkeypatch):
         raise LLMError("payment required", billing=True)
 
     monkeypatch.setattr(handlers, "_generate_question", fail)
-    monkeypatch.setattr(handlers.ratelimit, "try_acquire", lambda _uid: True)
-    monkeypatch.setattr(handlers.ratelimit, "release", lambda _uid: None)
     send_message = AsyncMock()
     callback = SimpleNamespace(
         data="ask:work",

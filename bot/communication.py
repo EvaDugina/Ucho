@@ -8,7 +8,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import session_log, userctx
+from . import request_runtime, session_log, userctx
 from .atomic import atomic_write_json, atomic_write_text
 from .config import DAILY_TZ
 
@@ -154,6 +154,7 @@ async def refresh_for_report(*, rebuild_all: bool = False) -> str:
             return previous
         rules = checked_rules
     now = datetime.now(ZoneInfo(DAILY_TZ))
+    request_runtime.check()
     content = _content(rules, now)
     folder = directory()
     folder.mkdir(parents=True, exist_ok=True)

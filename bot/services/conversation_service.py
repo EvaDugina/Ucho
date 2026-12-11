@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from .. import about, mood_file, moods, session, session_log, telegram_ids, vault
+from .. import about, mood_file, moods, request_runtime, session, session_log, telegram_ids, vault
 from ..config import DOMAINS
 from ..errors import VaultError
 from ..llm import classify_mood, process_answer
@@ -21,13 +21,14 @@ class ReactionPayload:
     text: str
     reply_to_user_message_id: int | None
     metadata: dict = field(default_factory=dict)
+    raw_event_id: str | None = None
 
 
 def real_domain(value: str | None) -> str | None:
     return value if value in DOMAINS else None
 
 
-async def process_probe_answer(
+def prepare_probe_answer(
     text: str,
     *,
     message_id: int | None = None,
@@ -40,7 +41,8 @@ async def process_probe_answer(
     event_kind: str = "answer",
     raw_event_id: str | None = None,
     metadata: dict | None = None,
-) -> ReactionPayload | None:
+) -> dict | None:
+    request_runtime.check()
     current = session.get()
     if current is None:
         return None
@@ -70,7 +72,41 @@ async def process_probe_answer(
         )
     current.pending_answer_event_id = event["event_id"]
     current.pending_answer = text
-    session.persist()
+    session.persist_required()
+    request_runtime.mark_raw(event)
+    return {
+        "event": event, "question": active_question, "domain": active_domain,
+        "q_num": active_q_num,
+    }
+
+
+async def process_probe_answer(
+    text: str,
+    *,
+    message_id: int | None = None,
+    at: object | None = None,
+    reply_to_message_id: int | None = None,
+    question: str | None = None,
+    domain_hint: str | None = None,
+    q_num: int | None = None,
+    session_context_snapshot: str | None = None,
+    event_kind: str = "answer",
+    raw_event_id: str | None = None,
+    metadata: dict | None = None,
+) -> ReactionPayload | None:
+    prepared = prepare_probe_answer(
+        text, message_id=message_id, at=at, reply_to_message_id=reply_to_message_id,
+        question=question, domain_hint=domain_hint, q_num=q_num,
+        event_kind=event_kind, raw_event_id=raw_event_id, metadata=metadata,
+    )
+    if prepared is None:
+        return None
+    current = session.get()
+    event = prepared["event"]
+    active_question, active_domain, active_q_num = (
+        prepared["question"], prepared["domain"], prepared["q_num"],
+    )
+    await request_runtime.start_waiting()
 
     session_context = session_context_snapshot or current.render_transcript()
     mood_vec: dict | None = None
@@ -81,6 +117,7 @@ async def process_probe_answer(
             about.render_for_prompt(),
             session_context=session_context,
         )
+        request_runtime.check()
         current.record_mood(per_message)
         mood_vec = moods.session_mood(current.mood_trajectory, mood_file.baseline())
         mood_file.set_current(mood_vec, source_at=event.get("ts"))
@@ -106,6 +143,7 @@ async def process_probe_answer(
         mood=per_message,
         mask=decision["mask"],
     )
+    request_runtime.check()
     apply_processed(
         result,
         raw_event_id=event["event_id"],
@@ -113,18 +151,14 @@ async def process_probe_answer(
         at=at,
     )
 
-    current.pending_answer = None
-    current.pending_answer_event_id = None
-    session.persist()
-
     reaction = str(result.get("reaction") or "").strip() or "Я услышала тебя."
     new_q_num = vault.next_q_num()
     reaction_metadata = {"voice": decision}
-    session.set_question(reaction, active_domain, q_num=new_q_num, metadata=reaction_metadata)
     return ReactionPayload(
         q_num=new_q_num,
         domain=active_domain,
         text=reaction,
         reply_to_user_message_id=telegram_ids.ChatMessages.current().message_id(event),
         metadata=reaction_metadata,
+        raw_event_id=event["event_id"],
     )

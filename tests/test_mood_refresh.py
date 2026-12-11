@@ -139,7 +139,7 @@ async def test_failed_mood_does_not_block_answer_or_recovery(as_user, monkeypatc
     else:
         result = await conversation_service.process_probe_answer("Мне грустно")
         assert result.text == "Я слышу тебя."
-    assert not session.has_pending(current)
+    assert session.has_pending(current) is (not restart)
     assert current.mood_trajectory == []
     assert mood_file.path().read_bytes() == previous
     assert not list((vault.mood_dir() / "events").glob("*.jsonl"))

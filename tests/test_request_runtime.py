@@ -1,0 +1,433 @@
+"""Контракт ожидания и замены запросов на настоящем маршрутизаторе без сети."""
+from __future__ import annotations
+
+import asyncio
+import itertools
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+import pytest_asyncio
+from aiogram import Bot, Dispatcher
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.methods import DeleteMessage, EditMessageText, SendMessage
+from aiogram.types import Message, Update
+
+from bot import handlers, recovery, request_runtime, session, session_log, userctx, users
+from bot.services import conversation_service, waiting_messages
+
+
+@pytest_asyncio.fixture
+async def rig(as_user, monkeypatch):
+    await request_runtime.shutdown()
+    monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
+    monkeypatch.setattr(waiting_messages, "INTERVAL", 0.005)
+    calls = []
+    ids = itertools.count(10000)
+
+    async def transport(bot, method, **kwargs):
+        calls.append(method)
+        if isinstance(method, (SendMessage, EditMessageText)):
+            return Message.model_validate({
+                "message_id": next(ids), "date": 10,
+                "chat": {"id": as_user, "type": "private"}, "text": method.text,
+            }).as_(bot)
+        return True
+
+    bot = Bot("1:offline", session=AsyncMock(side_effect=transport))
+    dp = handlers.router.parent_router
+    if dp is None:
+        dp = Dispatcher()
+        dp.include_router(handlers.router)
+
+    async def feed(text, number=1):
+        update = Update.model_validate({"update_id": number, "message": {
+            "message_id": number, "date": 10, "chat": {"id": as_user, "type": "private"},
+            "from": {"id": as_user, "first_name": "Владелец", "is_bot": False}, "text": text,
+        }})
+        await dp.feed_update(bot, update)
+
+    monkeypatch.setattr(conversation_service, "classify_mood", AsyncMock(return_value={
+        "sign": "-", "energy": "high", "direction": "auto", "quality": "тревога", "dominance": "low",
+    }))
+    yield SimpleNamespace(bot=bot, dp=dp, feed=feed, calls=calls, uid=as_user)
+    await request_runtime.shutdown()
+
+
+def test_phrase_deck_has_no_repeats(as_user):
+    assert len(waiting_messages.phrases()) == 100
+    first = [waiting_messages.next_phrase(1, as_user) for _ in range(100)]
+    second = [waiting_messages.next_phrase(1, as_user) for _ in range(100)]
+    assert len(set(first)) == len(set(second)) == 100
+    assert first[-1] != second[0]
+
+
+@pytest.mark.asyncio
+async def test_animation_deleted_before_answer_and_absent_from_raw(rig, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def process(**kwargs):
+        assert list(session_log.iter_events())[-1]["text"] == "Первая запись"
+        started.set()
+        await release.wait()
+        return {"reaction": "Готовый ответ", "personality_delta": []}
+
+    monkeypatch.setattr(conversation_service, "process_answer", process)
+    task = asyncio.create_task(rig.feed("Первая запись"))
+    await asyncio.wait_for(started.wait(), 1)
+    for _ in range(100):
+        if any(isinstance(m, EditMessageText) for m in rig.calls):
+            break
+        await asyncio.sleep(0.001)
+    assert any(isinstance(m, EditMessageText) for m in rig.calls)
+    release.set()
+    await asyncio.wait_for(task, 1)
+    answer_at = next(i for i, m in enumerate(rig.calls) if isinstance(m, SendMessage) and m.text == "Готовый ответ")
+    assert isinstance(rig.calls[answer_at - 1], DeleteMessage)
+    assert [e["text"] for e in session_log.iter_events()] == ["Первая запись", "Готовый ответ"]
+    assert session.get().pending_answer_event_id is None
+    assert session.get().last_question == "Готовый ответ"
+    assert request_runtime.bot_state(request_runtime.load_state(), 1)["waiting"] is None
+
+
+@pytest.mark.asyncio
+async def test_new_text_suppresses_late_result_and_keeps_both_raw(rig, monkeypatch):
+    started = asyncio.Event()
+
+    async def process(**kwargs):
+        if kwargs["answer"] == "Первое":
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                # Даже провайдер, вернувший результат после отмены, не публикует его.
+                return {"reaction": "Устаревший ответ", "personality_delta": []}
+        return {"reaction": "Новый ответ", "personality_delta": []}
+
+    monkeypatch.setattr(conversation_service, "process_answer", process)
+    first = asyncio.create_task(rig.feed("Первое", 1))
+    await asyncio.wait_for(started.wait(), 1)
+    await asyncio.wait_for(rig.feed("Второе", 2), 1)
+    await first
+    events = list(session_log.iter_events())
+    assert sorted(e["text"] for e in events if e["role"] == "user") == ["Второе", "Первое"]
+    assert [e["text"] for e in events if e["role"] == "assistant"] == ["Новый ответ"]
+    assert not any(isinstance(m, SendMessage) and m.text == "Устаревший ответ" for m in rig.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", ["/help", "/start", "/pebble", "/ask", "/leta"])
+async def test_simple_command_cancels_and_prevents_recovery(rig, monkeypatch, command):
+    started = asyncio.Event()
+
+    async def process(**kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(conversation_service, "process_answer", process)
+    first = asyncio.create_task(rig.feed("Запись", 1))
+    await asyncio.wait_for(started.wait(), 1)
+    raw = session.get().pending_answer_event_id
+    await asyncio.wait_for(rig.feed(command, 2), 1)
+    await first
+    assert not request_runtime.can_recover(1, raw)
+    assert session.get().pending_answer_event_id is None
+    assert session_log.find_event(raw)["text"] == "Запись"
+    assert not any(isinstance(m, SendMessage) and m.text == request_runtime.FAILURE_MESSAGE for m in rig.calls)
+
+
+@pytest.mark.asyncio
+async def test_unknown_command_and_duplicate_do_not_cancel(rig, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def process(**kwargs):
+        started.set()
+        await release.wait()
+        return {"reaction": "Ответ", "personality_delta": []}
+
+    monkeypatch.setattr(conversation_service, "process_answer", process)
+    first = asyncio.create_task(rig.feed("Запись", 1))
+    await asyncio.wait_for(started.wait(), 1)
+    await rig.feed("/unknown", 2)
+    await rig.feed("Запись", 1)
+    assert not first.done()
+    release.set()
+    await first
+    assert len([e for e in session_log.iter_events() if e["role"] == "user"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_deferred_abc_keeps_raw_and_only_generates_c(rig, monkeypatch):
+    process = AsyncMock(return_value={"reaction": "Ответ C", "personality_delta": []})
+    monkeypatch.setattr(conversation_service, "process_answer", process)
+    with request_runtime.defer():
+        for number, text in enumerate(["A", "B", "C"], 1):
+            await rig.feed(text, number)
+        process.assert_not_awaited()
+    task = request_runtime._active[(1, rig.uid)].task
+    await asyncio.wait_for(task, 1)
+    assert [call.kwargs["answer"] for call in process.await_args_list] == ["C"]
+    assert sorted(e["text"] for e in session_log.iter_events() if e["role"] == "user") == ["A", "B", "C"]
+
+
+@pytest.mark.asyncio
+async def test_shutdown_preserves_pending_for_recovery(rig, monkeypatch):
+    started = asyncio.Event()
+
+    async def process(**kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(conversation_service, "process_answer", process)
+    first = asyncio.create_task(rig.feed("Запись", 1))
+    await asyncio.wait_for(started.wait(), 1)
+    event_id = session.get().pending_answer_event_id
+    await request_runtime.shutdown()
+    await asyncio.gather(first, return_exceptions=True)
+    assert request_runtime.can_recover(1, event_id)
+    assert session.get().pending_answer_event_id == event_id
+
+
+@pytest.mark.asyncio
+async def test_delete_failure_does_not_block_answer_or_create_second_indicator(rig, monkeypatch):
+    original = rig.bot.session.side_effect
+
+    async def transport(bot, method, **kwargs):
+        if isinstance(method, DeleteMessage):
+            rig.calls.append(method)
+            raise TelegramBadRequest(method=method, message="cannot delete")
+        return await original(bot, method, **kwargs)
+
+    rig.bot.session.side_effect = transport
+    monkeypatch.setattr(conversation_service, "process_answer", AsyncMock(return_value={"reaction": "Ответ", "personality_delta": []}))
+    await rig.feed("A", 1)
+    await rig.feed("B", 2)
+    sends = [m for m in rig.calls if isinstance(m, SendMessage)]
+    assert [m.text for m in sends].count("Ответ") == 2
+    assert len([m for m in sends if m.disable_notification]) == 1
+
+
+@pytest.mark.asyncio
+async def test_legacy_queue_only_recovers_last_raw(rig):
+    session.start(domain="everyday")
+    session.set_question("Вопрос", "everyday", q_num=1)
+    session.enqueue_answer("A", message_id=1)
+    session.enqueue_answer("B", message_id=2)
+    recovery.migrate_queued()
+    assert session.pending_answer_text() == "B"
+    assert not session.has_queued()
+    assert sorted(e["text"] for e in session_log.iter_events()) == ["A", "B"]
+
+
+@pytest.mark.asyncio
+async def test_retry_after_skips_frames_and_is_cancellable(as_user, monkeypatch):
+    from bot.services.waiting_messages import WaitingMessage
+
+    delays = []
+    release = asyncio.Event()
+
+    async def sleep(delay):
+        delays.append(delay)
+        if len(delays) == 2:
+            await release.wait()
+
+    method = EditMessageText(chat_id=as_user, message_id=1, text="Реплика")
+    bot = SimpleNamespace(id=1, edit_message_text=AsyncMock(side_effect=TelegramRetryAfter(
+        method=method, message="flood", retry_after=7,
+    )))
+    waiting = WaitingMessage(request_runtime.Request(bot, as_user, 1, "test"))
+    waiting.message_id = 1
+    monkeypatch.setattr(waiting_messages.asyncio, "sleep", sleep)
+    task = asyncio.create_task(waiting._animate())
+    while len(delays) < 2:
+        await asyncio.wait_for(asyncio.shield(asyncio.create_task(_turn())), 1)
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    assert delays == [2.0, 7]
+    assert bot.edit_message_text.await_count == 1
+
+
+async def _turn():
+    event = asyncio.Event()
+    asyncio.get_running_loop().call_soon(event.set)
+    await event.wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command,target,name", [
+    ("/ask work", handlers, "ask_next"),
+    ("/mirror", handlers.diary, "mirror"),
+    ("/miniature", handlers.diary_delivery, "margin"),
+    ("/telo", handlers.diary_delivery, "body_reply"),
+])
+async def test_all_generation_commands_show_waiting_and_allow_cancellation(rig, monkeypatch, command, target, name):
+    started = asyncio.Event()
+
+    async def generate(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(target, name, generate)
+    first = asyncio.create_task(rig.feed(command, 1))
+    await asyncio.wait_for(started.wait(), 1)
+    assert any(isinstance(m, SendMessage) and m.disable_notification for m in rig.calls)
+    await rig.feed("/help", 2)
+    await first
+    assert any(isinstance(m, DeleteMessage) for m in rig.calls)
+    assert rig.calls[-1].text.startswith("Для записи в дневнике")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("phase", ["mood", "voice"])
+async def test_cancel_during_analysis_does_not_reach_reaction(rig, monkeypatch, phase):
+    started = asyncio.Event()
+
+    async def block(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    if phase == "mood":
+        monkeypatch.setattr(conversation_service, "classify_mood", block)
+    else:
+        monkeypatch.setattr(conversation_service.voice_service, "select_mask", block)
+    reaction = AsyncMock()
+    monkeypatch.setattr(conversation_service, "process_answer", reaction)
+    first = asyncio.create_task(rig.feed("Запись", 1))
+    await asyncio.wait_for(started.wait(), 1)
+    await rig.feed("/help", 2)
+    await first
+    reaction.assert_not_awaited()
+    assert session.get().pending_voice is None
+
+
+@pytest.mark.asyncio
+async def test_stale_menu_does_not_cancel_generation(rig, monkeypatch):
+    await rig.feed("/ask", 1)
+    old_menu = request_runtime.bot_state(request_runtime.load_state(), 1)["ask_menu_id"]
+    await rig.feed("/ask", 2)
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def process(**kwargs):
+        started.set()
+        await release.wait()
+        return {"reaction": "Ответ", "personality_delta": []}
+
+    monkeypatch.setattr(conversation_service, "process_answer", process)
+    first = asyncio.create_task(rig.feed("Запись", 3))
+    await asyncio.wait_for(started.wait(), 1)
+    update = Update.model_validate({"update_id": 4, "callback_query": {
+        "id": "old-button", "chat_instance": "chat", "data": "ask:work",
+        "from": {"id": rig.uid, "is_bot": False, "first_name": "Владелец"},
+        "message": {"message_id": old_menu, "date": 10, "chat": {"id": rig.uid, "type": "private"}},
+    }})
+    await rig.dp.feed_update(rig.bot, update)
+    assert not first.done()
+    release.set()
+    await first
+
+
+@pytest.mark.asyncio
+async def test_different_users_do_not_cancel_each_other(rig):
+    first_started, second_started, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+    async def work(started):
+        started.set()
+        await release.wait()
+        request_runtime.check()
+
+    async def run(uid, started):
+        userctx.set_user(uid)
+        await request_runtime.run(rig.bot, uid, "message:1", lambda: work(started))
+
+    first = asyncio.create_task(run(rig.uid, first_started))
+    second = asyncio.create_task(run(rig.uid + 1_000_000, second_started))
+    await asyncio.wait_for(asyncio.gather(first_started.wait(), second_started.wait()), 1)
+    assert not first.done() and not second.done()
+    release.set()
+    await asyncio.gather(first, second)
+
+
+@pytest.mark.asyncio
+async def test_storage_failure_before_llm_is_visible(rig, monkeypatch):
+    from bot.errors import VaultError
+
+    def fail(**kwargs):
+        raise VaultError("disk failure")
+
+    monkeypatch.setattr(conversation_service.session_log, "append_required", fail)
+    reaction = AsyncMock()
+    monkeypatch.setattr(conversation_service, "process_answer", reaction)
+    await rig.feed("Запись", 1)
+    reaction.assert_not_awaited()
+    assert [m.text for m in rig.calls if isinstance(m, SendMessage)] == [request_runtime.FAILURE_MESSAGE]
+
+
+@pytest.mark.asyncio
+async def test_recovery_work_can_be_interrupted_by_help(rig, monkeypatch):
+    session.start(domain="everyday")
+    event = conversation_service.prepare_probe_answer("До рестарта", event_kind="note")["event"]
+    state = request_runtime.load_state()
+    request_runtime.bot_state(state, 1)["latest"] = {
+        "id": "recovery", "status": "interrupted", "raw_event_id": event["event_id"],
+    }
+    request_runtime.save_state(state)
+    started = asyncio.Event()
+
+    async def block(*args, **kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(recovery, "classify_mood", block)
+    task = asyncio.create_task(request_runtime.run(
+        rig.bot, rig.uid, "recovery", lambda: recovery.process_pending_on_startup(rig.bot, rig.uid), resume=True,
+    ))
+    await asyncio.wait_for(started.wait(), 1)
+    await rig.feed("/help", 2)
+    await task
+    assert not request_runtime.can_recover(1, event["event_id"])
+
+
+@pytest.mark.asyncio
+async def test_offline_backlog_saves_all_but_generates_only_last(rig, monkeypatch):
+    batches = []
+    for i, text in enumerate(["A", "B"], 1):
+        batches.append(Update.model_validate({"update_id": i, "message": {
+            "message_id": i, "date": 10, "chat": {"id": rig.uid, "type": "private"},
+            "from": {"id": rig.uid, "is_bot": False, "first_name": "Владелец"}, "text": text,
+        }}))
+    monkeypatch.setattr(rig.bot, "get_updates", AsyncMock(side_effect=[batches, []]))
+    process = AsyncMock(return_value={"reaction": "Ответ B", "personality_delta": []})
+    monkeypatch.setattr(conversation_service, "process_answer", process)
+    await recovery.process_offline_backlog(rig.bot, rig.dp)
+    await request_runtime._active[(1, rig.uid)].task
+    assert [c.kwargs["answer"] for c in process.await_args_list] == ["B"]
+    assert len([e for e in session_log.iter_events() if e["role"] == "user"]) == 2
+
+
+@pytest.mark.asyncio
+async def test_waiting_id_write_failure_cleans_up_using_memory(rig, monkeypatch):
+    original = request_runtime.save_state
+
+    def save(state):
+        if request_runtime.bot_state(state, 1).get("waiting"):
+            raise OSError("disk unavailable")
+        original(state)
+
+    monkeypatch.setattr(request_runtime, "save_state", save)
+    monkeypatch.setattr(conversation_service, "process_answer", AsyncMock(return_value={"reaction": "Ответ", "personality_delta": []}))
+    await rig.feed("Запись", 1)
+    assert [type(m) for m in rig.calls] == [SendMessage, DeleteMessage, SendMessage]
+    assert rig.calls[-1].text == "Ответ"
+
+
+@pytest.mark.asyncio
+async def test_leta_duplicate_does_not_delete_new_data(rig, monkeypatch):
+    monkeypatch.setattr(handlers, "LETA_CHAT_PURGE_DELAY_SECONDS", 0)
+    command = handlers.deletion_service.confirmation_command(rig.uid)
+    await rig.feed(command, 1)
+    monkeypatch.setattr(conversation_service, "process_answer", AsyncMock(return_value={"reaction": "Ответ", "personality_delta": []}))
+    await rig.feed("После очистки", 2)
+    events = session_log.iter_events()
+    await rig.feed(command, 1)
+    assert session_log.iter_events() == events
+    assert events[0]["text"] == "После очистки"

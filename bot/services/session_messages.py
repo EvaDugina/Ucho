@@ -6,7 +6,7 @@ import html
 from aiogram import Bot
 from aiogram.types import Message
 
-from .. import session, session_log
+from .. import request_runtime, session, session_log
 from ..validation import safe_chat_html
 
 DOMAIN_LABELS = {
@@ -60,6 +60,7 @@ async def send_question(
     body = safe_chat_html(text) if plain else format_q(q_num, domain, text)
     if suffix:
         body += suffix
+    request_runtime.check()
     sent = await bot.send_message(chat_id, body, parse_mode="HTML")
     current = session.get()
     if current is not None:
@@ -76,4 +77,5 @@ async def send_question(
             metadata=metadata,
         )
         session.voice_sent(metadata)
+        session.set_question(text, domain, q_num=q_num, metadata=metadata)
     return sent

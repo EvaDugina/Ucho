@@ -128,7 +128,7 @@ async def test_recovery_after_switch_keeps_text_and_drops_foreign_reply(diary_ro
     session._active.pop(diary_root)
     session.restore_all(only_uid=diary_root)
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == diary_root)
-    service = recovery.conversation_service if queued else recovery
+    service = recovery
     monkeypatch.setattr(service, "classify_mood", AsyncMock(side_effect=RuntimeError("offline")))
     monkeypatch.setattr(service, "process_answer", AsyncMock(return_value={"reaction": "Я поняла.", "personality_delta": []}))
     bot = SimpleNamespace(send_message=AsyncMock(return_value=SimpleNamespace(message_id=42)))

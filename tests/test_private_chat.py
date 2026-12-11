@@ -81,7 +81,7 @@ async def test_middleware_blocks_group_and_inline_callbacks(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_offline_backlog_processes_only_private_chat(monkeypatch):
+async def test_offline_backlog_uses_dispatcher_access_checks(monkeypatch):
     uid = 42
     monkeypatch.setattr(users, "is_allowed", lambda value: value == uid)
     process_user = AsyncMock()
@@ -95,10 +95,8 @@ async def test_offline_backlog_processes_only_private_chat(monkeypatch):
 
     await recovery.process_offline_backlog(bot, dispatcher)
 
-    process_user.assert_awaited_once()
-    assert process_user.await_args.args[1] == uid
-    assert [message.message_id for message in process_user.await_args.args[2]] == [2]
-    dispatcher.feed_update.assert_awaited_once_with(bot, updates[0])
+    process_user.assert_not_awaited()
+    assert [call.args for call in dispatcher.feed_update.await_args_list] == [(bot, u) for u in updates]
 
 
 @pytest.mark.asyncio

@@ -261,9 +261,8 @@ def test_restore_only_loads_owner_without_reading_old_sessions(as_user):
     assert old_id not in session._active
     assert old.id in (userctx.root_for(old_id) / "_session.json").read_text(encoding="utf-8")
 
-@pytest.mark.asyncio
-async def test_queue_reuses_raw_and_preserves_book_and_note_context(as_user, monkeypatch):
-    from bot.services import conversation_service
+def test_legacy_queue_preserves_raw_and_selects_last_note(as_user):
+    from bot import recovery
 
     session.start(domain="ethics")
     book = {"source": "sea", "excerpt": "Слова из книги."}
@@ -271,18 +270,11 @@ async def test_queue_reuses_raw_and_preserves_book_and_note_context(as_user, mon
     session.enqueue_answer("Моё отношение к эпизоду.", message_id=10)
     session.enqueue_answer("Отдельная заметка.", source="note", metadata={"source": "ucho"}, message_id=11)
     original = diary.entries()
-    classify = AsyncMock(return_value={"sign": "+", "energy": "low", "direction": "auto",
-                                       "quality": "радость", "dominance": "low"})
-    process = AsyncMock(return_value={"reaction": "Я поняла.", "personality_delta": []})
-    monkeypatch.setattr(conversation_service, "classify_mood", classify)
-    monkeypatch.setattr(conversation_service, "process_answer", process)
-    monkeypatch.setattr(handlers, "_send_payload", AsyncMock())
-    await handlers._drain_queued(SimpleNamespace(bot=None, chat=SimpleNamespace(id=as_user)))
+    recovery.migrate_queued()
     assert len(original) == 2 and diary.entries() == original
-    assert [call.kwargs["metadata"] for call in process.await_args_list] == [book, {"source": "ucho"}]
+    assert session.pending_answer_text() == "Отдельная заметка."
     assert [e["kind"] for e in original] == ["answer", "note"]
-    assert not session.has_unfinished_answer()
-
+    assert not session.has_queued()
 
 @pytest.mark.asyncio
 async def test_mirror_rewrites_uninvited_question(as_user, monkeypatch):

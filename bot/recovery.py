@@ -1,12 +1,24 @@
 """Recovery незавершённых raw-first ответов и офлайн-бэклога."""
 from __future__ import annotations
 
+import hashlib
 import logging
 
 from aiogram import Bot, Dispatcher
 from aiogram.types import Message
 
-from . import about, mood_file, moods, session, session_log, telegram_ids, userctx, users, vault
+from . import (
+    about,
+    mood_file,
+    moods,
+    request_runtime,
+    session,
+    session_log,
+    telegram_ids,
+    userctx,
+    users,
+    vault,
+)
 from .errors import LLMError
 from .llm import classify_mood, process_answer
 from .middleware import is_private_user_chat
@@ -37,6 +49,12 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
         return
     text = session.pending_answer_text(current)
     raw_event_id = current.pending_answer_event_id
+    if not request_runtime.can_recover(telegram_ids.current_bot_id(), raw_event_id):
+        current.pending_answer = None
+        current.pending_answer_event_id = None
+        current.pending_voice = None
+        session.persist_required()
+        return
     if not text or not raw_event_id:
         current.pending_answer = None
         current.pending_answer_event_id = None
@@ -46,6 +64,8 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
     if event is None:
         log.error("pending raw event missing uid=%s event=%s", uid, raw_event_id)
         return
+    request_runtime.mark_raw(event)
+    await request_runtime.start_waiting()
     is_note = event.get("kind") == "note"
     question = (
         "(свободная заметка)"
@@ -69,6 +89,7 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
                 about.render_for_prompt(),
                 session_context=transcript,
             )
+            request_runtime.check()
             current.record_mood(classified)
             mood_vector = moods.session_mood(current.mood_trajectory, mood_file.baseline())
             mood_file.set_current(mood_vector, source_at=event.get("ts"))
@@ -94,6 +115,7 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
             mood=classified,
             mask=decision["mask"],
         )
+        request_runtime.check()
         apply_processed(
             result,
             raw_event_id=raw_event_id,
@@ -102,20 +124,21 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
         )
     except LLMError as exc:
         log.warning("pending recovery LLM unavailable uid=%s event=%s", uid, raw_event_id)
-        await _reply_billing_failure(bot, uid, exc)
+        await request_runtime.finish_waiting()
+        if request_runtime.current() is not None:
+            await bot.send_message(uid, exc.user_message)
+        else:
+            await _reply_billing_failure(bot, uid, exc)
         return
     except Exception:
         log.exception("pending recovery failed uid=%s event=%s", uid, raw_event_id)
         return
 
-    current.pending_answer = None
-    current.pending_answer_event_id = None
     reaction = str(result.get("reaction") or "").strip() or "Я вижу твоё сообщение."
     reaction_q_num = vault.next_q_num()
     metadata = {"voice": decision}
-    session.set_question(reaction, domain, q_num=reaction_q_num, metadata=metadata)
-    session.persist()
     try:
+        await request_runtime.finish_waiting()
         await session_messages.send_question(
             bot,
             uid,
@@ -126,49 +149,57 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
             reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event),
             metadata=metadata,
         )
+        current.pending_answer = None
+        current.pending_answer_event_id = None
+        session.persist_required()
     except Exception:
         log.exception("failed to send recovered reaction uid=%s", uid)
 
 
+def migrate_queued() -> None:
+    """Старый merge-slot сохраняем в raw, восстанавливаем только последний фрагмент."""
+    current = session.get()
+    if current is None or not session.has_queued(current):
+        return
+    queued = current.queued_answer
+    fragments = queued.get("fragments") or [{"text": queued.get("text", "")}]
+    last = None
+    for index, fragment in enumerate(fragments):
+        if fragment.get("event_id"):
+            last = session_log.find_event(fragment["event_id"])
+            if last is None:
+                raise ValueError("legacy queued raw event missing")
+            continue
+        # Маркер позволяет повторить миграцию после сбоя между raw fsync и runtime.
+        marker = f"{current.id}:{index}:{fragment.get('at', '')}:{fragment.get('text', queued.get('text', ''))}"
+        marker = hashlib.sha256(marker.encode()).hexdigest()
+        last = next((e for e in session_log.session_events(current.id)
+                     if e.get("metadata", {}).get("legacy_queue_fragment") == marker), None)
+        if last is None:
+            own = telegram_ids.ChatMessages.current().owns(fragment)
+            metadata = dict(fragment.get("metadata") or queued.get("metadata") or {})
+            metadata["legacy_queue_fragment"] = marker
+            last = session_log.append_required(
+                session_id=current.id, role="user",
+                kind="note" if fragment.get("source") == "note" else "answer",
+                text=str(fragment.get("text", queued.get("text", ""))), at=fragment.get("at"),
+                message_id=fragment.get("message_id") if own else None,
+                q_num=fragment.get("origin_q_num", queued.get("origin_q_num")),
+                domain=fragment.get("domain", queued.get("domain")), metadata=metadata,
+            )
+    if last:
+        current.pending_answer = last["text"]
+        current.pending_answer_event_id = last["event_id"]
+        current.pending_voice = None
+        current.queued_answer = None
+        session.persist_required()
+
 async def process_queued_on_startup(bot: Bot, uid: int) -> None:
-    """Дожать durable merge-slot после pending recovery."""
     if not users.is_allowed(uid):
-        log.info("queued recovery skipped: uid=%s is not allowed", uid)
         return
     userctx.set_user(uid)
-    current = session.get()
-    if current is None:
-        return
-    while session.has_queued(current) and not session.has_pending(current):
-        item = session.pop_queued_answer()
-        if not isinstance(item, dict):
-            return
-        text = str(item.get("text") or "").strip()
-        if not text:
-            continue
-        fragments = item.get("fragments")
-        last = fragments[-1] if isinstance(fragments, list) and fragments else {}
-        try:
-            payload = await conversation_service.process_probe_answer(
-                text,
-                message_id=last.get("message_id"),
-                at=last.get("at"),
-                reply_to_message_id=last.get("reply_to_message_id"),
-                question=str(item.get("question") or ""),
-                domain_hint=item.get("domain"),
-                q_num=item.get("origin_q_num"),
-                session_context_snapshot=str(item.get("session_context") or ""),
-                event_kind="note" if last.get("source") == "note" else "answer",
-                raw_event_id=last.get("event_id"),
-                metadata=item.get("metadata"),
-            )
-        except LLMError as exc:
-            log.warning("queued recovery LLM unavailable uid=%s", uid)
-            await _reply_billing_failure(bot, uid, exc)
-            return
-        if payload is not None:
-            await _send_payload(bot, uid, payload)
-
+    migrate_queued()
+    await process_pending_on_startup(bot, uid)
 
 async def _send_payload(
     bot: Bot,
@@ -188,30 +219,20 @@ async def _send_payload(
 
 
 async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher) -> None:
-    """Доставить накопленные записи и команды в порядке Telegram update_id."""
+    """Принять накопленные updates без ожидания генерации каждого старого ответа."""
     offset: int | None = None
-    while True:
-        try:
-            updates = await bot.get_updates(offset=offset, timeout=0, limit=100)
-        except Exception:
-            log.exception("offline backlog get_updates failed")
-            return
-        if not updates:
-            return
-        for update in updates:
-            message = update.message
-            uid = message.from_user.id if message and message.from_user else None
+    with request_runtime.defer():
+        while True:
             try:
-                if (message and message.text and not message.text.startswith("/") and uid is not None
-                        and users.is_allowed(uid) and is_private_user_chat(message, uid)):
-                    await _process_offline_user(bot, uid, [message.as_(bot)])
-                else:
-                    await dispatcher.feed_update(bot, update)
+                updates = await bot.get_updates(offset=offset, timeout=0, limit=100)
             except Exception:
-                log.exception("offline update replay failed")
+                log.exception("offline backlog unavailable")
                 return
-            offset = update.update_id + 1
-
+            if not updates:
+                return
+            for update in updates:
+                await dispatcher.feed_update(bot, update)
+                offset = update.update_id + 1
 
 async def _process_offline_user(bot: Bot, uid: int, messages: list[Message]) -> None:
     if not users.is_allowed(uid) or any(

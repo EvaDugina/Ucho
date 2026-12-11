@@ -5,7 +5,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import ErrorEvent
 
-from . import backup, llm, recovery, session, session_log, userctx, users, vault
+from . import backup, llm, recovery, request_runtime, session, session_log, userctx, vault
 from .commands import set_owner_commands
 from .config import (
     BACKGROUND_JOBS_ENABLED,
@@ -24,6 +24,7 @@ from .errors import BILLING_MESSAGE
 from .handlers import router
 from .logging_setup import configure_logging
 from .scheduler import start_scheduler
+from .services import waiting_messages
 
 log = logging.getLogger("ucho.main")
 
@@ -65,17 +66,13 @@ async def run_bot(bot: Bot) -> None:
             log.info("startup backup complete path=%s files=%s", result.path, result.files)
 
     # Учитываем только незавершённую работу в дневнике владельца.
-    restored = session.restore_all(only_uid=OWNER_TELEGRAM_ID)
-    pending_uids = [
-        uid for uid, s in restored if users.is_allowed(uid) and session.has_pending(s)
-    ]
-    queued_uids = [
-        uid for uid, s in restored if users.is_allowed(uid) and session.has_queued(s)
-    ]
-    for uid in pending_uids:
-        log.info("pending_answer detected for uid=%s — recovery will run after startup", uid)
-    for uid in queued_uids:
-        log.info("queued_answer detected for uid=%s — recovery will run after pending", uid)
+    session.restore_all(only_uid=OWNER_TELEGRAM_ID)
+    recovery.migrate_queued()
+    await waiting_messages.cleanup(bot, OWNER_TELEGRAM_ID)
+    try:
+        waiting_messages.phrases()
+    except Exception:
+        log.exception('waiting phrases unavailable')
 
     llm.set_billing_notifier(lambda: _send_billing_alert(bot))
     dp = Dispatcher()
@@ -94,35 +91,35 @@ async def run_bot(bot: Bot) -> None:
     if not BACKGROUND_JOBS_ENABLED:
         log.info("background jobs disabled by config")
 
-    # Завершаем сохранённые записи до обработки очереди Telegram.
+    # Новые входящие updates заменяют прежний pending до его восстановления.
     if STARTUP_RECOVERY_ENABLED:
-        for uid in pending_uids:
-            try:
-                await recovery.process_pending_on_startup(bot, uid)
-            except Exception:
-                log.exception("pending recovery failed for uid=%s", uid)
-
-        # Durable merge-slot сообщений, пришедших во время прошлой генерации, дожимаем
-        # после pending recovery: он не должен обгонять уже взятый в LLM ответ.
-        for uid in queued_uids:
-            try:
-                await recovery.process_queued_on_startup(bot, uid)
-            except Exception:
-                log.exception("queued recovery failed for uid=%s", uid)
-
-        # Восстанавливаем сообщения по порядку с исходными датами.
-        try:
-            await recovery.process_offline_backlog(bot, dp)
-        except Exception:
-            log.exception("offline backlog processing failed")
+        await recovery.process_offline_backlog(bot, dp)
+        current = session.get()
+        if current and session.has_pending(current) and request_runtime.can_recover(
+            bot.id, current.pending_answer_event_id,
+        ):
+            state = request_runtime.load_state()
+            record = request_runtime.bot_state(state, bot.id)
+            latest = record["latest"]
+            if not latest:
+                record["latest"] = {
+                    "id": f"recovery:{current.pending_answer_event_id}", "status": "running",
+                    "raw_event_id": current.pending_answer_event_id, "session_id": current.id,
+                }
+                request_runtime.save_state(state)
+            with request_runtime.defer():
+                await request_runtime.run(
+                    bot, OWNER_TELEGRAM_ID, record["latest"]["id"],
+                    lambda: recovery.process_pending_on_startup(bot, OWNER_TELEGRAM_ID), resume=True,
+                )
     else:
         log.info("startup recovery disabled by config")
-
     scheduler = start_scheduler(bot) if BACKGROUND_JOBS_ENABLED or BACKUP_ENABLED else None
     log.info("bot starting polling…")
     try:
         await dp.start_polling(bot, close_bot_session=False)
     finally:
+        await request_runtime.shutdown()
         llm.set_billing_notifier(None)
         if scheduler is not None:
             scheduler.shutdown(wait=False)

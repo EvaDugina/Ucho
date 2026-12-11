@@ -12,7 +12,7 @@ from typing import Literal
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 
-from .. import diary, llm, session, telegram_ids, userctx, vault
+from .. import diary, llm, request_runtime, session, telegram_ids, userctx, vault
 from ..atomic import atomic_write_json
 from ..config import OWNER_TELEGRAM_ID, PROMPTS_DIR
 from ..errors import LLMError
@@ -61,6 +61,7 @@ def _recent_margins(state: dict) -> list[str]:
 async def _send_slot(
     bot: Bot, uid: int, path: Path, state: dict, slot: dict, *, next_date: str | None = None,
 ) -> None:
+    request_runtime.check()
     old_date = state.get("next_margin")
     if next_date is not None:
         state["next_margin"] = next_date
@@ -98,11 +99,14 @@ async def send_manual_reply(bot: Bot, uid: int, command_id: int, *, kind: Litera
         manual = state.setdefault("manual", {})
         slot = manual.get(key)
         if slot is None:
+            await request_runtime.start_waiting()
             text = await body_reply() if kind == "telo" else await margin(_recent_margins(state))
+            request_runtime.check()
             slot = {"kind": kind, "text": text}
             manual[key] = slot
         elif slot["status"] in {"sent", "sending"}:
             return
+        await request_runtime.finish_waiting()
         await _send_slot(bot, uid, path, state, slot)
 
 

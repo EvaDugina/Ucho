@@ -8,7 +8,6 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from contextlib import suppress
 from pathlib import Path
 
 from aiogram import Bot, F, Router
@@ -24,7 +23,7 @@ from aiogram.types import (
 
 from . import (
     diary,
-    ratelimit,
+    request_runtime,
     session,
     session_log,
     userctx,
@@ -35,6 +34,7 @@ from .config import DOMAINS
 from .errors import LLMError, VaultError
 from .llm import ask_next
 from .middleware import AccessMiddleware
+from .request_middleware import RequestMiddleware
 from .services import (
     conversation_service,
     deletion_service,
@@ -49,6 +49,8 @@ log = logging.getLogger(__name__)
 router = Router()
 router.message.outer_middleware(AccessMiddleware())
 router.callback_query.outer_middleware(AccessMiddleware())
+router.message.middleware(RequestMiddleware())
+router.callback_query.middleware(RequestMiddleware())
 
 LETA_CHAT_PURGE_DELAY_SECONDS = 0.08
 PENDING_ANALYSIS_MESSAGE = (
@@ -58,15 +60,14 @@ PENDING_ANALYSIS_MESSAGE = (
 
 
 async def _answer_llm_failure(message: Message, exc: LLMError) -> None:
+    await request_runtime.finish_waiting()
     await message.answer(exc.user_message if exc.billing else PENDING_ANALYSIS_MESSAGE)
 
 
 async def _answer_callback_llm_failure(callback: CallbackQuery, exc: LLMError) -> None:
-    if exc.billing:
-        chat_id = callback.message.chat.id if callback.message else callback.from_user.id
-        await callback.bot.send_message(chat_id, exc.user_message)
-    else:
-        await callback.answer(exc.user_message, show_alert=True)
+    await request_runtime.finish_waiting()
+    chat_id = callback.message.chat.id if callback.message else callback.from_user.id
+    await callback.bot.send_message(chat_id, exc.user_message)
 
 
 _DOMAIN_LABELS = session_messages.DOMAIN_LABELS
@@ -83,6 +84,7 @@ def _ask_keyboard() -> InlineKeyboardMarkup:
 
 
 async def _send_payload(bot: Bot, chat_id: int, payload: conversation_service.ReactionPayload) -> None:
+    await request_runtime.finish_waiting()
     await session_messages.send_question(
         bot,
         chat_id,
@@ -93,6 +95,11 @@ async def _send_payload(bot: Bot, chat_id: int, payload: conversation_service.Re
         reply_to_message_id=payload.reply_to_user_message_id,
         metadata=payload.metadata,
     )
+    current = session.get()
+    if current is not None and current.pending_answer_event_id == payload.raw_event_id:
+        current.pending_answer = None
+        current.pending_answer_event_id = None
+        session.persist_required()
 
 
 async def _accept_text(message: Message, raw: str) -> str | None:
@@ -106,105 +113,50 @@ async def _accept_text(message: Message, raw: str) -> str | None:
     return clean
 
 
-async def _process_current_text(
-    message: Message,
-    clean: str,
-    *,
-    event_kind: str = "answer",
-    metadata: dict | None = None,
-) -> None:
-    uid = userctx.current_uid()
-    if ratelimit.is_inflight(uid):
-        if not session.has_pending(session.get()):
-            await _ingest_note(message, clean)
-            return
-        session.enqueue_answer(
-            clean,
-            message_id=message.message_id,
-            at=message.date,
-            reply_to_message_id=(
-                message.reply_to_message.message_id if message.reply_to_message else None
-            ),
-            source=event_kind,
-            metadata=metadata,
+async def prepare_text_request(message: Message, clean: str) -> dict:
+    reply_id = message.reply_to_message.message_id if message.reply_to_message else None
+    current = await session.for_reply(reply_id)
+    async with session.lock_for(userctx.current_uid()):
+        is_note = current is None or not current.last_question
+        if is_note:
+            current = session.start(domain="everyday")
+        return conversation_service.prepare_probe_answer(
+            clean, message_id=message.message_id, at=message.date,
+            reply_to_message_id=reply_id,
+            question="(свободная заметка)" if is_note else current.last_question,
+            event_kind="note" if is_note else "answer",
+            metadata={"source": "plain_text"} if is_note else None,
         )
-        await message.answer(ratelimit.BUSY_MESSAGE)
-        return
-    acquired = ratelimit.try_acquire(uid)
+
+
+async def _process_current_text(
+    message: Message, clean: str, *, event_kind: str = "answer", metadata: dict | None = None,
+) -> None:
+    prepared = request_runtime.current().prepared if request_runtime.current() else {}
+    event = prepared.get("event", {})
     try:
-        async with session.lock_for(uid):
+        async with session.lock_for(userctx.current_uid()):
             payload = await conversation_service.process_probe_answer(
-                clean,
-                message_id=message.message_id,
-                at=message.date,
-                reply_to_message_id=(
-                    message.reply_to_message.message_id if message.reply_to_message else None
-                ),
-                event_kind=event_kind,
-                metadata=metadata,
+                clean, message_id=message.message_id, at=message.date,
+                reply_to_message_id=(message.reply_to_message.message_id if message.reply_to_message else None),
+                event_kind=event.get("kind", event_kind), metadata=event.get("metadata", metadata),
+                raw_event_id=event.get("event_id"), question=prepared.get("question"),
+                domain_hint=prepared.get("domain"), q_num=prepared.get("q_num"),
             )
             if payload is not None:
                 await _send_payload(message.bot, message.chat.id, payload)
-            await _drain_queued(message)
     except LLMError as exc:
-        log.warning("process_answer unavailable; pending raw answer kept")
         await _answer_llm_failure(message, exc)
-    finally:
-        if acquired:
-            ratelimit.release(uid)
-
-
-async def _drain_queued(message: Message) -> None:
-    """Дожать merge-slot в том же single-flight после текущего LLM-хода."""
-    while session.has_queued():
-        item = session.pop_queued_answer()
-        if not isinstance(item, dict):
-            return
-        fragments = item.get("fragments")
-        last = fragments[-1] if isinstance(fragments, list) and fragments else {}
-        payload = await conversation_service.process_probe_answer(
-            str(item.get("text") or ""),
-            message_id=last.get("message_id"),
-            at=last.get("at"),
-            reply_to_message_id=last.get("reply_to_message_id"),
-            question=str(item.get("question") or ""),
-            domain_hint=item.get("domain"),
-            q_num=item.get("origin_q_num"),
-            session_context_snapshot=str(item.get("session_context") or ""),
-            event_kind="note" if last.get("source") == "note" else "answer",
-            raw_event_id=last.get("event_id"),
-            metadata=item.get("metadata") if isinstance(item.get("metadata"), dict) else None,
-        )
-        if payload is not None:
-            await _send_payload(message.bot, message.chat.id, payload)
 
 
 async def _ingest_note(message: Message, clean: str) -> None:
-    payload = None
-    uid = userctx.current_uid()
-    if ratelimit.is_inflight(uid) and session.has_pending():
-        session.enqueue_answer(clean, message_id=message.message_id, at=message.date,
-                               source="note", metadata={"source": "plain_text"})
-        await message.answer(ratelimit.BUSY_MESSAGE)
-        return
-    acquired = ratelimit.try_acquire(uid)
     try:
-        async with session.lock_for(uid):
-            payload = await note_service.ingest_note(
-                clean,
-                at=message.date,
-                message_id=message.message_id,
-            )
+        async with session.lock_for(userctx.current_uid()):
+            payload = await note_service.ingest_note(clean, at=message.date, message_id=message.message_id)
             if payload is not None:
                 await _send_payload(message.bot, message.chat.id, payload)
-            await _drain_queued(message)
     except LLMError as exc:
-        log.warning("note analysis unavailable; pending raw note kept")
         await _answer_llm_failure(message, exc)
-    finally:
-        if acquired:
-            ratelimit.release(uid)
-
 
 async def _generate_question(
     bot: Bot,
@@ -215,8 +167,7 @@ async def _generate_question(
 ) -> None:
     uid = userctx.current_uid()
     async with session.lock_for(uid):
-        with suppress(Exception):
-            await bot.send_chat_action(chat_id, "typing")
+        await request_runtime.start_waiting()
         decision = await voice_service.choose(
             "ask", message=hint or "",
             transcript=session_log.latest_user_session_transcript(max_chars=8_000),
@@ -227,20 +178,14 @@ async def _generate_question(
             hint=hint,
             mask=decision["mask"],
         )
+        request_runtime.check()
         selected_domain = str(result.get("domain") or domain or "everyday")
         if selected_domain not in DOMAINS:
             selected_domain = "everyday"
         question = str(result["question"]).strip()
         current = session.start(domain=selected_domain)
         q_num = vault.next_q_num()
-        session.set_question(
-            question,
-            selected_domain,
-            q_num=q_num,
-            metadata={"source": "ask", "topic": selected_domain, "voice": decision},
-        )
-        current.main_question = question
-        session.persist()
+        await request_runtime.finish_waiting()
         await session_messages.send_question(
             bot,
             chat_id,
@@ -249,6 +194,8 @@ async def _generate_question(
             text=question,
             metadata={"source": "ask", "topic": selected_domain, "voice": decision},
         )
+        current.main_question = question
+        session.persist_required()
 
 
 @router.message(CommandStart())
@@ -283,6 +230,7 @@ async def cmd_manual_reply(message: Message, command: CommandObject) -> None:
             kind="telo" if command.command == "telo" else "margins",
         )
     except LLMError as exc:
+        await request_runtime.finish_waiting()
         await message.answer(exc.user_message)
 
 
@@ -290,7 +238,11 @@ async def cmd_manual_reply(message: Message, command: CommandObject) -> None:
 async def cmd_ask(message: Message, command: CommandObject) -> None:
     argument = (command.args or "").strip()
     if not argument:
-        await message.answer("Выбери тему:", reply_markup=_ask_keyboard())
+        sent = await message.answer("Выбери тему:", reply_markup=_ask_keyboard())
+        if request_runtime.current() is not None:
+            state = request_runtime.load_state()
+            request_runtime.bot_state(state, message.bot.id)["ask_menu_id"] = sent.message_id
+            request_runtime.save_state(state)
         return
     domain = argument.lower() if argument.lower() in DOMAINS else None
     hint = None
@@ -301,17 +253,12 @@ async def cmd_ask(message: Message, command: CommandObject) -> None:
             return
         if truncated:
             await message.answer("⚠ Затравка обрезана до 2000 символов.")
-    uid = userctx.current_uid()
-    if not ratelimit.try_acquire(uid):
-        await message.answer(ratelimit.BUSY_MESSAGE)
-        return
     try:
         await _generate_question(message.bot, message.chat.id, domain=domain, hint=hint)
     except LLMError as exc:
         log.warning("ask unavailable")
+        await request_runtime.finish_waiting()
         await message.answer(exc.user_message)
-    finally:
-        ratelimit.release(uid)
 
 
 @router.callback_query(F.data.startswith("ask:"))
@@ -321,10 +268,6 @@ async def cb_ask_domain(callback: CallbackQuery) -> None:
         await callback.answer("Неизвестная тема", show_alert=True)
         return
     await callback.answer()
-    uid = userctx.current_uid()
-    if not ratelimit.try_acquire(uid):
-        await callback.bot.send_message(callback.from_user.id, ratelimit.BUSY_MESSAGE)
-        return
     try:
         chat_id = callback.message.chat.id if callback.message else callback.from_user.id
         await _generate_question(
@@ -333,6 +276,10 @@ async def cb_ask_domain(callback: CallbackQuery) -> None:
             domain=None if value == "any" else value,
         )
         if callback.message:
+            if request_runtime.current() is not None:
+                state = request_runtime.load_state()
+                request_runtime.bot_state(state, callback.bot.id)["ask_menu_id"] = None
+                request_runtime.save_state(state)
             try:
                 await callback.bot.delete_message(
                     chat_id=chat_id,
@@ -343,8 +290,6 @@ async def cb_ask_domain(callback: CallbackQuery) -> None:
     except LLMError as exc:
         log.warning("ask callback unavailable")
         await _answer_callback_llm_failure(callback, exc)
-    finally:
-        ratelimit.release(uid)
 
 
 @router.message(Command("mirror"))
@@ -352,11 +297,15 @@ async def cmd_mirror(message: Message) -> None:
     uid = userctx.current_uid()
     try:
         async with session.lock_for(uid):
+            await request_runtime.start_waiting()
             report = await diary.mirror()
+            await request_runtime.finish_waiting()
             for chunk in session_messages.split_for_telegram(report):
+                request_runtime.check()
                 await message.answer(chunk)
     except LLMError as exc:
         log.warning("mirror unavailable")
+        await request_runtime.finish_waiting()
         await message.answer(exc.user_message)
 
 
@@ -411,6 +360,9 @@ async def unknown_command(message: Message) -> None:
 async def on_text(message: Message) -> None:
     clean = await _accept_text(message, message.text or "")
     if clean is None:
+        return
+    if request_runtime.current() is not None and request_runtime.current().prepared:
+        await _process_current_text(message, clean)
         return
 
     reply_id = message.reply_to_message.message_id if message.reply_to_message else None

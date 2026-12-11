@@ -12,7 +12,7 @@ from typing import Literal
 from openai import APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import about, communication, mood_file, moods, vault
+from . import about, communication, mood_file, moods, request_runtime, vault
 from .atomic import atomic_write_json
 from .config import (
     DOMAINS,
@@ -243,6 +243,7 @@ async def _chat_json(task: str, messages: list[dict], temperature: float = 0.6) 
     billing_models: set[str] = set()
     models = _models_for(task)
     for model in models:
+        request_runtime.check()
         try:
             response = await _client.chat.completions.create(
                 model=model,
@@ -251,10 +252,12 @@ async def _chat_json(task: str, messages: list[dict], temperature: float = 0.6) 
                 temperature=temperature,
             )
         except Exception as exc:
+            request_runtime.check()
             if _is_billing_error(exc):
                 billing_models.add(model)
             errors.append(f"{model}: request failed: {exc}")
             continue
+        request_runtime.check()
         try:
             raw = response.choices[0].message.content or ""
         except (AttributeError, IndexError):

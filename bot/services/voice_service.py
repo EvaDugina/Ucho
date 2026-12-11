@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from .. import communication, session, voice
+from .. import communication, request_runtime, session, voice
 from ..llm import select_mask
 
 log = logging.getLogger(__name__)
@@ -43,6 +43,7 @@ async def for_pending(
         "reaction", message=message, transcript=transcript, mood=mood,
         current=current.voice_mask, replies=current.voice_replies,
     )
+    request_runtime.check()
     current.pending_voice = {"event_id": event_id, "decision": decision}
     try:
         # Ошибка записи прерывает обработку; иначе после рестарта маска могла бы смениться.

@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from . import communication, llm, session_log, userctx
+from . import communication, llm, request_runtime, session_log, userctx
 from .atomic import atomic_write_json
 from .errors import LLMError
 from .services import about_service
@@ -146,6 +146,7 @@ async def index(rows: list[dict], limit: int | None = None) -> tuple[list[dict],
             if limit is not None and added >= limit:
                 return facts, False
             saved = {"chain": previous, "facts": await extract(event, facts)}
+            request_runtime.check()
             atomic_write_json(path, saved)
             added += 1
         facts.extend(saved["facts"])
