@@ -22,6 +22,7 @@ from ..voice_config import (
     baseline,
     load_project,
 )
+from .presets import defaults, transfer
 
 MODELS = {
     "google/gemini-3.8-flash": "Gemini 3.8 Flash",
@@ -80,6 +81,11 @@ class Drafts:
                         set_prompt(data, key, text)
                 data["temperatures"].update(old["temperatures"])
             self.commit(data, "Исходная версия")
+        # Маркер и снимок фиксируются вместе. Восстановление v1 остаётся явным выбором.
+        if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+            data = self.data
+            transfer(data)
+            self.commit(data, "Исходный характер Лизы", migration=True)
 
     @property
     def data(self):
@@ -96,7 +102,7 @@ class Drafts:
             raise ValueError("Версия не найдена.")
         return SimpleNamespace(edition=Edition.model_validate_json(row[0]), revision=int(revision))
 
-    def commit(self, data, name="", comment=""):
+    def commit(self, data, name="", comment="", *, migration=False):
         edition = Edition.model_validate(data)
         raw = edition.model_dump_json()
         if len(raw.encode()) > 3_000_000:
@@ -104,6 +110,8 @@ class Drafts:
         with self.db:
             row = self.db.execute("INSERT INTO versions(name,comment,data) VALUES(?,?,?)",
                                   (str(name)[:100], str(comment)[:1000], raw))
+            if migration:
+                self.db.execute("PRAGMA user_version = 1")
         self.revision, self.edition = row.lastrowid, edition
 
     def diff(self, only=None):
@@ -121,7 +129,7 @@ class Drafts:
         step = next((k for k, (_, path, _) in STEPS.items() if path == name), None)
         previous = None
         for row in self.db.execute("SELECT * FROM versions ORDER BY id"):
-            data = json.loads(row["data"])
+            data = Edition.model_validate_json(row["data"]).model_dump()
             content = (data["prompts"][name], data["temperatures"].get(step))
             if content != previous:
                 versions.append({"id": row["id"], "name": row["name"], "created": row["created"],
@@ -131,13 +139,14 @@ class Drafts:
 
     def view(self):
         project = self.project()
+        initial = defaults()
         versions = [dict(row) for row in self.db.execute(
             "SELECT id,name,comment,created FROM versions ORDER BY id DESC")]
         return {
             "revision": self.revision, "groups": GROUPS, "shared": EXTRA_FILES,
             "steps": STEPS, "labels": PROMPTS, "base": self.base,
             "scales": TRAITS, "fields": SPEECH, "versions": versions,
-            "defaultMasks": baseline().model_dump()["masks"],
+            "defaultMasks": initial["masks"], "defaultSpeech": initial["speech"], "sources": initial["sources"],
             "published": project, "pending": project != self.data,
             "hasPublication": self.publication.exists(),
             **self.data, "diff": self.diff(),

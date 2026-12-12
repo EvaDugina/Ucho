@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Яблонная — чат с Лизой</title>
-  <link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/studio.css"><script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/guide.css"><script type="module" src="/app.js"></script>
 </head>
 <body>
   <aside id="sidebar">
@@ -22,7 +22,9 @@
       <button data-panel="tests"><svg class="icon"><use href="/icons.svg#flask"></use></svg>Тестирование</button>
       <button data-panel="versions"><svg class="icon"><use href="/icons.svg#layers"></use></svg>Версии</button>
     </nav>
-    <footer id="publication" hidden><span><i class="dot"></i><span id="revision"></span></span>
+    <footer id="publication" hidden>
+      <button id="guide-open"><span aria-hidden="true" class="info-mark">i</span>Информация</button>
+      <span><i class="dot"></i><span id="revision"></span></span>
       <button class="button" data-panel="publish">Опубликовать<svg class="icon"><use href="/icons.svg#right"></use></svg></button>
     </footer>
   </aside>
@@ -30,6 +32,7 @@
   <main id="main">
     <header class="topbar"><button class="icon-btn" id="expand" aria-label="Открыть панель"><svg class="icon" aria-hidden="true"><use href="/icons.svg#panel"></use></svg></button><span id="breadcrumb">Чат с Лизой</span>
       <div id="devices" hidden>
+        <button id="connection" type="button" aria-label="Проверить связь с API"><i class="dot"></i><span>API</span></button>
         <button class="link" id="connect" hidden>Подключить телефон</button>
         <button class="link" id="logout">Выйти</button>
       </div>
@@ -73,14 +76,26 @@
     </section>
     <section id="page" class="studio" hidden><div id="content"></div></section>
     <dialog id="dialog" class="studio"><div id="inside"></div></dialog>
+    <dialog id="manual" aria-label="Информация">
+      <header><button class="link" id="contents">← Оглавление</button><input id="guide-search" type="search" aria-label="Поиск по руководству" placeholder="Поиск по руководству"><button class="link" id="guide-close">Закрыть</button></header>
+      <div id="reading" tabindex="-1"></div>
+    </dialog>
     <section id="editor" hidden>
       <div class="editor-heading"><h1>Промпты</h1><button id="editor-close" class="icon-btn" aria-label="Вернуться в чат"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close"></use></svg></button></div>
-      <div class="editor-selects"><label>Действие<select id="group"></select></label><label id="file-field">Промпт<select id="file"></select></label></div>
+      <div class="editor-selects">
+        <div><div class="field-caption"><label for="group">Действие</label></div><select id="group"></select></div>
+        <div id="file-field"><div class="field-caption"><label for="file">Промпт</label></div><select id="file"></select></div>
+      </div>
       <p id="fixed" hidden>Без вызова модели</p>
       <div id="edit-fields">
         <div class="file-meta"><code id="file-name"></code><span id="affected"></span></div>
-        <label class="sr" for="prompt-text">Текст промпта</label><textarea id="prompt-text" spellcheck="false"></textarea>
-        <label class="temp" id="temp-field">Температура шага<input type="number" id="temperature" min="0" max="2" step="0.01"></label>
+        <label class="caption" for="prompt-text">Текст промпта</label><textarea id="prompt-text" spellcheck="false"></textarea>
+        <details class="advanced" id="editor-extra"><summary>Параметры и история</summary>
+        <div class="temp" id="temp-field">
+          <div class="field-caption"><label for="temperature">Температура шага</label></div>
+          <input type="number" id="temperature" min="0" max="2" step="0.01" required>
+        </div>
+        </details>
         <div class="editor-actions"><button class="primary" id="save">Сохранить черновик</button><button class="button" id="restore">Вернуть исходные значения</button><span id="save-status" role="status"></span></div>
       </div>
       <details id="diff-panel"><summary>Отличия от проекта</summary><pre id="diff"></pre><a href="/api/prompts.diff" download>Скачать .diff</a></details>

@@ -10,14 +10,15 @@ from aiogram import Dispatcher
 from aiohttp import web
 from pydantic import ValidationError
 
-from .. import handlers, request_runtime
+from .. import handlers, llm, request_runtime
 from ..commands import BOT_COMMANDS
-from ..config import DOMAINS, LLM_API_KEY
+from ..config import DOMAINS, LLM_API_KEY, LLM_PROVIDER_NAME
 from ..services.session_messages import DOMAIN_LABELS
 from ..voice_config import Edition
 from .chat import Chat
 from .devices import Devices
 from .lab import Job, fork, scenario
+from .provider import probe
 from .scenarios import CASES
 from .settings import MODELS, Drafts, compare
 
@@ -78,12 +79,15 @@ class Studio:
             return web.json_response({"ok": True})
         return web.json_response(self.devices.invite())
 
+    async def provider(self, request):
+        return web.json_response(await probe(llm._client))
+
     async def catalog(self, request):
         return web.json_response({
             "wifi": bool(self.devices.wifi), "mobile": request["mobile"],
             "chats": [chat.info() for chat in reversed(self.chats.values())],
             "masks": {k: m.name for k, m in self.drafts.edition.available().items()},
-            "models": MODELS, "llm_ready": bool(LLM_API_KEY),
+            "provider": LLM_PROVIDER_NAME, "models": MODELS, "llm_ready": bool(LLM_API_KEY),
             "commands": {item.command: item.description for item in BOT_COMMANDS},
         })
 
@@ -106,6 +110,11 @@ class Studio:
     async def submit(self, request):
         chat = self.chat(request)
         data = await body(request)
+        if "retry" in data:
+            number = data["retry"]
+            if type(number) is not int or not chat.retry(self.dispatcher, number):
+                raise web.HTTPConflict(text="Повтор доступен только для последнего неудачного запроса.")
+            return web.json_response({"turn": number, "chat": chat.info()}, status=202)
         model = data.get("model", chat.model)
         mask = data.get("mask")
         if model not in MODELS or mask is not None and mask not in self.drafts.edition.available():
@@ -337,9 +346,10 @@ def create_app(key, draft_path, publication=None, *, wifi=""):
             "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     app.on_response_prepare.append(headers)
-    for name in ("", "app.css", "app.js", "editor.js", "studio.js", "lab.js", "controls.js", "studio.css", "start-mirror.png", "icons.svg"):
+    for name in ("", "app.css", "app.js", "editor.js", "studio.js", "lab.js", "controls.js", "guide.js", "articles.js", "help.js", "studio.css", "guide.css", "start-mirror.png", "icons.svg"):
         app.router.add_get("/" + name, asset)
     app.add_routes([
+        web.get("/api/provider", studio.provider),
         web.post("/api/pair", studio.pair), web.delete("/api/pair", studio.pair),
         web.post("/api/logout", studio.logout), web.post("/api/login", studio.login), web.get("/api/catalog", studio.catalog),
         web.post("/api/chats", studio.create_chat),

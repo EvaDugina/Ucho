@@ -107,6 +107,7 @@ class Persona(Strict):
     active: bool = True
     auto: bool = False
     archived: bool = False
+    reaction_length_only: bool = False
     temperature: Temp | None = None
     speech: Speech = Field(default_factory=dict)
 
@@ -173,7 +174,8 @@ class Edition(Strict):
                 raise ValueError("Текст встроенной маски расходится с промптом.")
             if mask.auto and not mask.rules.strip():
                 raise ValueError("Опишите условия автовыбора.")
-            check_speech({**self.speech, **mask.speech})
+            check_speech(self.speech_rules("reaction", key))
+            check_speech(self.speech_rules("ask", key))
         if any(ex.mask not in self.masks for ex in self.examples):
             raise ValueError("Пример относится к неизвестной маске.")
         if len({ex.id for ex in self.examples}) != len(self.examples):
@@ -200,12 +202,20 @@ class Edition(Strict):
         text = re.sub(r"(?m)^- mask —.*$", "- mask — " + ", ".join(options), text)
         return text + "\nПриоритетный каталог. Выбирай только из этих mask, игнорируя недоступные варианты:\n" + catalog
 
+    def speech_rules(self, task, mask):
+        persona = self.masks[mask]
+        local = dict(persona.speech)
+        if persona.reaction_length_only and task == "ask":
+            for key in ("minimum", "maximum"):
+                local.pop(key, None)
+        return {**self.speech, **local}
+
     def sections(self, task, mask):
         if task not in {"reaction", "ask"} or mask not in self.available():
             raise ValueError("Для этого действия маска недоступна.")
         m = self.masks[mask]
         character = [spec[3][self.traits[k]-1] for k, spec in TRAITS.items()]
-        rules = {**self.speech, **m.speech}
+        rules = self.speech_rules(task, mask)
         speech = []
         for key, (label, kind) in SPEECH.items():
             if key not in rules:

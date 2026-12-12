@@ -4,9 +4,19 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass, field
 
-from .. import about, mood_file, moods, request_runtime, session, session_log, telegram_ids, vault
+from .. import (
+    about,
+    model_context,
+    mood_file,
+    moods,
+    request_runtime,
+    session,
+    session_log,
+    telegram_ids,
+    vault,
+)
 from ..config import DOMAINS
-from ..errors import VaultError
+from ..errors import LLMUnavailable, VaultError
 from ..llm import classify_mood, process_answer
 from . import voice_service
 from .answer_service import apply_processed
@@ -111,14 +121,16 @@ async def process_probe_answer(
     session_context = session_context_snapshot or current.render_transcript()
     mood_vec: dict | None = None
     per_message: dict | None = None
+    experiment = model_context.experiment.get()
+    cached = getattr(experiment, "saved_mood", None)
     try:
-        per_message = await classify_mood(
+        per_message = cached if cached is not None else await classify_mood(
             text,
             about.render_for_prompt(),
             session_context=session_context,
         )
         request_runtime.check()
-        if per_message is not None:
+        if per_message is not None and cached is None:
             current.record_mood(per_message)
             mood_vec = moods.session_mood(current.mood_trajectory, mood_file.baseline())
             mood_file.set_current(mood_vec, source_at=event.get("ts"))
@@ -129,6 +141,10 @@ async def process_probe_answer(
                 q_num=active_q_num,
                 at=event.get("ts"),
             )
+            if experiment:
+                experiment.saved_mood = per_message
+    except LLMUnavailable:
+        raise
     except Exception:
         log.exception("mood detection failed (non-fatal)")
 

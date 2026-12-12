@@ -1,3 +1,4 @@
+import {info} from "./help.js";
 // Общие элементы студии. Тексты пользователя и модели выводятся через textContent.
 export const $ = id => document.getElementById(id);
 export const ui = {};
@@ -33,10 +34,25 @@ export function button(text, fn, cls = "button") {
   };
   return n;
 }
-export function field(label, input) {
-  const n = el("label", "field");
-  n.append(el("span", "", label), input);
+export function advanced(label, ...children) {
+  const n = details(label, ...children);
+  n.className = "advanced";
   return n;
+}
+let fieldNumber = 0;
+export function field(label, input, opts={}) {
+  const id = input.id ||= "setting-"+(++fieldNumber);
+  const caption = el("label", "", label);
+  caption.htmlFor = id;
+  const line = group("field-caption",caption,info(label,input,opts));
+  if (opts.origin) {
+    const tag = el("small","source-tag");
+    const show = origin => {input.dataset.origin=tag.textContent=origin;};
+    show(opts.origin);
+    input.addEventListener("input",()=>show(input.value ? "Изменено вручную" : "Унаследовано"));
+    line.append(tag);
+  }
+  return group("field",line,input);
 }
 export function input(value, hint = "", type = "text") {
   const n = el(type === "area" ? "textarea" : "input");
@@ -56,7 +72,9 @@ export function checkbox(text, checked) {
   n.checked = Boolean(checked);
   const label = el("label", "check");
   label.append(n, document.createTextNode(text));
-  return [label, n];
+  const key = text.startsWith("Я проверил") ? "Подтверждение" :
+    ["Активна","Автовыбор","Только для обычной реакции"].includes(text) ? text : "Сценарий";
+  return [group("check-pair",label,info(key,n)), n];
 }
 export function modal(name, ...items) {
   const content = $("inside");
@@ -80,7 +98,26 @@ export function update(data) {
   $("revision").textContent = (data.pending ? "Черновик" : data.hasPublication ? "В проекте" : "Исходная") + " · v" + data.revision;
   $("publication").classList.toggle("pending", data.pending);
 }
+export function reveal(n) {
+  for(let p=n.parentElement;p;p=p.parentElement) if(p.tagName==="DETAILS")p.open=true;
+  n.focus();n.scrollIntoView({block:"center"});
+}
+document.addEventListener("invalid",event=>reveal(event.target),true);
+export function validate(root) {
+  const bad=root?.querySelector(":invalid:not(fieldset)");
+  if(bad){reveal(bad);bad.reportValidity();throw Error("Проверь выделенное поле.");}
+  for (const node of root?.querySelectorAll("textarea[name]")||[]) {
+    if (node.value.split("\n").some(v=>v.trim().length>1000)){
+      reveal(node);throw Error("Сократи строку правила до 1000 символов.");
+    }
+  }
+  const min=root?.querySelector('[name="minimum"]'), max=root?.querySelector('[name="maximum"]');
+  if(min?.value && max?.value && Number(min.value)>Number(max.value)){
+    reveal(max); throw Error("Максимум предложений меньше минимума.");
+  }
+}
 export async function save(data, name = "", comment = "") {
+  if(!$("dialog").open && !$("page").hidden) validate($("content"));
   const next = await ui.api("settings", "PUT", {revision: ui.data.revision, edition:data, name, comment});
   update(next);
   ui.dirty = false;
@@ -99,7 +136,9 @@ export function scales(values, onChange) {
     };
     range.oninput = () => {values[key] = Number(range.value); render(); onChange?.();};
     render();
-    wrap.append(group("scale", group("spread", title(name), count), range,
+    wrap.append(group("scale", group("spread", group("field-caption",title(name),info(name,range,{
+      article:"character",text:texts.map((v,i)=>(i+1)+" · "+(v||"Исходная манера Лизы")).join("\n")
+    })), count), range,
       group("spread", el("small","",low), el("small","",high)), rule));
   }
   return wrap;

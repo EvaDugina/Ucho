@@ -11,10 +11,11 @@ from jiter import from_json
 
 from .. import request_runtime, userctx
 from ..config import LLM_PROVIDER_NAME
-from ..errors import LLMError
+from ..errors import LLMUnavailable
 from ..llm_schema import Completion
 from ..voice_config import STEPS
 from .diagnostics import check
+from .provider import failure
 
 
 def preview(task, raw):
@@ -57,6 +58,10 @@ class Experiment:
         self.turn["traits"] = dict(self.edition.traits)
         self.revision = drafts.revision
         self.mirror = mirror
+        self.unavailable = None
+        self.retry_prepared = None
+        self.is_retry = False
+        self.saved_mood = None
 
     def manual_voice(self, current, replies):
         self.turn["voice"] = self.mask
@@ -69,6 +74,9 @@ class Experiment:
         self.chat.changed(self.turn)
 
     def failed(self):
+        request = request_runtime.current()
+        if request:
+            self.retry_prepared = request.prepared
         self.turn["status"] = "ошибка"
         if self.turn["preview"]:
             self.turn["partial"] = self.turn["preview"]
@@ -88,7 +96,7 @@ class Experiment:
         if task in {"ask", "reaction"}:
             final = data["question" if task == "ask" else "reaction"]
             step["final"] = final
-            rules = {**self.edition.speech, **self.edition.masks[self.voice].speech}
+            rules = self.edition.speech_rules(task, self.voice)
             try:
                 checks = check(final, task, rules)
             except Exception:
@@ -99,8 +107,12 @@ class Experiment:
 
     async def generate(self, client, task, messages, default_temperature):
         request_runtime.check()
+        if self.unavailable:
+            raise self.unavailable
         temperature = self.edition.temperature(task, self.voice, default_temperature)
         speaking = task in {"reaction", "ask"}
+        if task == "miniature":
+            self.turn["voiceName"] = "Миниатюра"
         if speaking:
             self.turn.update(voice=self.voice, task=task, voiceName=self.edition.masks[self.voice].name)
             if self.override is not None:
@@ -138,7 +150,8 @@ class Experiment:
             if client is None:
                 detail = "Задайте OPENROUTER_API_KEY или AITUNNEL_API_KEY в .env и пересоздайте сервис web."
                 step.update(status="ошибка", result=detail)
-                raise LLMError(detail, user_message=detail)
+                self.unavailable = LLMUnavailable(detail, user_message=detail)
+                raise self.unavailable
             options = dict(model=self.model, messages=messages, temperature=temperature,
                            response_format={"type": "json_object"})
             if speaking:
@@ -169,18 +182,16 @@ class Experiment:
         except asyncio.CancelledError:
             step["status"] = "прервано"
             raise
-        except LLMError:
+        except LLMUnavailable:
             raise
         except Exception as exc:
             if task in {"ask", "reaction"} and self.turn["preview"]:
                 self.turn["partial"] = self.turn["preview"]
                 self.turn["preview"] = ""
-            status = getattr(exc, "status_code", None)
-            detail = f"HTTP {status}" if isinstance(status, int) else (
-                "Некорректный JSON" if isinstance(exc, (ValueError, IndexError)) else "Ошибка соединения"
-            )
-            step.update(status="ошибка", result=detail)
-            raise LLMError(detail, user_message=f"{step['label']}: {detail}.") from None
+            category, detail = failure(exc)
+            step.update(status="ошибка", result=detail, error=category, http=getattr(exc, "status_code", None))
+            self.unavailable = LLMUnavailable(category, user_message=f"{LLM_PROVIDER_NAME} · {step['label']}. {detail}")
+            raise self.unavailable from None
         finally:
             step["ms"] = round((time.monotonic() - started) * 1000)
             self.chat.changed(self.turn)

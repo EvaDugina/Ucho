@@ -52,6 +52,7 @@ button.link:hover{text-decoration:underline}
 .studio .scale .muted{margin-top:9px;color:var(--accent)}
 .scale output{font-size:13px;color:var(--accent);font-variant-numeric:tabular-nums}
 .history-entry{display:block;text-align:left;width:100%;overflow-wrap:anywhere}
+.history-entry small{display:block;margin-top:4px}
 .history-entry:hover{color:var(--accent)}
 .studio .variant{min-width:0;overflow-wrap:anywhere;border:1px solid var(--line);padding:19px;border-radius:14px}
 .variant .grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,125px),1fr));gap:10px}
@@ -69,6 +70,19 @@ button.link:hover{text-decoration:underline}
 #inside>.spread:first-child{padding:22px 0;background:white;position:sticky;top:0;z-index:1}
 #dialog #notice{left:auto;transform:none;right:20px;max-width:min(460px,90vw)}
 .case-list{max-height:300px;overflow:auto;padding:0 5px 12px 0}
+.test-tabs{display:flex;gap:24px;border-bottom:1px solid var(--line);margin-bottom:18px}
+.test-tabs button{min-height:44px;border-bottom:2px solid transparent;color:var(--muted);font-weight:550;padding:10px 2px}
+.test-tabs button:hover{color:var(--accent)}
+.test-tabs button[aria-selected=true]{color:var(--ink);border-color:var(--accent)}
+.test-tabs~[role=tabpanel]{margin-top:20px}
+.test-settings .scales{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.test-settings .grid{grid-template-columns:repeat(4,minmax(0,1fr))}
+.test-settings .scale{padding:10px 0}
+.test-settings .scale .spread{gap:5px}
+@media(max-width:1050px){
+  .test-settings .scales{grid-template-columns:1fr;gap:0}
+  .test-settings .grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
 #placeholder-hint{color:var(--accent)}
 @media(max-height:720px){
   #sidebar header{margin-bottom:13px}

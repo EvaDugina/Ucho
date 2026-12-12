@@ -11,6 +11,7 @@ from collections import Counter
 from contextlib import asynccontextmanager
 
 from .. import llm, model_context, session, session_log, userctx, vault
+from ..errors import LLMUnavailable
 from ..services import conversation_service, session_messages
 from ..services.answer_service import apply_processed
 from ..voice_config import TRAITS, Edition
@@ -264,6 +265,11 @@ class Job:
                 for word in case.get("avoid", "").splitlines():
                     if word.strip() and word.strip().casefold() in turn["answer"].casefold():
                         row["issues"].append("Нежелательная фраза — " + word)
+            except LLMUnavailable as exc:
+                row["issues"].append(exc.user_message)
+                self.state["rows"].append(row)
+                self.state["error"] = exc.user_message
+                raise
             except Exception:
                 row["issues"].append("Ошибка генерации или формата")
             self.state["rows"].append(row)

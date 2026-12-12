@@ -4,7 +4,7 @@ import logging
 from aiogram import BaseMiddleware
 from aiogram.types import CallbackQuery, Message
 
-from . import request_runtime, userctx
+from . import model_context, request_runtime, userctx
 from .config import DOMAINS
 from .validation import safe_user_text
 
@@ -39,10 +39,15 @@ class RequestMiddleware(BaseMiddleware):
             identity = f"callback:{event.id}"
         else:
             return await handler(event, data)
+        active = model_context.experiment.get()
+        resume = bool(active and getattr(active, "is_retry", False))
+        if resume and prepare is not None:
+            async def prepare():
+                return active.retry_prepared
         try:
             return await request_runtime.run(
                 event.bot, userctx.current_uid(), identity,
-                lambda: handler(event, data), prepare=prepare,
+                lambda: handler(event, data), prepare=prepare, resume=resume,
             )
         except Exception:
             log.exception("request admission failed")

@@ -1,5 +1,6 @@
 import {ui, $, el, group, title, row, grid, note, details, pre, button, field, input, select,
-  checkbox, modal, close, edition, masks, versions, update, save, scales, maskText, versionDiff} from "./controls.js";
+  checkbox, advanced, validate, modal, close, edition, masks, versions, update, save, scales, maskText, versionDiff} from "./controls.js";
+import {speechHints} from "./help.js";
 import {arena, preferences, tests} from "./lab.js";
 
 // На HTTP-адресе локальной сети randomUUID доступен не во всех браузерах.
@@ -17,7 +18,12 @@ export async function page(name, opts = {}) {
     button("В чат", () => ui.go("workspace"), "link")), body);
   if (name === "history") {
     body.append(note("Тестовые чаты доступны до перезапуска стенда."));
-    for (const c of ui.studio.chats) body.append(button(c.title, () => ui.chat(c), "history-entry"));
+    for (const c of ui.studio.chats) {
+      const entry = button(c.title, () => ui.chat(c), "history-entry");
+      const meta = [ui.studio.models[c.model] || c.model, c.voiceName].filter(Boolean);
+      entry.append(el("small","",meta.join(" · ")));
+      body.append(entry);
+    }
     if (!ui.studio.chats.length) body.append(button("Начать новый чат", () => ui.chat(null)));
     return;
   }
@@ -32,15 +38,20 @@ export async function page(name, opts = {}) {
   if (name === "speech") {
     const editor = speechEditor(config.speech);
     if (opts.phrase) {
+      editor.querySelector("details").open = true;
       const area = editor.querySelector('[name="replace"]');
       area.value = [area.value, opts.phrase + " → "].filter(Boolean).join("\n");
-      area.focus();
+      area.dispatchEvent(new Event("input")); area.focus();
       ui.dirty = true;
     }
-    body.append(note("Общие правила для реакций и /ask. Пустые поля сохраняют исходную манеру речи."), editor);
+    body.append(note("Общие правила для реакций и /ask. Пустое поле снимает общее правило. Значение маски имеет приоритет."), editor);
   } else {
+    const lisa=input(config.prompts["core/lisa.md"],"","area");
+    lisa.className="large"; lisa.required=true;
+    lisa.oninput=()=>{config.prompts["core/lisa.md"]=lisa.value;};
     body.append(note("Общие черты Лизы для всех масок. Среднее положение сохраняет исходную манеру."),
-      scales(config.traits, () => {ui.dirty = true;}));
+      scales(config.traits, () => {ui.dirty = true;}),
+      advanced("Системный промпт",field("Личность Лизы",lisa)));
   }
   body.append(row(button("Сохранить", () => save(config, names[name]), "primary"),
     button("Предпросмотр", () => preview(config)),
@@ -62,6 +73,7 @@ export async function page(name, opts = {}) {
 }
 
 export async function preview(data, key="lunar", task="reaction") {
+  if(!$("page").hidden) validate($("content"));
   const mask = select(masks(data), key), mode = select({reaction:"Реакция", ask:"/ask"}, task);
   const output = group("");
   const render = async () => {
@@ -79,32 +91,35 @@ export async function preview(data, key="lunar", task="reaction") {
   modal("Собранный промпт", grid(field("Маска", mask),field("Режим", mode)), output);
 }
 
-function speechEditor(rules, local=false) {
-  const lists = group("grid"), controls = group("grid");
-  for (const [key, [label, kind]] of Object.entries(ui.data.fields)) {
-    const value = rules[key];
-    const hint = local ? "Как в общих настройках" : "По умолчанию";
+function speechEditor(rules, maskKey=null) {
+  const basic=grid(), extra=grid();
+  const local=Boolean(maskKey);
+  const defaults=local ? ui.data.defaultMasks[maskKey]?.speech : ui.data.defaultSpeech;
+  for (const [key,[label,kind]] of Object.entries(ui.data.fields)) {
+    const value=rules[key], shared=local ? ui.data.speech[key] : undefined;
+    const inherited=Array.isArray(shared)?shared.join("\n"):shared;
+    const hint=local ? "Общее · "+(inherited ?? "не задано") :
+      (kind==="count" ? "Зависит от маски" : "Без правила");
     let n;
-    if (kind === "list") {
-      n = input(value?.join("\n"), key === "replace" ? "Неудачная фраза → замена" : "По одному на строку", "area");
-      lists.append(field(label,n));
-    } else {
-      if (kind === "count") {
-        n = input(value, hint, "number");
-        n.min = 1; n.max = 100;
-      } else {
-        n = select({"":hint, ...Object.fromEntries(kind.map(x => [x,x]))}, value);
-      }
-      controls.append(field(label,n));
-    }
-    n.name = key;
-    n.oninput = () => {
+    if(kind==="list") n=input(value?.join("\n"),inherited||"По одному на строку","area");
+    else if(kind==="count"){
+      n=input(value,hint,"number");n.min=1;n.max=100;
+    } else n=select({"":hint,...Object.fromEntries(kind.map(x=>[x,x]))},value);
+    n.name=key;
+    const original=JSON.stringify(value)===JSON.stringify(defaults?.[key]);
+    const origin=value==null ? (local ? "Унаследовано" : "По маске") :
+      (original && ui.data.sources[(maskKey || "common")+"."+key]) || "Изменено вручную";
+    const text=speechHints[key]+(kind==="list"?" По одному на строку, до 1000 символов.":"")+
+      (local?" Своя настройка заменяет общую. Очисти поле для наследования.":"");
+    const target=local || ["minimum","maximum","length","metaphor","advice","favorite"].includes(key) ? basic : extra;
+    target.append(field(label,n,{article:"speech",text,origin}));
+    n.oninput=()=>{
       if (!n.value.trim()) delete rules[key];
-      else rules[key] = kind === "list" ? n.value.split("\n").map(v=>v.trim()).filter(Boolean)
-        : kind === "count" ? Number(n.value) : n.value;
+      else rules[key]=kind==="list"?n.value.split("\n").map(v=>v.trim()).filter(Boolean):
+        kind==="count"?Number(n.value):n.value;
     };
   }
-  return group("speech", lists, controls);
+  return group("speech",basic,local?null:advanced("Дополнительные правила речи",extra));
 }
 
 function maskEditor(body, config, key="solar") {
@@ -129,17 +144,43 @@ function maskEditor(body, config, key="solar") {
   }
   tabs.append(button("+ Создать", () => {if (ui.canLeave()) create(false);}, "link"));
   const m = config.masks[key];
-  const name = input(m.name,"Название"), desc = input(m.description,"Чем отличается эта маска"),
+  const name = input(m.name,"Название"), desc = input(m.description,"Чем отличается эта маска","area"),
     text = input(m.text,"Как Лиза говорит в этой маске","area"), rules = input(m.rules,"Когда выборщику стоит её предложить","area"),
     temp = input(m.temperature,"Из настроек шага","number");
   text.className = "large";
+  // Редактируем выразительный абзац самой инструкции, сохраняя единый текст в обоих редакторах.
+  const starts = {solar:"Твой тон", lunar:"Сочетай", observer:"Говори на «ты»"};
+  const tone=input("", "Коротко опиши тон и ритм ответа","area");
+  let section;
+  function readTone(){
+    const parts=text.value.split("\n");
+    let index=parts.findIndex(t=>starts[key] && t.startsWith(starts[key]));
+    // После замены первой фразы ищем прежний абзац по его окружению.
+    const base=ui.data.defaultMasks[key]?.text.split("\n") || [];
+    const original=base.findIndex(t=>t.startsWith(starts[key]));
+    if(index<0 && original>0 && parts[0]===base[0] && parts.length>original &&
+       parts.slice(0,original).join("\n")===base.slice(0,original).join("\n")) index=original;
+    if(index<0) index=parts.findIndex(t=>t.trim() && !t.startsWith("#"));
+    if(index<0) index=parts.length-1;
+    const next=parts.findIndex((t,i)=>i>index && (!t.trim() || (key==="observer" && t.startsWith("Оставь вывод"))));
+    const end=next<0 ? parts.length : next;
+    section={start:parts.slice(0,index),end:parts.slice(end)};
+    tone.value=parts.slice(index,end).join("\n");
+  }
+  readTone();
+  text.addEventListener("input",readTone);
+  tone.oninput=()=>{
+    text.value=[...section.start,tone.value,...section.end].join("\n");
+    sync();
+  };
   name.maxLength = 48;
   temp.min=0; temp.max=2; temp.step=0.01;
+  const [scopeLabel,scope]=checkbox("Только для обычной реакции",m.reaction_length_only);
   const [activeLabel,active] = checkbox("Активна",m.active);
   const [autoLabel,auto] = checkbox("Автовыбор",m.auto);
   auto.disabled = active.disabled = key === "lunar" || m.archived;
   const sync = () => {
-    Object.assign(m,{name:name.value.trim(), description:desc.value, rules:rules.value, active:active.checked,
+    Object.assign(m,{name:name.value.trim(), description:desc.value, rules:rules.value, active:active.checked, reaction_length_only:scope.checked,
       temperature:temp.value === "" ? null : Number(temp.value), auto:auto.checked});
     maskText(config,key,text.value);
   };
@@ -182,28 +223,50 @@ function maskEditor(body, config, key="solar") {
     }),
     button("Дублировать", () => { sync(); create(true); }, "link"));
   if (key !== "lunar") tools.append(button(m.archived ? "Вернуть из архива" : "В архив", async () => {
-    m.archived = !m.archived; active.checked = !m.archived; auto.checked = false; await persist();
+    m.archived = !m.archived; active.checked = !m.archived; auto.checked = rules.required = false; await persist();
   }, "link"));
   if (ui.data.defaultMasks[key]) tools.append(button("Исходная маска", () => {
     config.masks[key] = structuredClone(ui.data.defaultMasks[key]);
     ui.dirty = true; maskEditor(body,config,key);
   },"link"));
-  for (const node of [name,desc,text,rules,temp,active,auto]) node.addEventListener("input",sync);
-  editor.append(grid(field("Название",name),field("Температура",temp)), field("Описание",desc),
-    row(activeLabel,autoLabel), field("Условия автовыбора",rules),field("Промпт маски",text),
-    details("Свои речевые привычки",speechEditor(m.speech,true)),details("Эталонные примеры",examples,addExample),tools);
+  for (const node of [name,desc,text,rules,temp,active,auto,scope]) node.addEventListener("input",sync);
+  const inherited=["reaction","ask"].map(t=>ui.data.temperatures[t]??ui.data.steps[t][2]);
+  temp.placeholder="Реакция "+inherited[0]+" · /ask "+inherited[1];
+  desc.maxLength=rules.maxLength=2000; text.maxLength=100000;
+  text.required=name.required=true;
+  rules.required=m.auto;
+  auto.addEventListener("input",()=>rules.required=auto.checked);
+  const descSource=ui.data.defaultMasks[key]?.description===m.description?"Из промпта":"Изменено вручную";
+  editor.append(field("Название",name),field("Описание",desc,{origin:m.description?descSource:null}),
+    field("Манера речи",tone,{article:"masks",text:"Фрагмент промпта о тоне и ритме. Изменение сразу отражается в полном тексте маски."}),
+    row(activeLabel),
+    advanced("Тонкая настройка маски",grid(field("Температура",temp,{origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),autoLabel),
+      field("Условия автовыбора",rules),field("Промпт маски",text),
+      title("Свои речевые привычки"),scopeLabel,speechEditor(m.speech,key),
+      details("Эталонные примеры",examples,addExample)),tools);
   body.replaceChildren(tabs,editor);
 }
 
 async function history(body) {
   const name = input("", "Например, «Сдержанная Лиза»"), comment = input("", "Что изменилось");
-  const left = select(versions(), ui.data.versions[1]?.id ?? ui.data.revision);
-  const right = select(versions(),ui.data.revision), diff = group("");
-  const compare = async () => {
-    const result = await ui.api("versions/" + left.value + "?other=" + right.value);
-    diff.replaceChildren(versionDiff(result.diff));
+  const compare = () => {
+    const left = select(versions(), ui.data.versions[1]?.id ?? ui.data.revision);
+    const right = select(versions(),ui.data.revision), diff = group("");
+    let request = 0;
+    async function render() {
+      const current = ++request;
+      diff.replaceChildren(note("Загрузка…"));
+      try {
+        const result = await ui.api("versions/" + left.value + "?other=" + right.value);
+        if (current === request) diff.replaceChildren(versionDiff(result.diff));
+      } catch (err) {
+        if (current === request) diff.replaceChildren(el("p","warning",err.message));
+      }
+    }
+    left.onchange = right.onchange = render;
+    modal("Сравнить версии",grid(field("Было",left),field("Стало",right)),diff);
+    return render();
   };
-  left.onchange = right.onchange = () => compare().catch(e=>ui.notice(e.message));
   const file = input("", "", "file");
   file.accept = ".json";
   const reload = () => page("versions");
@@ -222,14 +285,13 @@ async function history(body) {
       },"primary"));
   };
   body.append(grid(field("Имя снимка",name), field("Комментарий",comment)),
-    row(button("Создать снимок",async () => {await save(edition(), name.value, comment.value); await reload();},"primary"),
-      button("Экспорт JSON",() => {
+    row(button("Создать снимок",async () => {await save(edition(), name.value, comment.value); await reload();},"primary")),
+    row(button("Сравнить версии",compare),button("Импорт JSON",()=>file.click()),button("Экспорт JSON",() => {
         const a = el("a");
         a.href = URL.createObjectURL(new Blob([JSON.stringify(edition(),null,2)],{type:"application/json"}));
         a.download = "yablonnaya-v" + ui.data.revision + ".json"; a.click();
         setTimeout(()=> URL.revokeObjectURL(a.href), 1000);
-      }),button("Импорт JSON",()=>file.click())),
-    title("Сравнить версии"),grid(field("Было",left),field("Стало",right)),diff,title("История изменений"));
+      })),title("История изменений"));
   file.onchange = async () => {
     try {
       const loaded = JSON.parse(await file.files[0].text());
@@ -241,7 +303,6 @@ async function history(body) {
       note([v.created + " UTC",v.comment].filter(Boolean).join(" · "))),
       button("Восстановить",()=>restore(v.id))));
   }
-  await compare();
 }
 
 async function publication(body) {
@@ -252,7 +313,7 @@ async function publication(body) {
     title("Изменения относительно проекта"), versionDiff(preview.diff),
     title("Эталонные примеры · " + data.examples.length));
   for (const ex of data.examples) body.append(group("entry",note(data.masks[ex.mask].name + " · " + ex.input),el("p","answer",ex.answer)));
-  body.append(details("Полный файл публикации",pre(data)));
+  body.append(row(button("Посмотреть JSON",()=>modal("Файл публикации",pre(data)))));
   if (!preview.diff) return;
   const [label, approval] = checkbox("Я проверил изменения и примеры, которые попадут в историю Git.",false);
   const write = button("Записать в проект", async () => {

@@ -7,6 +7,7 @@ import itertools
 import json
 import re
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from aiogram import Bot
 from aiogram.client.session.base import BaseSession
@@ -74,6 +75,7 @@ class Chat:
         self.turns = []
         self.replays = {}
         self.on_clear = None
+        self.last_failure = None
         self.menus = {}
         self.ids = itertools.count(1)
         self.listeners = set()
@@ -83,7 +85,10 @@ class Chat:
         vault.ensure_layout()
 
     def info(self):
-        return {"id": str(self.uid), "title": self.title, "model": self.model}
+        # Имя берём из версии готового ответа. Поздние правки маски не меняют историю.
+        voice = next((turn["voiceName"] for turn in reversed(self.turns)
+                      if turn.get("status") == "готово" and turn.get("voiceName")), None)
+        return {"id": str(self.uid), "title": self.title, "model": self.model, "voiceName": voice}
 
     def message(self, number, text):
         return Message.model_validate({
@@ -118,6 +123,7 @@ class Chat:
                         return
 
     def clear(self, turn):
+        self.last_failure = None
         self.turns[:] = [turn]
         self.replays.clear()
         if self.on_clear:
@@ -141,16 +147,48 @@ class Chat:
             update = Update(update_id=number, message=message)
         turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
                 "preview": "", "messages": [], "steps": []}
+        if self.last_failure:
+            previous = self.last_failure[1].turn
+            previous.pop("retryable", None)
+            self.changed(previous)
+            self.last_failure = None
         self.turns.append(turn)
         if len(self.turns) == 1:
             self.title = text[:48]
         self.changed(turn)
         command = text.split(maxsplit=1)[0].partition("@")[0].lower()
         active = Experiment(self, turn, drafts, mask, mirror=command == "/mirror")
+        return self._start(dispatcher, update, active)
+
+    def retry(self, dispatcher, number):
+        # Повторяем именно последний update, пока его raw ещё ожидает ответа.
+        if not self.last_failure or self.tasks or self.turns[-1]["id"] != number:
+            return False
+        update, old = self.last_failure
+        if old.retry_prepared:
+            userctx.set_user(self.uid)
+            current = session.get()
+            if not current or current.pending_answer_event_id != old.retry_prepared["event"]["event_id"]:
+                return False
+        self.last_failure = None
+        turn = old.turn
+        self.replays.pop(number, None)
+        turn.update(steps=[], messages=[], status="выполняется", preview="", retryable=False)
+        turn.pop("partial", None)
+        snapshot = SimpleNamespace(edition=old.edition, revision=old.revision)
+        active = Experiment(self, turn, snapshot, old.mask, mirror=old.mirror)
+        active.is_retry = True
+        active.retry_prepared = old.retry_prepared
+        active.saved_mood = old.saved_mood
+        self.changed(turn)
+        self._start(dispatcher, update, active)
+        return True
+
+    def _start(self, dispatcher, update, active):
         task = asyncio.create_task(self._dispatch(dispatcher, update, active))
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
-        return turn
+        return active.turn
 
     async def _dispatch(self, dispatcher, update, active):
         turn = active.turn
@@ -171,6 +209,10 @@ class Chat:
             turn["status"] = "ошибка"
             turn["messages"].append({"id": next(self.ids), "text": "Не удалось обработать сообщение."})
         finally:
+            if (turn["status"] == "ошибка" and turn["steps"] and self.turns[-1] is turn
+                    and (active.retry_prepared or update.callback_query or turn["input"].startswith("/"))):
+                turn["retryable"] = True
+                self.last_failure = (update, active)
             if turn["status"] == "готово" and any(s["status"] == "ошибка" for s in turn["steps"]):
                 turn["status"] = "ошибка шага"
             self.changed(turn)

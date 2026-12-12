@@ -10,6 +10,8 @@ export function setupEditor(close) {
   let dirty = false, compareButton;
   const canLeave = () => !dirty || window.confirm("Оставить несохранённые изменения?");
   function showFile() {
+    $("editor-extra").open=false;
+    $("diff-panel").open=false;
     path = $("file").value;
     const hasFile = Boolean(path);
     $("file-field").hidden = $("edit-fields").hidden = !hasFile;
@@ -28,7 +30,10 @@ export function setupEditor(close) {
     $("affected").textContent = related.join(" · ");
     $("prompt-text").value = catalog.prompts[path] ?? catalog.base[path];
     $("temp-field").hidden = !step;
-    if (step) $("temperature").value = catalog.temperatures[step] ?? catalog.steps[step][2];
+    if (step) {
+      $("temperature").value = catalog.temperatures[step] ?? catalog.steps[step][2];
+      $("temperature").dataset.origin = Object.hasOwn(catalog.temperatures,step) ? "Изменено вручную" : "Из промпта · настройки шага";
+    }
   }
   function showGroup() {
     group = $("group").value;
@@ -60,7 +65,8 @@ export function setupEditor(close) {
   hint.id = "placeholder-hint";
   const diff = document.createElement("div");
   diff.id = "published-diff";
-  $("prompt-text").after(hint, diff);
+  $("prompt-text").after(hint);
+  $("editor-extra").append(diff,$("diff-panel"));
   $("save").after(button("Предпросмотр", async () => {
     const data = edition(catalog);
     data.prompts[path] = $("prompt-text").value;
@@ -73,12 +79,13 @@ export function setupEditor(close) {
     }
   }), compareButton = button("Сравнить", async () => {
     if (dirty) {
-      if (step && (!$("temperature").value || !$("temperature").reportValidity())) return;
+      if(step && !$("temperature").reportValidity())return;
       await persist();
     }
     const mask = Object.keys(catalog.masks).find(k => path === "masks/lisa-" + k + ".md");
     await ui.go("arena", {mode:"versions",mask,task:group === "/ask" ? "ask" : "reaction"});
-  }), button("История промпта", async () => {
+  }));
+  $("editor-extra").append(button("История промпта", async () => {
     const versions = await api("prompt-history?path=" + encodeURIComponent(path));
     modal("История промпта", note(catalog.labels[path]), ...versions.map(v =>
       details("v" + v.id + " · " + v.created + " UTC", pre(v.text),
@@ -91,6 +98,7 @@ export function setupEditor(close) {
   $("group").onchange = () => { if (canLeave()) showGroup(); else $("group").value = group; };
   $("file").onchange = () => { if (canLeave()) showFile(); else $("file").value = path; };
   $("prompt-text").oninput = $("temperature").oninput = () => {
+    $("temperature").dataset.origin="Изменено вручную";
     dirty = true;
     $("save-status").textContent = "Есть изменения";
   };
@@ -101,7 +109,7 @@ export function setupEditor(close) {
     $("save-status").textContent = "Исходные значения готовы к сохранению";
   };
   async function persist() {
-    if (step && (!$("temperature").value || !$("temperature").reportValidity())) return;
+    if(step && !$("temperature").reportValidity())return;
     const payload = {path, text: $("prompt-text").value, revision: catalog.revision};
     if (step) payload.temperature = Number($("temperature").value);
     $("save").disabled = true;

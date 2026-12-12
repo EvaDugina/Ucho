@@ -100,6 +100,7 @@ async def test_web_ask_menu_mask_snapshot_and_live_stream(as_user, tmp_path, mon
         while not answer["preview"]:
             await asyncio.sleep(.01)
     assert answer["preview"] == "Что" and not answer["messages"]
+    assert chat.info()["voiceName"] is None
     drafts.save({"path": "dialogue/ask.md", "text": "Будущий промпт", "temperature": .37})
     gate.set()
     await settle(chat)
@@ -108,6 +109,7 @@ async def test_web_ask_menu_mask_snapshot_and_live_stream(as_user, tmp_path, mon
     assert args["stream"] and args["model"] == wire_model and args["temperature"] == .8
     assert "Будущий промпт" not in args["messages"][0]["content"]
     assert answer["voice"] == "observer" and "Что важно?" in answer["messages"][0]["text"]
+    assert chat.info()["voiceName"] == "Observer"
     assert answer["steps"][0]["label"] == "Выбрано вручную"
     assert "buttons" not in item["messages"][0]
     later = chat.submit(studio.dispatcher, drafts, "/ask работа", model, "lunar")
@@ -116,6 +118,25 @@ async def test_web_ask_menu_mask_snapshot_and_live_stream(as_user, tmp_path, mon
     assert "Будущий промпт" in later["steps"][-1]["system"]
     assert later["steps"][-1]["model"] == wire_model
     assert later["steps"][-1]["provider"] == provider
+    assert chat.info()["voiceName"] == "Lunar"
+
+
+@pytest.mark.asyncio
+async def test_history_keeps_last_successful_voice_until_clear(as_user):
+    chat = Chat(as_user)
+    try:
+        assert chat.info()["voiceName"] is None
+        chat.turns.extend([
+            {"status": "готово", "voiceName": "Моя маска"},
+            {"status": "готово", "input": "/help"},
+            {"status": "ошибка", "voiceName": "Observer"},
+            {"status": "прервано", "voiceName": "Lunar"},
+        ])
+        assert chat.info()["voiceName"] == "Моя маска"
+        chat.clear({"status": "выполняется", "input": "/leta"})
+        assert chat.info()["voiceName"] is None
+    finally:
+        await chat.bot.session.close()
 
 
 @pytest.mark.asyncio
@@ -151,13 +172,14 @@ def test_drafts_survive_restart_and_diff_contains_only_changed_prompt(tmp_path):
     path = tmp_path / "draft.json"
     drafts = Drafts(path)
     before = drafts.revision
+    initial_diff = drafts.diff()
     drafts.save({"path": "dialogue/ask.md", "text": "Новый вопрос", "temperature": .3})
     restored = Drafts(path)
     assert restored.revision == drafts.revision != before
     assert restored.data["temperatures"] == {"ask": .3}
     assert "+++ b/prompts/dialogue/ask.md" in restored.diff()
     restored.save({"path": "dialogue/ask.md", "text": restored.base["dialogue/ask.md"], "temperature": .8})
-    assert not restored.diff() and not restored.data["temperatures"]
+    assert restored.diff() == initial_diff and not restored.data["temperatures"]
     with pytest.raises(ValueError):
         restored.save({"path": "../bad", "text": "Нет"})
 
@@ -254,3 +276,37 @@ async def test_openai_sdk_stream_publishes_before_second_network_chunk(as_user, 
             release.set()
             await settle(chat)
         assert "Какая деталь?" in turn["messages"][0]["text"]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_at", [0, 1, 2, 3])
+async def test_retry_offline_keeps_original_raw_and_avoids_cascade(as_user, tmp_path, monkeypatch, fail_at):
+    studio = Studio("key", Drafts(tmp_path / "draft.json"))
+    chat = Chat(as_user)
+    monkeypatch.setattr(voice_service, "select_mask", llm.select_mask)
+    responses = [
+        reply({"sign": "+", "energy": "normal", "direction": "auto", "quality": "спокойствие", "dominance": "normal"}),
+        reply({"mask": "solar", "reason": "context", "evidence": ""}),
+        reply({"personality_delta": []}),
+        Fragments(['{"reaction":"Я запомнила."}']),
+    ]
+    retry_from = fail_at if fail_at < 3 else 2
+    calls = AsyncMock(side_effect=[
+        *responses[:fail_at], httpx.ConnectTimeout("не показывать"), *responses[retry_from:]])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    turn = chat.submit(studio.dispatcher, studio.drafts, "Снова пробую", DEFAULT_MODEL, None)
+    await settle(chat)
+    assert calls.await_count == fail_at + 1
+    assert turn["status"] == "ошибка" and turn["retryable"]
+    assert turn["steps"][-1]["error"] == "timeout" and "не показывать" not in str(turn)
+    raw = list(session_log.iter_events())
+    assert len(raw) == 1
+    assert chat.retry(studio.dispatcher, turn["id"])
+    assert not chat.retry(studio.dispatcher, turn["id"])
+    await settle(chat)
+    assert len(chat.turns) == 1
+    assert turn["status"] == "готово" and turn["messages"][-1]["text"] == "Я запомнила."
+    assert not chat.retry(studio.dispatcher, turn["id"])
+    events = list(session_log.iter_events())
+    assert len(events) == 2 and events[0] == raw[0]
+    await chat.bot.session.close()
+    studio.drafts.db.close()

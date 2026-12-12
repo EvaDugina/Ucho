@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 
@@ -45,6 +46,10 @@ _client_kwargs = {
 }
 if LLM_DEFAULT_HEADERS:
     _client_kwargs["default_headers"] = LLM_DEFAULT_HEADERS
+if os.getenv("UCHO_DEV_WEB") == "1" and LLM_API_KEY:
+    from .devweb.provider import web_client_options
+
+    _client_kwargs.update(web_client_options(LLM_TIMEOUT))
 _client = AsyncOpenAI(**_client_kwargs) if LLM_API_KEY else None
 
 _billing_notifier: Callable[[], Awaitable[None]] | None = None

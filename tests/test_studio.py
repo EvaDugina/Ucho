@@ -140,6 +140,9 @@ async def test_arena_raw_once_votes_fork_and_report(tmp_path, monkeypatch, task)
         assert (await (await client.post(url, json={"action": "vote", "winner": 1})).json())["vote"] == 1
         assert (await client.post(url, json={"action": "vote", "winner": 0})).status == 400
         chat = await (await client.post(url, json={"action": "fork"})).json()
+        assert chat["voiceName"] == "Lunar"
+        catalog = await (await client.get("/api/catalog")).json()
+        assert catalog["chats"][0] == chat
         userctx.set_user(int(chat["id"]))
         events = session_log.iter_events()
         assert len(events) == (2 if task == "reaction" else 1)

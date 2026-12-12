@@ -1,4 +1,4 @@
-import {ui, el, group, title, row, grid, note, details, pre, button, field, input, select, checkbox,
+import {ui, el, group, title, row, grid, note, details, pre, button, field, input, select, checkbox, advanced, validate,
   modal, close, edition, masks, versions, save, scales} from "./controls.js";
 
 const modes = {reaction:"Реакция",ask:"Вопрос /ask"};
@@ -37,7 +37,7 @@ function inspect(turn, source, shared=[]) {
   for (const step of stepList) {
     const info = [step.provider,step.model,step.temperature != null ? "t = " + step.temperature : "",
       step.ms != null ? step.ms + " мс" : "",step.tokens != null ? step.tokens + " ток." : "",
-      step.cost != null ? "Стоимость " + step.cost : "",step.prompt_hash].filter(Boolean);
+      step.http ? "HTTP "+step.http : "",step.request_id || "",step.cost != null ? "Стоимость " + step.cost : "",step.prompt_hash].filter(Boolean);
     const items = [note(info.join(" · "))];
     for (const [label,value] of [["Системный промпт",step.system],["Данные запроса",step.input],
         ["Результат",step.result],["Итог",step.final]]) {
@@ -120,13 +120,15 @@ function configBox(opts, index=0, testing=false) {
   const modelName = select(ui.studio.models,opts.model);
   const mask = select(masks(), opts.mask || "lunar");
   const temp = input(opts.temperature,"По настройкам","number");
-  temp.min=0; temp.max=2; temp.step=.05;
+  temp.min=0; temp.max=2; temp.step=.01;
   let traits, active;
   const traitsBox = group("");
-  const content = group("variant",
-    title(testing ? "Параметры прогона" : "Вариант " + votes[index]),
-    field("Модель",modelName),grid(field("Маска",mask),field("Температура",temp)),
-    field("Версия",version),details("Характер",traitsBox));
+  const main = [field("Модель",modelName),field("Маска",mask)];
+  const extra = [field("Температура",temp),field("Версия",version)];
+  const content = testing
+    ? group("test-settings",title("Параметры прогона"),grid(...main,...extra),title("Характер"),traitsBox)
+    : group("variant",title("Вариант " + votes[index]),...main,
+        advanced("Параметры генерации",...extra,title("Характер"),traitsBox));
   async function refresh(specific) {
     const id = Number(version.value);
     const data = id === ui.data.revision ? ui.data : (await ui.api("versions/" + id)).edition;
@@ -135,6 +137,15 @@ function configBox(opts, index=0, testing=false) {
     const choices = masks(data);
     mask.replaceChildren(...Object.entries(choices).map(([k,v])=>new Option(v,k)));
     mask.value = Object.hasOwn(choices,previous) ? previous : "lunar";
+    const showTemperature=()=>{
+      const persona=data.masks[mask.value];
+      const get=t=>data.temperatures[t]??ui.data.steps[t][2];
+      temp.placeholder=persona?.temperature!=null ? "Маска · "+persona.temperature :
+        "Реакция "+get("reaction")+" · /ask "+get("ask");
+      temp.dataset.origin=temp.value!==""?"Изменено вручную":"Унаследовано";
+    };
+    mask.onchange=temp.oninput=showTemperature;
+    showTemperature();
     traits = structuredClone(specific?.traits || data.traits);
     traitsBox.replaceChildren(scales(traits));
     active = id;
@@ -142,6 +153,7 @@ function configBox(opts, index=0, testing=false) {
   version.onchange = () => refresh().catch(err=>ui.notice(err.message));
   const ready = refresh(opts);
   return {content,ready, value:() => {
+    validate(content);
     if (active !== Number(version.value)) throw Error("Дождись загрузки версии.");
     return {mask:mask.value,model:modelName.value,revision:active,temperature:temp.value === "" ? null : Number(temp.value),traits};
   }};
@@ -184,9 +196,7 @@ export async function arena(body, opts={}) {
       }
       else if (preset.value === "temps") data.temperature = [.2,.7,1.1][i];
       else data.traits = {...ui.data.traits, warmth:[1,5,3][i]};
-      const field = configBox(data,i);
-      if (preset.value === "traits") field.content.querySelector("details").open = true;
-      return field;
+      return configBox(data,i);
     });
     boxes.replaceChildren(...configs.map(c=>c.content));
   };
@@ -212,7 +222,7 @@ export async function arena(body, opts={}) {
     for (const t of state.variants) {
       const card = group("variant", title(votes[t.id] + " · " + model(t.model)),
         note(t.voiceName + " · v" + t.revision + " · t = " + (t.steps.at(-1)?.temperature ?? t.temperature ?? "авто")),
-        el("div","answer",t.answer || t.preview || t.status));
+        el("div","answer",t.answer || t.preview || t.steps.at(-1)?.result || t.status));
       if (t.steps.length) card.append(actions({...t,input:state.case.input}, null, state.steps));
       if (!busy && !voted && state.status === "готово") card.append(button("↻ Повторить",async () => {
         bind(await command({action:"retry",index:t.id}));
@@ -268,13 +278,14 @@ export async function preferences(body) {
   const stat = details("Статистика · " + results.length + " сравнений, " + feedback.length + " оценок",
     title("Победы / участия"), ...Array.from(wins,([k,v])=>note(k+" · "+v.join(" / "))),
     title("Оценки"),...Array.from(counts,([k,n])=>note(k + " · " + n)));
-  body.append(note("Только выбранные вручную примеры входят в промпт и следующую публикацию."),stat,filterBox,list);
+  body.append(note("Только выбранные вручную примеры входят в промпт и следующую публикацию."),filterBox,stat,list);
   for (const [k,name,labelsMap] of [["mask","Маска",masks()],["task","Действие",modes],
       ["model","Модель",ui.studio.models],["label","Оценка",{}]]) {
     const filter = select({"":"Все",...Object.fromEntries(feedback.map(f=>[f[k],labelsMap[f[k]] || f[k]]))});
     filter.onchange = render;
     filters.push(f=>!filter.value || filter.value === f[k]);
-    filterBox.append(field(name,filter));
+    filterBox.append(field(name,filter,{article:"preferences",
+      text:"Показывает только оценки с выбранным значением. «Все» снимает этот фильтр. Можно сочетать несколько фильтров."}));
   }
   function render() {
     list.replaceChildren();
@@ -303,6 +314,49 @@ export async function preferences(body) {
 }
 
 let runningTest;
+function testTabs(scenarios, reports) {
+  const tabs = group("test-tabs");
+  tabs.setAttribute("role","tablist");
+  tabs.setAttribute("aria-label","Тестирование");
+  const panels = [scenarios,reports];
+  const buttons = ["Сценарии","Результаты"].map((name,i)=>{
+    const tab = el("button","",name);
+    tab.type = "button";
+    tab.id = "test-tab-" + i;
+    tab.setAttribute("role","tab");
+    const panel = panels[i];
+    panel.id = "test-panel-" + i;
+    panel.setAttribute("role","tabpanel");
+    panel.setAttribute("aria-labelledby",tab.id);
+    tab.setAttribute("aria-controls",panel.id);
+    tab.onclick = () => activate(i);
+    tab.onkeydown = e => {
+      const index = {ArrowLeft:1-i,ArrowRight:1-i,Home:0,End:1}[e.key];
+      if (index == null) return;
+      e.preventDefault();
+      activate(index);
+      buttons[index].focus();
+    };
+    tabs.append(tab);
+    return tab;
+  });
+  function activate(index) {
+    buttons.forEach((tab,i)=>{
+      tab.setAttribute("aria-selected",String(i===index));
+      tab.tabIndex = i===index ? 0 : -1;
+      panels[i].hidden = i!==index;
+    });
+  }
+  activate(0);
+  return {tabs, showResults() {
+    activate(1);
+    if (tabs.isConnected && ui.panel==="tests" && !document.querySelector("dialog[open]")) {
+      buttons[1].focus({preventScroll:true});
+      tabs.scrollIntoView({block:"nearest"});
+    }
+  }};
+}
+
 export async function tests(body) {
   const cases = await ui.api("library/case");
   const box = configBox({},0,true);
@@ -310,7 +364,7 @@ export async function tests(body) {
   const summary = () => {
     const chosen = selected.filter(s=>s.control.checked);
     const calls = chosen.reduce((n,item)=>n+(item.data.task==="ask" ? 1 : 3),0);
-    count.textContent = chosen.length + " сценариев · до " + calls + " запросов к API";
+    count.textContent = "Выбрано " + chosen.length + " из " + selected.length + " · Запросов к API без повторов — " + calls;
   };
   for (const category of new Set(cases.map(c=>c.group))) {
     const items = cases.filter(c=>c.group===category).map(c=>{
@@ -323,12 +377,20 @@ export async function tests(body) {
   const toggle = value => {selected.forEach(item=>item.control.checked=value);summary();};
   summary();
   const status = group(""), reports = group("");
-  async function history() {
+  status.setAttribute("role","status");
+  const scenarios = group("",form);
+  const {tabs,showResults} = testTabs(scenarios, reports);
+  let reportRequest = 0;
+  async function history(reportId) {
+    const request = ++reportRequest;
     const rows = await ui.api("library/report");
+    if (request !== reportRequest) return;
     reports.replaceChildren(title("Отчёты"));
     if (!rows.length) { reports.append(note("Завершённые прогоны появятся здесь.")); return; }
     const options = Object.fromEntries(rows.map(r=>[r.id,"№" + r.id + " · v" + r.revision + " · " + r.created]));
-    const left = select(options,rows[0].id), right = select({"":"Без сравнения",...options},rows[1]?.id ?? "");
+    const selectedReport = rows.find(r=>r.id===reportId) || rows[0];
+    const left = select(options,selectedReport.id);
+    const right = select({"":"Без сравнения",...options},rows.find(r=>r.id<selectedReport.id)?.id ?? "");
     const output = group("variants");
     const render = () => {
       output.replaceChildren();
@@ -367,13 +429,17 @@ export async function tests(body) {
     form.disabled = true;
     runningTest = job;
     listen(job.id,state=>{
+      if (runningTest && runningTest.id !== job.id) return;
       const busy = state.status === "выполняется";
       const progress = el("progress"); progress.max=state.total; progress.value=state.rows.length;
       const stop = button("Остановить",()=>post("jobs/"+job.id,{action:"stop"}));
-      status.replaceChildren(row(progress,note(state.status+" · "+state.rows.length+" / "+state.total),busy?stop:null));
+      status.replaceChildren(row(progress,note((state.error || state.status)+" · "+state.rows.length+" / "+state.total),busy?stop:null));
       if (!busy) {
         runningTest = null; form.disabled = false;
-        history().catch(e=>ui.notice(e.message));
+        if (!body.isConnected || !state.report) return;
+        showResults();
+        reports.replaceChildren(note("Загрузка отчёта…"));
+        history(state.report).catch(e=>reports.replaceChildren(el("p","warning",e.message)));
       }
     });
   }
@@ -385,7 +451,7 @@ export async function tests(body) {
       await box.ready;
       follow(await post("jobs",{variants:[box.value()],cases:ids}));
     },"primary"),count));
-  body.append(note("Замечания о стиле не меняют ответы. Характер оцениваешь ты по шкале от 1 до 5."),form,status,reports);
+  body.append(tabs,status,note("Замечания о стиле не меняют ответы. Характер оцениваешь ты по шкале от 1 до 5."),scenarios,reports);
   if (runningTest) follow(runningTest);
   await history();
 }

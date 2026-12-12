@@ -32,6 +32,10 @@ class LLMError(UchoError):
         )
 
 
+class LLMUnavailable(LLMError):
+    """Остальные шаги текущего эксперимента требуют того же недоступного API."""
+
+
 class LLMFormatError(LLMError):
     def __init__(self, task: str):
         super().__init__(f"invalid LLM format: {task}",

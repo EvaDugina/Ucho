@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 
 from .. import communication, model_context, request_runtime, session, voice
+from ..errors import LLMUnavailable
 from ..llm import select_mask
 
 log = logging.getLogger(__name__)
@@ -23,6 +24,8 @@ async def choose(
             guidance=communication.current_guidance(), mood=mood,
             task_context=task_context,
         )
+    except LLMUnavailable:
+        raise
     except Exception:
         log.warning("mask selection unavailable; using lunar")
         proposal = None

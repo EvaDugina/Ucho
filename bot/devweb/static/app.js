@@ -1,3 +1,5 @@
+import {setupGuide} from "./guide.js";
+import {info} from "./help.js";
 import {ui, update, modal, close, note, button, row} from "./controls.js";
 import {page} from "./studio.js";
 import {actions, forgetArena} from "./lab.js";
@@ -66,11 +68,18 @@ async function navigate(name, options = {}) {
   const header = document.querySelector('[data-panel="' + name + '"]');
   $("breadcrumb").textContent = header.textContent;
   $("page").scrollTop = 0;
+  if (name === "history") {
+    // Список мог измениться на другом устройстве или в неактивном чате.
+    historyList();
+    const {chats} = await api("catalog");
+    if (ui.panel !== name) return;
+    studio.chats = chats.map(c => c.id === studio.current?.id ? Object.assign(studio.current,c) : c);
+  }
   await page(name, options);
 }
 function updateChat(info) {
   const chat = studio.chats.find(c => c.id === info.id);
-  if (chat) Object.assign(chat, {model: info.model, title: info.title});
+  if (chat) Object.assign(chat, {model: info.model, title: info.title, voiceName:info.voiceName});
   historyList();
 }
 function inputs() {
@@ -128,9 +137,19 @@ function selectChat(chat) {
     scrollEnd();
   });
   on("turn", turn => {
+    if (turn.status === "готово" && turn.voiceName) {
+      if (chat.voiceName !== turn.voiceName) {
+        chat.voiceName = turn.voiceName;
+        historyList();
+      }
+    }
     const follow = nearEnd();
     const previous = $("turn-" + turn.id);
     const next = renderTurn(turn, previous);
+    const error=turn.steps.findLast(s=>s.error);
+    if(error && turn.status==="ошибка") paintConnection({ok:false,detail:error.result});
+    if(turn.status==="готово" && turn.steps.some(s=>s.provider && s.status==="готово"))
+      paintConnection({ok:true,detail:"Модель ответила на последний запрос."});
     if (previous) previous.replaceWith(next);
     else thread.append(next);
     $("workspace").classList.remove("empty");
@@ -199,6 +218,7 @@ function renderTurn(turn) {
     const label = turn.status === "выполняется" ? (turn.steps.at(-1)?.label || "Обработка") + "…" : turn.status;
     node.append(element("small", "status", label));
   }
+  if (turn.retryable) node.append(button("Повторить",()=>submit({retry:turn.id}),"button retry"));
   if (turn.steps.length) node.append(actions(turn, {chat: studio.current.id, turn: turn.id}));
   return node;
 }
@@ -241,6 +261,33 @@ function drawer() {
   if (matchMedia("(max-width:760px)").matches) document.body.classList.toggle("drawer-open");
   else document.body.classList.toggle("collapsed");
 }
+function paintConnection(state) {
+  const b=$("connection");
+  b.dataset.state = state.ok ? "ok" : "issue";
+  b.title = state.detail;
+  b.lastElementChild.textContent = ui.studio.provider+(state.ok?"":" · проверить");
+  b.setAttribute("aria-label","Проверить связь с API. "+state.detail);
+}
+let checking;
+function checkAPI(){
+  if(checking) return checking;
+  const b=$("connection");
+  b.dataset.state="checking";
+  b.lastElementChild.textContent="Проверка…";
+  checking=api("provider").catch(()=>({ok:false,detail:"Стенд не отвечает. Обнови страницу."}))
+    .then(state=>{paintConnection(state); return state;}).finally(()=>{checking=null;});
+  return checking;
+}
+$("connection").onclick=async()=>{
+  const state=await checkAPI();
+  const list=Object.entries(studio.models).map(([id,name])=>{
+    const wire=studio.provider==="AITunnel"?id.split("/")[1]:id;
+    return note(name+" · "+(state.models?.includes(wire)?"в каталоге":"нет в ответе каталога"));
+  });
+  modal("Связь с API",element("h3","",studio.provider),note(state.detail),
+    ...(state.ok ? list : []),note(state.ms ? "Время проверки · "+state.ms+" мс":""),
+    row(button("Проверить снова",()=>$("connection").onclick()),button("Открыть справку",()=>ui.guide("errors"),"link")));
+};
 async function boot() {
   Object.assign(ui, {api, notice, inputs, studio, go: navigate, chat: selectChat, canLeave});
   editor = setupEditor(() => navigate("workspace"));
@@ -256,8 +303,18 @@ async function boot() {
     $("devices").hidden = false;
     $("connect").hidden = data.mobile || !data.wifi;
     studio.chats = data.chats;
-    studio.models = data.models;
+    Object.assign(studio,{models:data.models,commands:data.commands,provider:data.provider});
     update(await api("settings"));
+    setupGuide();
+    checkAPI();
+    for(const [id,label] of [["group","Действие"],["file","Промпт"],["temperature","Температура шага"]]){
+      const n=$(id);
+      n.previousElementSibling.append(info(label,n));
+    }
+    $("prompt-text").before(info("Текст промпта",$("prompt-text")));
+    $("mask").closest("label").after(info("Маска",$("mask")));
+    $("model").closest("label").after(info("Модель",$("model")));
+    $("input").before(info("Сообщение Лизе",$("input")));
     $("navigation").hidden = $("publication").hidden = false;
     for (const [id, label] of Object.entries(data.models)) $("model").add(new Option(label, id));
     for (const [command, desc] of Object.entries(data.commands)) {
