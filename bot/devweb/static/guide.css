@@ -84,15 +84,20 @@ details.advanced>summary{list-style:none;display:flex;align-items:center;justify
 #input{padding-right:48px}
 #composer .info-button{color:#868980}
 #composer .hint-pop button{color:var(--accent)}
-@media(max-width:480px){
-  .toolbar>.info-button{width:25px;height:32px}
-  .toolbar>.info-button::after{inset:8px 4px}
-  .toolbar .tool:not(.model)>.icon:first-child{display:none}
-  .toolbar .tool:not(.model) select{max-width:20vw}
-  .toolbar .tool.model select{max-width:33vw}
-  .toolbar .tool{padding-inline:3px}
+@media(max-width:900px){
+  .toolbar{display:grid;grid-template-columns:38px minmax(0,.8fr) 28px minmax(0,1.5fr) 28px 36px;gap:0;padding-inline:5px}
+  .toolbar .spacer,.toolbar .command-title,.toolbar label.tool>.icon:first-child{display:none}
+  .toolbar>.info-button{width:28px;height:38px}
+  .toolbar>.info-button::after{inset:11px 6px}
+  #command-toggle{width:38px;min-height:40px;display:grid;place-items:center}
+  #command-toggle .icon{width:19px;height:19px}
+  .toolbar label.tool{min-width:0;padding:0}
+  .toolbar label.tool select{width:100%;max-width:100%;margin:0;min-height:40px;padding-right:14px}
+  .toolbar label.tool .icon:last-child{position:absolute;right:1px}
+  .toolbar .send{margin:0;justify-self:end}
 }
 @media(max-width:380px){
   #devices{gap:7px}
+  #connect{max-width:92px;white-space:normal!important}
   #connection span{max-width:67px}
 }

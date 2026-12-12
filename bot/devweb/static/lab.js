@@ -24,32 +24,51 @@ function inspect(turn, source, shared=[]) {
     if (!turn.checks.issues.length) parts.push(note("Замечаний по стилю нет"));
   }
   if (active?.sections) {
-    parts.push(title("Состав промпта"));
-    for (const [name,text] of Object.entries(active.sections)) parts.push(details(name,pre(text)));
-    const data = active.input.map(n=>n.content).join("\n");
+    const sections = Object.entries(active.sections).map(([name,text])=>details(name,pre(text)));
+    const data = Array.isArray(active.input) ? active.input.map(n=>n.content).join("\n") : "";
     for (const [key,label] of [["SESSION_TRANSCRIPT","История"],["PROFILE_CONTEXT","Память"],
       ["CURRENT_MESSAGE_ANALYSIS","Анализ записи"],["COMMUNICATION_GUIDANCE","Пожелания к общению"]]) {
       const value = data.split("<<<" + key + "\n")[1]?.split("\n" + key + ">>>")[0];
-      if (value) parts.push(details(label,pre(value)));
+      if (value) sections.push(details(label,pre(value)));
     }
+    parts.push(details("Состав промпта",...sections));
   }
   parts.push(title("Шаги обработки"));
-  for (const step of stepList) {
-    const info = [step.provider,step.model,step.temperature != null ? "t = " + step.temperature : "",
-      step.ms != null ? step.ms + " мс" : "",step.tokens != null ? step.tokens + " ток." : "",
-      step.http ? "HTTP "+step.http : "",step.request_id || "",step.cost != null ? "Стоимость " + step.cost : "",step.prompt_hash].filter(Boolean);
-    const items = [note(info.join(" · "))];
-    for (const [label,value] of [["Системный промпт",step.system],["Данные запроса",step.input],
-        ["Результат",step.result],["Итог",step.final]]) {
-      if (value !== undefined) items.push(title(label),pre(value));
-    }
-    if (step.task) items.push(button("Редактировать промпт", () => {
-      close(); return ui.go("editor",{path:ui.data.steps[step.task][1]});
-    }));
-    parts.push(details(step.label + " · " + step.status,...items));
-  }
+  parts.push(...stepList.map(inspectorStep));
   if (turn.answer || (source && turn.task && turn.status === "готово")) parts.push(bottom(turn,source));
   modal("Инспектор",...parts);
+}
+
+function inspectorStep(step) {
+  const section = details(step.label + " · " + step.status);
+  section.className = "inspector-step";
+  section.open = true;
+  const value = step.final ?? step.result;
+  if (value != null) {
+    if (step.status === "ошибка" || step.status === "повтор") {
+      section.append(el("p","warning",value));
+    } else {
+      const answer = details("Ответ модели",pre(value));
+      answer.open = true;
+      section.append(answer);
+    }
+  }
+  if (step.final != null && step.result != null && step.result !== step.final) {
+    section.append(details("Полный ответ (JSON)",pre(step.result)));
+  }
+  if (step.system != null) {
+    const prompt = details("Системный промпт",pre(step.system));
+    if (step.task) prompt.append(button("Редактировать промпт", () => {
+      close(); return ui.go("editor",{path:ui.data.steps[step.task][1]});
+    }));
+    section.append(prompt);
+  }
+  if (step.input != null) section.append(details("Данные запроса",pre(step.input)));
+  const info = [step.provider,step.model,step.temperature != null ? "t = " + step.temperature : "",
+    step.ms != null ? step.ms + " мс" : "",step.tokens != null ? step.tokens + " ток." : "",
+    step.http ? "HTTP "+step.http : "",step.request_id || "",step.cost != null ? "Стоимость " + step.cost : "",step.prompt_hash].filter(Boolean);
+  if (info.length) section.append(details("Параметры вызова",note(info.join(" · "))));
+  return section;
 }
 
 function response(turn) {
@@ -171,7 +190,9 @@ function listen(id, render) {
   };
 }
 let lastArena;
-export function forgetArena() { lastArena = null; }
+export function forgetArena(id) {
+  if (lastArena?.source?.chat === id) lastArena = null;
+}
 export async function arena(body, opts={}) {
   const count = select({2:"Два варианта",3:"Три варианта"},2);
   const preset = select({models:"Модели",masks:"Маски",versions:"Версии",traits:"Характер",temps:"Температуры"},opts.mode);

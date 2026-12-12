@@ -61,7 +61,7 @@ export function setupGuide(){
     back.hidden=true;
     search.hidden=false;
     const query=search.value.trim().toLocaleLowerCase("ru");
-    content.replaceChildren(el("h1","","Информация"),note("Руководство по студии · "+all.length+" глава · v"+ui.data.revision));
+    content.replaceChildren(el("h1","","Информация"),note("Руководство по студии · "+all.length+" главы · v"+ui.data.revision));
     const last=all.find(a=>a[0]===saved.topic);
     if(last && !query) content.append(button("Продолжить · "+last[1],()=>read(last[0],true),"resume"));
     let count=0;

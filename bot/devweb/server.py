@@ -3,20 +3,24 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import secrets
+import sqlite3
+from contextlib import suppress
 from pathlib import Path
 
 from aiogram import Dispatcher
 from aiohttp import web
 from pydantic import ValidationError
 
-from .. import handlers, llm, request_runtime
+from .. import handlers, llm, request_runtime, userctx
 from ..commands import BOT_COMMANDS
 from ..config import DOMAINS, LLM_API_KEY, LLM_PROVIDER_NAME
 from ..services.session_messages import DOMAIN_LABELS
 from ..voice_config import Edition
-from .chat import Chat
+from .chat import RETENTION_MS, Chat, now_ms
 from .devices import Devices
+from .history import History
 from .lab import Job, fork, scenario
 from .provider import probe
 from .scenarios import CASES
@@ -26,20 +30,39 @@ STATIC = Path(__file__).with_name("static")
 
 
 class Studio:
-    def __init__(self, key, drafts, wifi=""):
+    def __init__(self, key, drafts, wifi="", history=None):
         self.devices = Devices(drafts.db, key, wifi)
         self.drafts = drafts
         self.chats = {}
         self.jobs = {}
+        self.history = history
+        if self.history:
+            for chat in self.history.load(drafts):
+                self.register(chat)
         self.dispatcher = handlers.router.parent_router
         if self.dispatcher is None:
             self.dispatcher = Dispatcher()
             self.dispatcher.include_router(handlers.router)
 
+    def register(self, chat):
+        chat.history = self.history
+        chat.on_clear = self.forget
+        self.chats[str(chat.uid)] = chat
+
+    def new_chat(self):
+        uid = secrets.randbits(48) + 1
+        while str(uid) in self.chats or userctx.root_for(uid).exists():
+            uid = secrets.randbits(48) + 1
+        return Chat(uid)
+
+    def available_chat(self, cid):
+        chat = self.chats.get(cid)
+        return chat if chat and chat.last_at + RETENTION_MS > now_ms() else None
+
     def chat(self, request):
-        chat = self.chats.get(request.match_info["cid"])
+        chat = self.available_chat(request.match_info["cid"])
         if chat is None:
-            raise web.HTTPNotFound(text="Тестовый чат завершён.")
+            raise web.HTTPNotFound(text="Чат удалён или срок хранения истёк.")
         return chat
 
     @web.middleware
@@ -52,6 +75,9 @@ class Studio:
                 raise web.HTTPUnauthorized(text="В этом браузере нужно войти на стенд.")
         try:
             response = await handler(request)
+        except sqlite3.Error:
+            logging.exception("Ошибка хранилища студии")
+            raise web.HTTPServiceUnavailable(text="Хранилище студии недоступно. Проверь место на диске.") from None
         except ValidationError as exc:
             error = exc.errors(include_input=False)[0]
             detail = str(error.get("ctx", {}).get("error", "Проверьте формат данных и обязательные поля."))
@@ -85,11 +111,78 @@ class Studio:
     async def catalog(self, request):
         return web.json_response({
             "wifi": bool(self.devices.wifi), "mobile": request["mobile"],
-            "chats": [chat.info() for chat in reversed(self.chats.values())],
+            "chats": self.list_chats(),
             "masks": {k: m.name for k, m in self.drafts.edition.available().items()},
             "provider": LLM_PROVIDER_NAME, "models": MODELS, "llm_ready": bool(LLM_API_KEY),
             "commands": {item.command: item.description for item in BOT_COMMANDS},
         })
+
+    def list_chats(self, query=""):
+        cutoff = now_ms() - RETENTION_MS
+        query = query.strip().casefold()
+        result = []
+        for chat in reversed(self.chats.values()):
+            if chat.cleared or chat.last_at <= cutoff:
+                continue
+            if query and query not in chat.title.casefold() and not any(
+                query in turn["input"].casefold() or any(query in msg["text"].casefold()
+                                                       for msg in turn["messages"])
+                for turn in chat.turns
+            ):
+                continue
+            result.append(chat.info())
+        return sorted(result, key=lambda c: c["lastAt"], reverse=True)
+
+    async def chat_list(self, request):
+        return web.json_response(self.list_chats(request.query.get("q", "")))
+
+    async def manage_chat(self, request):
+        data = await body(request)
+        chat = self.chat(request)
+        if request.method == "DELETE":
+            if chat.tasks:
+                raise web.HTTPConflict(text="Дождись окончания ответа перед удалением чата.")
+            await self.remove(chat)
+            return web.json_response({"ok": True})
+        title = data.get("title")
+        if not isinstance(title, str) or not 1 <= len(title.strip()) <= 120:
+            raise ValueError("Введи название длиной от 1 до 120 символов.")
+        chat.title, chat.renamed = title.strip(), True
+        chat.save()
+        chat.emit("info", chat.info())
+        return web.json_response(chat.info())
+
+    async def remove(self, chat):
+        cid = str(chat.uid)
+        self.history.erase(chat.uid)
+        self.chats.pop(cid)
+        self.forget(cid)
+        chat.emit("deleted", {"id": cid})
+        chat.replays.clear()
+        chat.turns.clear()
+        await chat.bot.session.close()
+
+    async def expire(self):
+        cutoff = now_ms() - RETENTION_MS
+        for chat in list(self.chats.values()):
+            if chat.last_at <= cutoff and not chat.tasks:
+                await self.remove(chat)
+
+    async def retention(self, app):
+        async def hourly():
+            while True:
+                await asyncio.sleep(3600)
+                try:
+                    await self.expire()
+                except Exception:
+                    logging.exception("Не удалось очистить истёкшие веб-чаты")
+        task = asyncio.create_task(hourly())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
 
     def forget(self, cid):
         for key, job in list(self.jobs.items()):
@@ -99,17 +192,14 @@ class Studio:
                     job.cancel()
 
     async def create_chat(self, request):
-        uid = secrets.randbelow(2**48) + 1
-        while str(uid) in self.chats:
-            uid = secrets.randbelow(2**48) + 1
-        chat = Chat(uid)
-        chat.on_clear = self.forget
-        self.chats[str(uid)] = chat
+        chat = self.new_chat()
+        self.register(chat)
+        chat.save()
         return web.json_response(chat.info(), status=201)
 
     async def submit(self, request):
-        chat = self.chat(request)
         data = await body(request)
+        chat = self.chat(request)
         if "retry" in data:
             number = data["retry"]
             if type(number) is not int or not chat.retry(self.dispatcher, number):
@@ -137,11 +227,13 @@ class Studio:
         return web.json_response({"turn": turn["id"], "chat": chat.info()}, status=202)
 
     async def select_model(self, request):
-        chat = self.chat(request)
         model = (await body(request)).get("model")
+        chat = self.chat(request)
         if not isinstance(model, str) or model not in MODELS:
             raise ValueError("Выберите модель из списка.")
         chat.model = model
+        chat.save()
+        chat.emit("info", chat.info())
         return web.json_response(chat.info())
 
     async def events(self, request):
@@ -151,7 +243,7 @@ class Studio:
         queue = asyncio.Queue(maxsize=128)
         chat.listeners.add(queue)
         try:
-            snapshot = json.dumps({**chat.info(), "turns": chat.turns}, ensure_ascii=False)
+            snapshot = json.dumps({**chat.info(), "turns": chat.turns, "cleared": chat.cleared}, ensure_ascii=False)
             await response.write(f"event: snapshot\ndata: {snapshot}\n\n".encode())
             while self.devices.authorized(request):
                 try:
@@ -163,6 +255,8 @@ class Studio:
                 if not self.devices.authorized(request):
                     break
                 await response.write(frame)
+                if frame.startswith(b"event: deleted"):
+                    break
         except (ConnectionError, asyncio.CancelledError):
             pass
         finally:
@@ -253,13 +347,13 @@ class Studio:
 
     def job(self, request):
         job = self.jobs.get(request.match_info["job"])
-        if not job:
+        if not job or (job.source and not self.available_chat(job.source["chat"])):
             raise web.HTTPNotFound(text="Эксперимент завершён.")
         return job
 
     async def job_action(self, request):
-        job = self.job(request)
         data = await body(request)
+        job = self.job(request)
         action = data.get("action")
         if action == "stop":
             if not job.task.done():
@@ -269,14 +363,12 @@ class Studio:
         elif action == "vote":
             job.score(data["winner"])
         elif action == "fork" and type(job.vote) is int:
-            uid = secrets.randbits(48) + 1
-            while str(uid) in self.chats:
-                uid = secrets.randbits(48) + 1
-            chat = Chat(uid)
-            chat.on_clear = self.forget
-            await fork(job.snapshot, job.choices[job.vote], job.state["variants"][job.vote], chat)
+            chat = self.new_chat()
+            source = self.available_chat(job.source["chat"]) if job.source else None
+            await fork(job.snapshot, job.choices[job.vote], job.state["variants"][job.vote], chat, source)
             chat.turns[-1]["steps"] = job.shared + chat.turns[-1]["steps"]
-            self.chats[str(uid)] = chat
+            self.register(chat)
+            chat.save(*chat.turns, checkpoint=True)
             return web.json_response(chat.info())
         else:
             raise ValueError("Недоступное действие.")
@@ -320,6 +412,8 @@ class Studio:
             await asyncio.gather(*chat.tasks, return_exceptions=True)
             await chat.bot.session.close()
         self.drafts.db.close()
+        if self.history:
+            self.history.db.close()
 
 
 async def body(request):
@@ -329,8 +423,9 @@ async def body(request):
     return data
 
 
-def create_app(key, draft_path, publication=None, *, wifi=""):
-    studio = Studio(key, Drafts(draft_path, publication), wifi)
+def create_app(key, draft_path, publication=None, *, wifi="", history_path=None):
+    studio = Studio(key, Drafts(draft_path, publication), wifi,
+                    History(history_path or draft_path.parent / "chats.sqlite3"))
     app = web.Application(middlewares=[studio.local_access], client_max_size=4_000_000)
 
     async def asset(request):
@@ -346,13 +441,14 @@ def create_app(key, draft_path, publication=None, *, wifi=""):
             "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     app.on_response_prepare.append(headers)
-    for name in ("", "app.css", "app.js", "editor.js", "studio.js", "lab.js", "controls.js", "guide.js", "articles.js", "help.js", "studio.css", "guide.css", "start-mirror.png", "icons.svg"):
+    for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js", "controls.js", "guide.js", "articles.js", "help.js", "studio.css", "guide.css", "start-mirror.png", "icons.svg"):
         app.router.add_get("/" + name, asset)
     app.add_routes([
         web.get("/api/provider", studio.provider),
         web.post("/api/pair", studio.pair), web.delete("/api/pair", studio.pair),
         web.post("/api/logout", studio.logout), web.post("/api/login", studio.login), web.get("/api/catalog", studio.catalog),
-        web.post("/api/chats", studio.create_chat),
+        web.get("/api/chats", studio.chat_list), web.post("/api/chats", studio.create_chat),
+        web.patch("/api/chats/{cid}", studio.manage_chat), web.delete("/api/chats/{cid}", studio.manage_chat),
         web.put("/api/chats/{cid}/model", studio.select_model),
         web.post("/api/chats/{cid}/messages", studio.submit), web.get("/api/chats/{cid}/events", studio.events),
         web.get("/api/settings", studio.settings), web.put("/api/settings", studio.settings),
@@ -366,4 +462,5 @@ def create_app(key, draft_path, publication=None, *, wifi=""):
         web.get("/api/jobs/{job}/events", studio.job_events),
     ])
     app.on_shutdown.append(studio.shutdown)
+    app.cleanup_ctx.append(studio.retention)
     return app

@@ -39,6 +39,48 @@ let sending = false;
 let draftMask = "";
 let editor;
 let thread;
+const draftKey = id => "ucho-draft-" + (id || "new");
+function storeDraft() {
+  const key=draftKey(studio.current?.id);
+  const text=$("input").value;
+  try {
+    if(text || draftMask)sessionStorage.setItem(key,JSON.stringify({text,mask:draftMask}));
+    else sessionStorage.removeItem(key);
+  } catch { notice("Браузер не смог сохранить черновик сообщения."); }
+}
+function loadDraft(id) {
+  let data;
+  try { data=JSON.parse(sessionStorage.getItem(draftKey(id))); } catch {}
+  $("input").value=data?.text || "";
+  draftMask=$("mask").value=Object.hasOwn(ui.data.masks,data?.mask) ? data.mask : "";
+  inputs();
+}
+function discardDraftsExcept(chats) {
+  const keep=new Set(chats.map(c=>draftKey(c.id)));
+  keep.add(draftKey(null));
+  for(const k of Object.keys(sessionStorage)) {
+    if(k.startsWith("ucho-draft-") && !keep.has(k))sessionStorage.removeItem(k);
+  }
+}
+function syncChats(chats) {
+  if(studio.current && !chats.some(c=>c.id===studio.current.id)) removeChat(studio.current.id);
+  studio.chats=chats.map(c=>c.id===studio.current?.id ? Object.assign(studio.current,c) : c);
+  discardDraftsExcept(chats);
+}
+function removeChat(id) {
+  sessionStorage.removeItem(draftKey(id));
+  studio.chats=studio.chats.filter(c=>c.id!==id);
+  if(studio.current?.id===id) {
+    studio.source?.close();
+    studio.current=studio.source=null;
+    sessionStorage.removeItem("ucho-chat");
+    thread.replaceChildren();
+    $("workspace").classList.add("empty");
+    loadDraft(null);
+  }
+  forgetArena(id);
+  historyList();
+}
 function setPanel(name) {
   for (const panel of ["login", "workspace", "editor", "page"]) $(panel).hidden = panel !== name;
   document.querySelectorAll("[data-panel]").forEach(n => n.classList.toggle("active", n.dataset.panel === ui.panel));
@@ -46,7 +88,7 @@ function setPanel(name) {
   document.body.classList.remove("drawer-open");
 }
 function historyList() {
-  if (ui.panel === "history") page("history");
+  if (ui.panel === "history" && !document.hidden) ui.refreshHistory?.();
 }
 function canLeave() {
   if (ui.dirty && !window.confirm("Закрыть без сохранения?")) return false;
@@ -68,18 +110,17 @@ async function navigate(name, options = {}) {
   const header = document.querySelector('[data-panel="' + name + '"]');
   $("breadcrumb").textContent = header.textContent;
   $("page").scrollTop = 0;
-  if (name === "history") {
-    // Список мог измениться на другом устройстве или в неактивном чате.
-    historyList();
-    const {chats} = await api("catalog");
-    if (ui.panel !== name) return;
-    studio.chats = chats.map(c => c.id === studio.current?.id ? Object.assign(studio.current,c) : c);
-  }
   await page(name, options);
 }
 function updateChat(info) {
   const chat = studio.chats.find(c => c.id === info.id);
-  if (chat) Object.assign(chat, {model: info.model, title: info.title, voiceName:info.voiceName});
+  const meta = {model: info.model, title: info.title, voiceName:info.voiceName,
+    lastAt:info.lastAt,expiresAt:info.expiresAt};
+  if (chat) Object.assign(chat, meta);
+  if(studio.current?.id===info.id) {
+    Object.assign(studio.current,meta);
+    $("model").value=info.model;
+  }
   historyList();
 }
 function inputs() {
@@ -112,11 +153,9 @@ function selectChat(chat) {
   studio.current = chat;
   sessionStorage.setItem("ucho-chat", chat?.id || "");
   setPanel("workspace");
-  $("input").value = "";
-  draftMask = $("mask").value = "";
   $("model").value = chat?.model || Object.keys(studio.models)[0];
-  $("commands").hidden = true;
-  inputs();
+  hideCommands();
+  loadDraft(chat?.id);
   thread = element("div", "thread");
   $("timeline").replaceChildren(thread);
   $("workspace").classList.add("empty");
@@ -126,11 +165,21 @@ function selectChat(chat) {
   studio.source = source;
   function on(name, fn) {
     source.addEventListener(name, event => {
-      if (studio.current?.id === chat.id) fn(JSON.parse(event.data));
+      if (studio.source === source) fn(JSON.parse(event.data));
     });
   }
+  on("info",updateChat);
+  on("warning",notice);
+  on("deleted",()=>{
+    removeChat(chat.id);
+    notice("Чат удалён или срок хранения истёк.");
+  });
   on("snapshot", state => {
-    if (state.turns.length === 1 && state.turns[0].input.startsWith("/leta ")) forgetArena();
+    if (state.cleared) {
+      forgetArena(chat.id);
+      sessionStorage.removeItem(draftKey(chat.id));
+      loadDraft(chat.id);
+    }
     thread.replaceChildren(...state.turns.map(turn => renderTurn(turn)));
     updateChat(state);
     $("workspace").classList.toggle("empty", !state.turns.length);
@@ -165,6 +214,11 @@ function selectChat(chat) {
   });
   source.onerror = () => {
     if (studio.source === source && ui.panel === "workspace") $("breadcrumb").textContent = "Восстанавливаем соединение…";
+    if (source.readyState===EventSource.CLOSED && studio.source===source) {
+      api("chats").then(rows=>{
+        if(studio.source===source && !rows.some(c=>c.id===chat.id))removeChat(chat.id);
+      }).catch(e=>notice(e.message));
+    }
   };
   source.onopen = () => { if (!$("workspace").hidden) $("breadcrumb").textContent = "Чат с Лизой"; };
 }
@@ -226,7 +280,8 @@ async function submit(button) {
   if (sending || (!button && !$("input").value.trim())) return;
   const model = $("model").value;
   const mask = $("mask").disabled ? null : $("mask").value || null;
-  const text = $("input").value.trim();
+  const original = $("input").value;
+  const text = original.trim();
   sending = true;
   inputs();
   try {
@@ -234,26 +289,36 @@ async function submit(button) {
     if (!chat) {
       chat = await api("chats", "POST");
       studio.chats.unshift(chat);
-      selectChat(chat);
-      $("model").value = model;
+      const pending = sessionStorage.getItem(draftKey(null));
+      if(pending)sessionStorage.setItem(draftKey(chat.id),pending);
+      sessionStorage.removeItem(draftKey(null));
+      if (!studio.current && ui.panel === "workspace") {
+        selectChat(chat);
+        $("model").value = model;
+      } else if (!studio.current) {
+        loadDraft(null);
+      }
     }
     const result = await api("chats/" + chat.id + "/messages", "POST", {model, mask, ...(button || {text})});
     updateChat(result.chat);
-    if (studio.current === chat && !button) {
+    if (studio.current?.id === chat.id && !button && $("input").value===original) {
       $("input").value = "";
       draftMask = $("mask").value = "";
+      storeDraft();
       $("input").focus();
+    } else if(!button && studio.current?.id!==chat.id) {
+      const saved = sessionStorage.getItem(draftKey(chat.id));
+      if(saved && JSON.parse(saved).text===original)sessionStorage.removeItem(draftKey(chat.id));
     }
   } catch (err) {
-    if (!button && !$("input").value) $("input").value = text;
     notice(err.message);
   } finally { sending = false; inputs(); }
 }
 function pickCommand(cmd, send) {
   $("input").value = cmd;
-  $("commands").hidden = true;
-  $("command-toggle").setAttribute("aria-expanded", "false");
+  hideCommands();
   inputs();
+  storeDraft();
   $("input").focus();
   if (send) submit();
 }
@@ -285,11 +350,13 @@ $("connection").onclick=async()=>{
     return note(name+" · "+(state.models?.includes(wire)?"в каталоге":"нет в ответе каталога"));
   });
   modal("Связь с API",element("h3","",studio.provider),note(state.detail),
-    ...(state.ok ? list : []),note(state.ms ? "Время проверки · "+state.ms+" мс":""),
+    ...(state.ok ? list : []),note(state.attempts===2 ? "После сбоя связи каталог проверен повторно. Генерация не запускалась." : ""),
+    note(state.ms ? "Время проверки · "+state.ms+" мс":""),
     row(button("Проверить снова",()=>$("connection").onclick()),button("Открыть справку",()=>ui.guide("errors"),"link")));
 };
 async function boot() {
-  Object.assign(ui, {api, notice, inputs, studio, go: navigate, chat: selectChat, canLeave});
+  Object.assign(ui, {api, notice, inputs, studio, go: navigate, chat: selectChat, canLeave,
+    syncChats,updateChat,removeChat});
   editor = setupEditor(() => navigate("workspace"));
   try {
     const params = new URLSearchParams(location.hash.slice(1));
@@ -302,7 +369,9 @@ async function boot() {
     $("provider-status").hidden = data.llm_ready;
     $("devices").hidden = false;
     $("connect").hidden = data.mobile || !data.wifi;
-    studio.chats = data.chats;
+    syncChats(data.chats);
+    setInterval(historyList,5000);
+    document.addEventListener("visibilitychange",historyList);
     Object.assign(studio,{models:data.models,commands:data.commands,provider:data.provider});
     update(await api("settings"));
     setupGuide();
@@ -345,7 +414,13 @@ $("phone-login").onsubmit = async event => {
 };
 $("logout").onclick = async () => {
   if (!canLeave()) return;
-  try { await api("logout","POST"); location.replace("/"); }
+  try {
+    await api("logout","POST");
+    discardDraftsExcept([]);
+    sessionStorage.removeItem(draftKey(null));
+    sessionStorage.removeItem("ucho-chat");
+    location.replace("/");
+  }
   catch (err) { notice(err.message); }
 };
 let countdown;
@@ -385,8 +460,8 @@ $("copy-login").onclick = async () => {
   try { await navigator.clipboard.writeText($("login-command").textContent); notice("Команда скопирована"); }
   catch { notice("Выдели команду и скопируй её."); }
 };
-$("input").oninput = inputs;
-$("mask").onchange = () => { draftMask = $("mask").value; };
+$("input").oninput = () => {inputs();storeDraft();};
+$("mask").onchange = () => { draftMask = $("mask").value;storeDraft(); };
 $("model").onchange = async () => {
   const chat = studio.current;
   if (!chat) return;
@@ -401,20 +476,42 @@ $("input").onkeydown = event => {
     submit();
   }
 };
+function hideCommands() {
+  $("commands").hidden = true;
+  $("command-toggle").setAttribute("aria-expanded", "false");
+}
+function positionCommands() {
+  const menu = $("commands");
+  if (menu.hidden) return;
+  const rect = $("command-toggle").getBoundingClientRect();
+  const top = window.visualViewport?.offsetTop || 0;
+  const bottom = top + (window.visualViewport?.height || innerHeight);
+  const above = rect.top - top - 18;
+  const below = bottom - rect.bottom - 18;
+  menu.style.maxHeight = Math.max(0,Math.min(360,Math.max(above,below))) + "px";
+  menu.style.left = Math.max(12,Math.min(rect.left,innerWidth-menu.offsetWidth-12)) + "px";
+  menu.style.top = (above>=below ? rect.top-menu.offsetHeight-6 : rect.bottom+6) + "px";
+}
 $("command-toggle").onclick = () => {
-  $("commands").hidden = !$("commands").hidden;
-  $("command-toggle").setAttribute("aria-expanded", String(!$("commands").hidden));
+  if (!$("commands").hidden) return hideCommands();
+  $("commands").hidden = false;
+  $("commands").scrollTop = 0;
+  $("command-toggle").setAttribute("aria-expanded","true");
+  positionCommands();
 };
+window.addEventListener("resize", positionCommands);
+window.visualViewport?.addEventListener("resize", positionCommands);
+window.visualViewport?.addEventListener("scroll", positionCommands);
+$("workspace").addEventListener("scroll", positionCommands);
 document.addEventListener("click", event => {
-  if (!event.target.closest(".commands-wrap")) {
-    $("commands").hidden = true;
-    $("command-toggle").setAttribute("aria-expanded", "false");
-  }
+  if (!event.target.closest(".commands-wrap")) hideCommands();
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
-    $("commands").hidden = true;
-    $("command-toggle").setAttribute("aria-expanded", "false");
+    if (!$("commands").hidden) {
+      hideCommands();
+      $("command-toggle").focus();
+    }
     document.body.classList.remove("drawer-open");
   }
 });

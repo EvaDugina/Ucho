@@ -97,7 +97,17 @@ async def probe(client):
         return {**info, "code": "key", "detail": "В dev-контейнере нет ключа провайдера."}
     try:
         # Только запрос каталога, без генераций, записей дневника и пользовательского текста.
-        page = await asyncio.wait_for(client.models.list(), 18)
+        for attempt in (1, 2):
+            info["attempts"] = attempt
+            try:
+                page = await asyncio.wait_for(client.models.list(), 18)
+                break
+            except Exception as exc:
+                code, _ = failure(exc)
+                if attempt == 2 or code not in {"dns", "network", "timeout", "outage"}:
+                    raise
+                info["firstError"] = code
+                await asyncio.sleep(.3)
         info.update(ok=True, code="ok", detail="Каталог моделей доступен. Генерация не запускалась.",
                     models=[m.id for m in page.data])
     except Exception as exc:

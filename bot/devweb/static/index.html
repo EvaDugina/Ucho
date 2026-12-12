@@ -1,7 +1,7 @@
 <!doctype html>
 <html lang="ru">
 <head>
-  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
   <title>Яблонная — чат с Лизой</title>
   <link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/guide.css"><script type="module" src="/app.js"></script>
 </head>
@@ -59,7 +59,7 @@
         <form id="composer">
           <textarea id="input" rows="2" aria-label="Сообщение Лизе" placeholder="Напиши Лизе…"></textarea>
           <div class="toolbar">
-            <div class="commands-wrap"><button type="button" id="command-toggle" class="tool" aria-label="Команды" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#terminal"></use></svg><span class="command-title">Команды</span></button><div id="commands" class="popup" hidden></div></div>
+            <div class="commands-wrap"><button type="button" id="command-toggle" class="tool" aria-label="Команды" aria-controls="commands" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#terminal"></use></svg><span class="command-title">Команды</span></button><div id="commands" class="popup" hidden></div></div>
             <label class="tool" title="Маска на одну отправку"><svg class="icon" aria-hidden="true"><use href="/icons.svg#mask"></use></svg><select id="mask" aria-label="Маска на одну отправку"><option value="">Авто</option></select><svg class="icon" aria-hidden="true"><use href="/icons.svg#chev"></use></svg></label>
             <span class="spacer"></span>
             <label class="tool model"><svg class="icon" aria-hidden="true"><use href="/icons.svg#book"></use></svg><select id="model" aria-label="Модель"></select><svg class="icon" aria-hidden="true"><use href="/icons.svg#chev"></use></svg></label>

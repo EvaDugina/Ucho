@@ -58,7 +58,7 @@ h1{font:400 clamp(42px,4.2vw,67px)/1.12 var(--serif);letter-spacing:-.045em;marg
 .quick button:hover{background:#fafaf8}
 .quick .icon{color:#595d51}.quick code{margin-left:auto;color:var(--muted);font-size:12px}.quick .icon:last-child{width:14px}
 .commands-wrap{position:relative}
-.popup{position:absolute;bottom:calc(100% + 8px);left:0;z-index:4;min-width:245px;max-height:min(360px,45vh);overflow:auto;border:1px solid var(--line);background:white;border-radius:12px;box-shadow:0 8px 28px #0001;padding:5px}
+.popup{position:fixed;z-index:6;width:min(300px,100vw - 24px);overscroll-behavior:contain;overflow:auto;border:1px solid var(--line);background:white;border-radius:12px;box-shadow:0 8px 28px #0001;padding:5px}
 .popup button{display:flex;align-items:center;gap:12px;width:100%;padding:9px;border-radius:7px;text-align:left}
 .popup button:hover{background:var(--pale)}
 .popup small{color:var(--muted)}

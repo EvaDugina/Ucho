@@ -36,7 +36,8 @@ def main():
     key = secrets.token_urlsafe(32)
     KEY_FILE.write_text(key)
     KEY_FILE.chmod(0o600)
-    app = create_app(key, Path("/drafts/settings.json"), PUBLICATION, wifi=wifi)
+    app = create_app(key, Path("/drafts/settings.json"), PUBLICATION, wifi=wifi,
+                     history_path=Path("/history/chats.sqlite3"))
     extra = socket.create_server(("0.0.0.0", LAN_PORT)) if wifi else None
     web.run_app(app, host="0.0.0.0", port=8080, sock=extra, access_log=None, print=None)
 

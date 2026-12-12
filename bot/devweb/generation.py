@@ -126,9 +126,6 @@ class Experiment:
                 self.chat.replays[self.turn["id"]] = {
                     "task": task, "messages": messages[1:], "domain": self.domain, "deltas": self.deltas,
                     "files": files, "text": self.turn["input"], "number": self.turn["id"],
-                    "history": [{"input": t["input"], "messages": [{"text": m["text"]} for m in t["messages"]],
-                                 "id": t["id"], "steps": [], "status": "готово", "preview": ""}
-                                for t in self.chat.turns if t["id"] < self.turn["id"]],
                 }
                 if self.prepare_only:
                     raise Prepared()
@@ -144,6 +141,8 @@ class Experiment:
         if speaking:
             step["sections"] = self.edition.sections(task, self.voice)
         self.turn["steps"].append(step)
+        # Raw и ожидающее событие должны пережить остановку между вызовами провайдера.
+        self.chat.save(self.turn, checkpoint=True)
         self.chat.changed(self.turn)
         started = time.monotonic()
         try:

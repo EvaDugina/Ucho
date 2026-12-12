@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import copy
-import itertools
 import secrets
 import shutil
 import zlib
@@ -111,7 +110,7 @@ async def generate(snapshot, selection, turn, notify):
             model_context.experiment.reset(token)
 
 
-async def fork(snapshot, selection, answer, chat):
+async def fork(snapshot, selection, answer, chat, source=None):
     """Продолжить только выбранную ветку с её журналом, профилем и номером вопроса."""
     snap, item = selection
     root = userctx.set_user(chat.uid)
@@ -120,12 +119,24 @@ async def fork(snapshot, selection, answer, chat):
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(zlib.decompress(content))
     number = snapshot["number"]
-    chat.ids = itertools.count(number + 1)
+    chat.next_id = number + 1
     chat.title = snapshot["text"][:48]
     chat.model = item["model"]
     turn = copy.deepcopy(answer)
     turn.update(input=snapshot["text"], id=number, messages=[])
-    chat.turns = [*copy.deepcopy(snapshot["history"]), turn]
+    # Копируем только предшествующие реплики. Кнопки выбора темы привязаны к исходному uid.
+    if source:
+        for previous in source.turns:
+            if previous["id"] >= number:
+                break
+            original = copy.deepcopy(previous)
+            for message in original["messages"]:
+                message.pop("buttons", None)
+            original.pop("retryable", None)
+            chat.turns.append(original)
+            if original["id"] in source.replays:
+                chat.replays[original["id"]] = source.replay(original["id"])
+    chat.turns.append(turn)
     chat.replays[number] = snapshot
     token = model_context.experiment.set(Experiment(chat, turn, snap, item["mask"]))
     try:
@@ -176,16 +187,16 @@ class Job:
                 raise ValueError("Выберите сценарии.")
             self.case = {}
         elif self.source:
-            chat = studio.chats.get(self.source["chat"])
+            chat = studio.available_chat(self.source["chat"])
             if not chat or self.source["turn"] not in chat.replays:
                 raise ValueError("Контекст сообщения уже недоступен.")
-            self.snapshot = chat.replays[self.source["turn"]]
+            self.snapshot = chat.replay(self.source["turn"])
             source = next(t for t in chat.turns if t["id"] == self.source["turn"])
             self.shared = source["steps"][:-1]
             self.case = {"input": self.snapshot["text"], "task": self.snapshot["task"]}
         else:
             self.case = scenario(payload)
-        self.state = {"id": self.id, "status": "выполняется", "case": self.case,
+        self.state = {"id": self.id, "status": "выполняется", "case": self.case, "source": self.source,
                       "steps": self.shared, "variants": [blank(v, i) for i, (_, v) in enumerate(self.choices)],
                       "rows": [], "total": len(self.cases)}
         self.task = asyncio.create_task(self.run())

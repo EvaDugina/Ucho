@@ -56,9 +56,11 @@ services:
       - /vault
     volumes:
       - web-drafts:/drafts
+      - web-history:/history
       - ./prompts/published:/app/prompts/published
     logging:
       driver: none
 
 volumes:
   web-drafts:
+  web-history:

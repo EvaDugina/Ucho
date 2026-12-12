@@ -1,6 +1,7 @@
 import {ui, $, el, group, title, row, grid, note, details, pre, button, field, input, select,
   checkbox, advanced, validate, modal, close, edition, masks, versions, update, save, scales, maskText, versionDiff} from "./controls.js";
 import {speechHints} from "./help.js";
+import {historyPage} from "./history.js";
 import {arena, preferences, tests} from "./lab.js";
 
 // На HTTP-адресе локальной сети randomUUID доступен не во всех браузерах.
@@ -16,17 +17,7 @@ export async function page(name, opts = {}) {
   $("content").className = ["arena","tests"].includes(name) ? "wide" : "";
   $("content").replaceChildren(group("spread heading", el("h1","",names[name]),
     button("В чат", () => ui.go("workspace"), "link")), body);
-  if (name === "history") {
-    body.append(note("Тестовые чаты доступны до перезапуска стенда."));
-    for (const c of ui.studio.chats) {
-      const entry = button(c.title, () => ui.chat(c), "history-entry");
-      const meta = [ui.studio.models[c.model] || c.model, c.voiceName].filter(Boolean);
-      entry.append(el("small","",meta.join(" · ")));
-      body.append(entry);
-    }
-    if (!ui.studio.chats.length) body.append(button("Начать новый чат", () => ui.chat(null)));
-    return;
-  }
+  if (name === "history") return historyPage(body);
   if (name === "arena") return arena(body, opts);
   if (name === "tests") return tests(body);
   if (name === "preferences") return preferences(body);

@@ -1,6 +1,7 @@
 """Веб-стенд проходит реальный диспетчер. Сеть модели заменена на границе SDK."""
 import asyncio
 import json
+import shutil
 import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
@@ -10,11 +11,12 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from openai import AsyncOpenAI
 
-from bot import config, llm, session_log, userctx
+from bot import config, llm, session, session_log, userctx
 from bot.devweb import __main__ as entrypoint
-from bot.devweb import generation
-from bot.devweb.chat import Chat
+from bot.devweb import generation, history, provider, server
+from bot.devweb.chat import RETENTION_MS, Chat
 from bot.devweb.generation import preview
+from bot.devweb.lab import Job, fork
 from bot.devweb.server import Studio, create_app
 from bot.devweb.settings import DEFAULT_MODEL, MODELS, Drafts
 from bot.services import voice_service
@@ -280,8 +282,9 @@ async def test_openai_sdk_stream_publishes_before_second_network_chunk(as_user, 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("fail_at", [0, 1, 2, 3])
 async def test_retry_offline_keeps_original_raw_and_avoids_cascade(as_user, tmp_path, monkeypatch, fail_at):
-    studio = Studio("key", Drafts(tmp_path / "draft.json"))
+    studio = archived(tmp_path)
     chat = Chat(as_user)
+    studio.register(chat)
     monkeypatch.setattr(voice_service, "select_mask", llm.select_mask)
     responses = [
         reply({"sign": "+", "energy": "normal", "direction": "auto", "quality": "спокойствие", "dominance": "normal"}),
@@ -300,6 +303,11 @@ async def test_retry_offline_keeps_original_raw_and_avoids_cascade(as_user, tmp_
     assert turn["steps"][-1]["error"] == "timeout" and "не показывать" not in str(turn)
     raw = list(session_log.iter_events())
     assert len(raw) == 1
+    await reboot(studio, as_user)
+    studio = archived(tmp_path)
+    chat = studio.chats[str(as_user)]
+    turn = chat.turns[-1]
+    assert calls.await_count == fail_at + 1
     assert chat.retry(studio.dispatcher, turn["id"])
     assert not chat.retry(studio.dispatcher, turn["id"])
     await settle(chat)
@@ -308,5 +316,157 @@ async def test_retry_offline_keeps_original_raw_and_avoids_cascade(as_user, tmp_
     assert not chat.retry(studio.dispatcher, turn["id"])
     events = list(session_log.iter_events())
     assert len(events) == 2 and events[0] == raw[0]
-    await chat.bot.session.close()
-    studio.drafts.db.close()
+    await studio.shutdown(None)
+
+
+def archived(path):
+    return Studio("key", Drafts(path / "draft.json"), history=history.History(path / "chats.sqlite3"))
+
+
+async def reboot(studio, uid):
+    # Эмулируем потерю tmpfs и оперативной памяти при пересоздании контейнера.
+    await studio.shutdown(None)
+    userctx.set_user(uid)
+    session.clear()
+    shutil.rmtree(userctx.root_for(uid))
+
+
+@pytest.mark.asyncio
+async def test_archive_preserves_chat_inspector_and_replay(as_user, tmp_path, monkeypatch):
+    def reply_stream():
+        return Fragments(['{"question":"Что важно?", "domain":"work"}'])
+
+    calls = AsyncMock(side_effect=[reply_stream(), reply_stream()])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    studio = archived(tmp_path)
+    chat = Chat(as_user)
+    studio.register(chat)
+    model = list(MODELS)[-1]
+    turn = chat.submit(studio.dispatcher, studio.drafts, "/ask Сегодня", model, "solar")
+    await settle(chat)
+    assert turn["status"] == "готово" and turn["steps"] and turn["voiceName"]
+    raw = list(session_log.iter_events())
+    assert raw
+    info = chat.info()
+    await reboot(studio, as_user)
+    studio = archived(tmp_path)
+    chat = studio.chats[str(as_user)]
+    assert chat.info() == info and chat.turns == [turn]
+    assert list(session_log.iter_events()) == raw and session.get()
+    assert studio.list_chats("ВАЖНо") == [info] and not studio.list_chats("чужое")
+    job = Job(studio, {"source": {"chat": info["id"], "turn": turn["id"]},
+                       "variants": [{"model": model, "mask": "lunar", "revision": 1}]})
+    studio.jobs[job.id] = job
+    await job.task
+    assert calls.await_count == 2
+    assert calls.await_args_list[0].kwargs["messages"][1:] == calls.await_args_list[1].kwargs["messages"][1:]
+    second = chat.submit(studio.dispatcher, studio.drafts, "/ask", model, "lunar")
+    await settle(chat)
+    assert second["id"] > turn["messages"][-1]["id"] and chat.menus
+    await reboot(studio, as_user)
+    studio = archived(tmp_path)
+    restored = studio.chats[info["id"]]
+    assert restored.menus == chat.menus and restored.model == model
+    restored.submit(studio.dispatcher, studio.drafts, f"/leta УДАЛИТЬ {as_user}", model, None)
+    await settle(restored)
+    assert not studio.list_chats() and not list(studio.history.load(studio.drafts))
+    assert not studio.history.db.execute("SELECT uid FROM turns").fetchall()
+    await studio.shutdown(None)
+
+
+@pytest.mark.asyncio
+async def test_fork_keeps_earlier_inspector_without_later_messages(tmp_path, monkeypatch):
+    calls = AsyncMock(side_effect=[Fragments(['{"question":"Как дела?", "domain":"work"}']) for _ in range(3)])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    studio = archived(tmp_path)
+    source = studio.new_chat()
+    studio.register(source)
+    for text in ("/ask Первый", "/ask Второй", "/help"):
+        source.submit(studio.dispatcher, studio.drafts, text, DEFAULT_MODEL, "solar")
+        await settle(source)
+    first, second, _ = source.turns
+    job = Job(studio, {"source": {"chat": str(source.uid), "turn": second["id"]},
+                       "variants": [{"model": DEFAULT_MODEL, "mask": "lunar"}]})
+    await job.task
+    child = studio.new_chat()
+    await fork(job.snapshot, job.choices[0], job.state["variants"][0], child, source)
+    studio.register(child)
+    child.save(*child.turns, checkpoint=True)
+    await studio.remove(source)
+    await reboot(studio, child.uid)
+    studio = archived(tmp_path)
+    restored, = studio.chats.values()
+    original, winner = restored.turns
+    assert original == first and original["steps"] and winner["voiceName"] == "Lunar"
+    assert restored.replay(first["id"])["text"] == first["input"]
+    assert restored.replay(second["id"])["text"] == second["input"]
+    await studio.shutdown(None)
+
+
+@pytest.mark.asyncio
+async def test_archive_interrupted_generation_and_retention(tmp_path, monkeypatch):
+    studio = archived(tmp_path)
+    chat = studio.new_chat()
+    studio.register(chat)
+    turn = {"id": chat.allocate(), "input": "Текст", "messages": [], "status": "выполняется",
+            "preview": "Начало", "steps": [{"status": "выполняется"}]}
+    chat.turns.append(turn)
+    chat.save(turn, checkpoint=True)
+    expiry = chat.last_at + RETENTION_MS
+    await reboot(studio, chat.uid)
+    monkeypatch.setattr(history, "now_ms", lambda: expiry - 1)
+    studio = archived(tmp_path)
+    restored = studio.chats[str(chat.uid)]
+    interrupted, = restored.turns
+    assert interrupted["status"] == interrupted["steps"][0]["status"] == "прервано"
+    assert interrupted["partial"] == "Начало" and not restored.tasks
+    monkeypatch.setattr(server, "now_ms", lambda: expiry)
+    assert not studio.list_chats()
+    assert studio.available_chat(str(chat.uid)) is None
+    await studio.expire()
+    assert not studio.chats and not userctx.root_for(chat.uid).exists()
+    old = studio.new_chat()
+    studio.register(old)
+    old.last_at = expiry - RETENTION_MS
+    old.save()
+    await reboot(studio, old.uid)
+    monkeypatch.setattr(history, "now_ms", lambda: expiry)
+    studio = archived(tmp_path)
+    assert not studio.chats
+    await studio.shutdown(None)
+
+
+@pytest.mark.asyncio
+async def test_chat_management_is_private_and_does_not_extend_ttl(tmp_path):
+    path = tmp_path / "settings.json"
+    async with TestClient(TestServer(create_app("test", path))) as client:
+        assert (await client.get("/api/chats")).status == 401
+        await client.post("/api/login", json={"key": "test"})
+        chat = await (await client.post("/api/chats", json={})).json()
+        other = await (await client.post("/api/chats", json={})).json()
+        url = "/api/chats/" + chat["id"]
+        for invalid in ("", " " * 2, "я" * 121, 123):
+            assert (await client.patch(url, json={"title": invalid})).status == 400
+        saved = await (await client.patch(url, json={"title": " Отпуск "})).json()
+        assert saved == {**chat, "title": "Отпуск"}
+        assert saved["expiresAt"] - saved["lastAt"] == 30 * 86400000
+        assert await (await client.get("/api/chats", params={"q": "ОТП"})).json() == [saved]
+    async with TestClient(TestServer(create_app("test", path))) as client:
+        assert (await client.delete(url, json={})).status == 401
+        await client.post("/api/login", json={"key": "test"})
+        assert saved in await (await client.get("/api/chats")).json()
+        assert (await client.delete(url, json={})).status == 200
+        assert (await client.get(url + "/events")).status == 404
+    async with TestClient(TestServer(create_app("test", path))) as client:
+        await client.post("/api/login", json={"key": "test"})
+        assert await (await client.get("/api/chats")).json() == [other]
+
+
+@pytest.mark.asyncio
+async def test_provider_retries_only_transient_catalog_failures():
+    lookup = AsyncMock(side_effect=[httpx.ConnectError("DNS"), SimpleNamespace(data=[]), ValueError()])
+    client = SimpleNamespace(models=SimpleNamespace(list=lookup))
+    result = await provider.probe(client)
+    assert result["ok"] and result["firstError"] == "dns" and result["attempts"] == 2
+    result = await provider.probe(client)
+    assert not result["ok"] and result["attempts"] == 1 and lookup.await_count == 3

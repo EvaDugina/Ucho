@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import html
-import itertools
 import json
+import logging
 import re
+import sqlite3
+import time
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -17,6 +19,12 @@ from .. import model_context, session, userctx, vault
 from ..config import TELEGRAM_BOT_TOKEN
 from .generation import Experiment
 from .settings import DEFAULT_MODEL
+
+RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+
+
+def now_ms():
+    return int(time.time() * 1000)
 
 
 class LocalTransport(BaseSession):
@@ -38,14 +46,14 @@ class LocalTransport(BaseSession):
             return True
         if name == "answerCallbackQuery":
             if method.text:
-                turn["messages"].append({"id": next(chat.ids), "text": method.text})
+                turn["messages"].append({"id": chat.allocate(), "text": method.text})
                 chat.changed(turn)
             return True
         if name in {"setMyCommands", "editMessageText"}:
             return True
         if name not in {"sendMessage", "sendPhoto"} or method.chat_id != chat.uid:
             raise ValueError("Этот метод недоступен локальному чату.")
-        number = next(chat.ids)
+        number = chat.allocate()
         text = method.caption if name == "sendPhoto" else method.text
         if method.parse_mode == "HTML":
             text = html.unescape(re.sub(r"</?(?:i|code)>", "", text))
@@ -62,6 +70,7 @@ class LocalTransport(BaseSession):
             ]
             chat.menus[number] = (active.mask, turn["model"])
         turn["messages"].append(output)
+        chat.last_at = now_ms()
         turn["preview"] = ""
         chat.changed(turn)
         return message
@@ -77,18 +86,36 @@ class Chat:
         self.on_clear = None
         self.last_failure = None
         self.menus = {}
-        self.ids = itertools.count(1)
+        self.next_id = 1
+        self.last_at = now_ms()
+        self.renamed = False
+        self.history = None
+        self.cleared = False
         self.listeners = set()
         self.tasks = set()
         self.bot = Bot(TELEGRAM_BOT_TOKEN, session=LocalTransport())
         userctx.set_user(uid)
         vault.ensure_layout()
 
+    def allocate(self):
+        number = self.next_id
+        self.next_id += 1
+        return number
+
+    def save(self, *turns, checkpoint=False):
+        if self.history and not self.cleared:
+            self.history.save(self, turns, checkpoint=checkpoint)
+
+    def replay(self, number):
+        snapshot = self.replays[number]
+        return snapshot if snapshot is not None else self.history.replay(self.uid, number)
+
     def info(self):
         # Имя берём из версии готового ответа. Поздние правки маски не меняют историю.
         voice = next((turn["voiceName"] for turn in reversed(self.turns)
                       if turn.get("status") == "готово" and turn.get("voiceName")), None)
-        return {"id": str(self.uid), "title": self.title, "model": self.model, "voiceName": voice}
+        return {"id": str(self.uid), "title": self.title, "model": self.model, "voiceName": voice,
+                "lastAt": self.last_at, "expiresAt": self.last_at + RETENTION_MS}
 
     def message(self, number, text):
         return Message.model_validate({
@@ -117,12 +144,17 @@ class Chat:
         if self.menus.pop(number, None) is not None:
             for turn in self.turns:
                 for message in turn["messages"]:
-                    if message["id"] == number:
+                    if message.get("id") == number:
                         message.pop("buttons", None)
+                        self.save(turn)
                         self.changed(turn)
                         return
 
     def clear(self, turn):
+        self.cleared = True
+        self.renamed = False
+        if self.history:
+            self.history.erase(self.uid, runtime=False)
         self.last_failure = None
         self.turns[:] = [turn]
         self.replays.clear()
@@ -130,10 +162,10 @@ class Chat:
             self.on_clear(str(self.uid))
         self.menus.clear()
         self.title = "Новый чат"
-        self.emit("snapshot", {**self.info(), "turns": self.turns})
+        self.emit("snapshot", {**self.info(), "turns": self.turns, "cleared": True})
 
     def submit(self, dispatcher, drafts, text, model, mask, button=None):
-        number = next(self.ids)
+        number = self.allocate()
         message = self.message(number, text)
         if button:
             menu, value = button
@@ -147,17 +179,24 @@ class Chat:
             update = Update(update_id=number, message=message)
         turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
                 "preview": "", "messages": [], "steps": []}
+        if self.cleared:
+            self.turns.clear()
+            self.cleared = False
+            self.emit("snapshot", {**self.info(), "turns": []})
+        previous = None
         if self.last_failure:
             previous = self.last_failure[1].turn
             previous.pop("retryable", None)
             self.changed(previous)
             self.last_failure = None
         self.turns.append(turn)
-        if len(self.turns) == 1:
+        if len(self.turns) == 1 and not self.renamed:
             self.title = text[:48]
-        self.changed(turn)
+        self.last_at = now_ms()
         command = text.split(maxsplit=1)[0].partition("@")[0].lower()
         active = Experiment(self, turn, drafts, mask, mirror=command == "/mirror")
+        self.save(*([previous, turn] if previous else [turn]))
+        self.changed(turn)
         return self._start(dispatcher, update, active)
 
     def retry(self, dispatcher, number):
@@ -180,6 +219,7 @@ class Chat:
         active.is_retry = True
         active.retry_prepared = old.retry_prepared
         active.saved_mood = old.saved_mood
+        self.save(turn)
         self.changed(turn)
         self._start(dispatcher, update, active)
         return True
@@ -207,7 +247,7 @@ class Chat:
             raise
         except Exception:
             turn["status"] = "ошибка"
-            turn["messages"].append({"id": next(self.ids), "text": "Не удалось обработать сообщение."})
+            turn["messages"].append({"id": self.allocate(), "text": "Не удалось обработать сообщение."})
         finally:
             if (turn["status"] == "ошибка" and turn["steps"] and self.turns[-1] is turn
                     and (active.retry_prepared or update.callback_query or turn["input"].startswith("/"))):
@@ -215,5 +255,12 @@ class Chat:
                 self.last_failure = (update, active)
             if turn["status"] == "готово" and any(s["status"] == "ошибка" for s in turn["steps"]):
                 turn["status"] = "ошибка шага"
-            self.changed(turn)
             model_context.experiment.reset(token)
+            if any(item is turn for item in self.turns):
+                try:
+                    self.save(turn, checkpoint=True)
+                except (OSError, sqlite3.Error):
+                    logging.exception("Ошибка записи истории веб-чата")
+                    self.emit("warning", "Последний ответ не сохранён. Проверь свободное место на диске стенда.")
+                self.changed(turn)
+                self.emit("info", self.info())
