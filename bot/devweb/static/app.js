@@ -134,7 +134,7 @@ function inputs() {
       option.dataset.fixed = "1";
       mask.add(option);
     }
-    option.textContent = cmd === "/miniature" ? "Миниатюра" : "Без маски";
+    option.textContent = cmd === "/telo" ? "Миниатюра" : "Без маски";
     mask.value = "fixed";
   } else if (option) {
     option.remove();

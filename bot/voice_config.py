@@ -19,7 +19,6 @@ STEPS = {
     "process": ("Наблюдения о человеке", "analysis/process.md", 0.2),
     "reaction": ("Реакция Лизы", "dialogue/reaction.md", 0.5),
     "ask": ("Вопрос Лизы", "dialogue/ask.md", 0.8),
-    "telo": ("Образ состояния", "dialogue/telo.md", 0.6),
     "miniature": ("Миниатюра и семь образцов", "diary/miniature.md", 0.85),
     "communication": ("Пожелания к общению", "analysis/communication.md", 0.2),
     "about": ("Накопленный профиль", "analysis/about.md", 0.3),
@@ -37,17 +36,20 @@ SHARED = {
 GROUPS = {
     "Запись": ["mood", "select_mask", "process", "reaction"],
     "/ask": ["select_mask", "ask"],
-    "/miniature": ["miniature"],
-    "/telo": ["telo"],
-    "/mirror": ["communication", "about", "diary-entry", "diary-links", "diary-mirror"],
+    "/telo": ["miniature"],
+    "/mylouvre": [], "/whereismylouvre": [],
+    "/mirror": ["communication", "diary-entry", "diary-links", "mood", "about", "diary-mirror"],
     "/pebble": [], "/start": [], "/help": [], "/leta": [],
 }
 EXTRA_FILES = {
-    "Запись": list(SHARED), "/ask": list(SHARED), "/telo": ["core/lisa.md"],
+    "Запись": list(SHARED), "/ask": list(SHARED),
     "/mirror": ["core/base.md", "core/lisa.md"],
 }
 PROMPTS = {**SHARED, **{path: label for label, path, _ in STEPS.values()}}
-
+RETIRED_STEPS = {
+    "communication-review": "analysis/communication-review.md",
+    "telo": "dialogue/telo.md",
+}
 
 
 BUILTINS = {
@@ -137,6 +139,8 @@ def check_speech(rules):
 
 class Edition(Strict):
     format: Literal[1] = 1
+    mood_enabled: bool = True
+    speech_enabled: bool = True
     prompts: dict[str, Text]
     temperatures: dict[str, Temp]
     traits: dict[str, int] = Field(default_factory=lambda: dict.fromkeys(TRAITS, 3))
@@ -150,10 +154,9 @@ class Edition(Strict):
         # Поддерживаем опубликованные файлы и снимки SQLite без перезаписи их истории.
         if isinstance(data, dict):
             data = dict(data)
-            for field, key in (("prompts", "analysis/communication-review.md"),
-                               ("temperatures", "communication-review")):
-                if isinstance(data.get(field), dict) and key in data[field]:
-                    data[field] = {k: v for k, v in data[field].items() if k != key}
+            for field, keys in (("prompts", RETIRED_STEPS.values()), ("temperatures", RETIRED_STEPS)):
+                if isinstance(data.get(field), dict):
+                    data[field] = {k: v for k, v in data[field].items() if k not in keys}
         return data
 
     @model_validator(mode="after")
@@ -174,8 +177,8 @@ class Edition(Strict):
                 raise ValueError("Текст встроенной маски расходится с промптом.")
             if mask.auto and not mask.rules.strip():
                 raise ValueError("Опишите условия автовыбора.")
-            check_speech(self.speech_rules("reaction", key))
-            check_speech(self.speech_rules("ask", key))
+            check_speech(self._configured_speech("reaction", key))
+            check_speech(self._configured_speech("ask", key))
         if any(ex.mask not in self.masks for ex in self.examples):
             raise ValueError("Пример относится к неизвестной маске.")
         if len({ex.id for ex in self.examples}) != len(self.examples):
@@ -203,6 +206,9 @@ class Edition(Strict):
         return text + "\nПриоритетный каталог. Выбирай только из этих mask, игнорируя недоступные варианты:\n" + catalog
 
     def speech_rules(self, task, mask):
+        return self._configured_speech(task, mask) if self.speech_enabled else {}
+
+    def _configured_speech(self, task, mask):
         persona = self.masks[mask]
         local = dict(persona.speech)
         if persona.reaction_length_only and task == "ask":

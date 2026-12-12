@@ -9,6 +9,7 @@ from aiogram.types import Message
 
 from . import (
     about,
+    model_context,
     mood_file,
     moods,
     request_runtime,
@@ -79,30 +80,31 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
     )
     transcript = current.render_transcript()
     classified: dict | None = None
-    try:
-        if moods.event_already_logged(raw_event_id):
-            if current.mood_trajectory:
-                classified = moods.normalize_per_msg(current.mood_trajectory[-1])
-        else:
-            classified = await classify_mood(
-                text,
-                about.render_for_prompt(),
-                session_context=transcript,
-            )
-            request_runtime.check()
-            if classified is not None:
-                current.record_mood(classified)
-                mood_vector = moods.session_mood(current.mood_trajectory, mood_file.baseline())
-                mood_file.set_current(mood_vector, source_at=event.get("ts"))
-                moods.log_turn(
-                    mood_vector,
-                    raw_event_id=raw_event_id,
-                    session_id=current.id,
-                    q_num=q_num,
-                    at=event.get("ts"),
+    if model_context.edition().mood_enabled:
+        try:
+            if moods.event_already_logged(raw_event_id):
+                if current.mood_trajectory:
+                    classified = moods.normalize_per_msg(current.mood_trajectory[-1])
+            else:
+                classified = await classify_mood(
+                    text,
+                    about.render_for_prompt(),
+                    session_context=transcript,
                 )
-    except Exception:
-        log.warning("mood recovery unavailable uid=%s; previous mood retained", uid)
+                request_runtime.check()
+                if classified is not None:
+                    current.record_mood(classified)
+                    mood_vector = moods.session_mood(current.mood_trajectory, mood_file.baseline())
+                    mood_file.set_current(mood_vector, source_at=event.get("ts"))
+                    moods.log_turn(
+                        mood_vector,
+                        raw_event_id=raw_event_id,
+                        session_id=current.id,
+                        q_num=q_num,
+                        at=event.get("ts"),
+                    )
+        except Exception:
+            log.warning("mood recovery unavailable uid=%s; previous mood retained", uid)
     try:
         decision = await voice_service.for_pending(
             message=text, transcript=transcript, mood=classified,

@@ -34,6 +34,8 @@ function inspect(turn, source, shared=[]) {
     parts.push(details("Состав промпта",...sections));
   }
   parts.push(title("Шаги обработки"));
+  if (stepList.length) parts.push(note(stepList.map(step=>step.label).join(" → ")));
+  if (active?.sections) parts.push(note("Инструкция · " + Object.keys(active.sections).join(" → ")));
   parts.push(...stepList.map(inspectorStep));
   if (turn.answer || (source && turn.task && turn.status === "готово")) parts.push(bottom(turn,source));
   modal("Инспектор",...parts);
@@ -58,12 +60,29 @@ function inspectorStep(step) {
   }
   if (step.system != null) {
     const prompt = details("Системный промпт",pre(step.system));
-    if (step.task) prompt.append(button("Редактировать промпт", () => {
-      close(); return ui.go("editor",{path:ui.data.steps[step.task][1]});
+    const path = ui.data.steps[step.task]?.[1];
+    if (path) prompt.append(button("Редактировать промпт", () => {
+      close(); return ui.go("editor",{path});
     }));
     section.append(prompt);
   }
-  if (step.input != null) section.append(details("Данные запроса",pre(step.input)));
+  if (step.input != null) {
+    const input = details("Данные запроса",pre(step.input));
+    if (step.task === "miniature" && step.system?.includes("garden_weather")) {
+      const source = el("a", "link", "Open-Meteo");
+      const license = el("a", "link", "CC BY 4.0");
+      source.href = "https://open-meteo.com/";
+      license.href = "https://creativecommons.org/licenses/by/4.0/";
+      for (const link of [source, license]) {
+        link.target = "_blank";
+        link.rel = "noreferrer";
+      }
+      const credit = note("Погода в саду по данным ");
+      credit.append(source, " · ", license, ". Коды погоды переведены на русский.");
+      input.append(credit);
+    }
+    section.append(input);
+  }
   const info = [step.provider,step.model,step.temperature != null ? "t = " + step.temperature : "",
     step.ms != null ? step.ms + " мс" : "",step.tokens != null ? step.tokens + " ток." : "",
     step.http ? "HTTP "+step.http : "",step.request_id || "",step.cost != null ? "Стоимость " + step.cost : "",step.prompt_hash].filter(Boolean);
@@ -140,7 +159,7 @@ function configBox(opts, index=0, testing=false) {
   const mask = select(masks(), opts.mask || "lunar");
   const temp = input(opts.temperature,"По настройкам","number");
   temp.min=0; temp.max=2; temp.step=.01;
-  let traits, active;
+  let traits, active, moodEnabled = ui.data.mood_enabled;
   const traitsBox = group("");
   const main = [field("Модель",modelName),field("Маска",mask)];
   const extra = [field("Температура",temp),field("Версия",version)];
@@ -168,10 +187,12 @@ function configBox(opts, index=0, testing=false) {
     traits = structuredClone(specific?.traits || data.traits);
     traitsBox.replaceChildren(scales(traits));
     active = id;
+    moodEnabled = data.mood_enabled;
+    content.dispatchEvent(new Event("versionchange"));
   }
   version.onchange = () => refresh().catch(err=>ui.notice(err.message));
   const ready = refresh(opts);
-  return {content,ready, value:() => {
+  return {content,ready, reactionCalls:() => moodEnabled ? 3 : 2, value:() => {
     validate(content);
     if (active !== Number(version.value)) throw Error("Дождись загрузки версии.");
     return {mask:mask.value,model:modelName.value,revision:active,temperature:temp.value === "" ? null : Number(temp.value),traits};
@@ -277,7 +298,7 @@ export async function arena(body, opts={}) {
   form.append(row(button(opts.single ? "Повторить ответ" : "Сравнить ответы", start, "primary"),
     opts.source ? button("Другой запрос",()=>ui.go("arena")) : null));
   body.append(note(opts.source ? "Используется контекст на момент исходного ответа. Дневник не изменится." :
-    "Анализ выполняется один раз моделью A. Варианты получают одинаковые данные."),form,result);
+    "Модель A готовит общий анализ один раз. Если в A настроение выключено, оценки не будет у всех вариантов. Версии с выключенной оценкой её не получают."),form,result);
   if (opts.single) await start();
   else if (lastArena && !Object.keys(opts).length) {
     if (lastArena.status === "выполняется") bind(lastArena); else draw(lastArena);
@@ -384,9 +405,10 @@ export async function tests(body) {
   const selected = [], checklist = group("case-list"), count = note(""), form = el("fieldset");
   const summary = () => {
     const chosen = selected.filter(s=>s.control.checked);
-    const calls = chosen.reduce((n,item)=>n+(item.data.task==="ask" ? 1 : 3),0);
+    const calls = chosen.reduce((n,item)=>n+(item.data.task==="ask" ? 1 : box.reactionCalls()),0);
     count.textContent = "Выбрано " + chosen.length + " из " + selected.length + " · Запросов к API без повторов — " + calls;
   };
+  box.content.addEventListener("versionchange",summary);
   for (const category of new Set(cases.map(c=>c.group))) {
     const items = cases.filter(c=>c.group===category).map(c=>{
       const [label,control] = checkbox((c.task==="ask" ? "/ask · " : "") + c.input,true);

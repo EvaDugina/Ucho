@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import json
+import re
 import secrets
 import shutil
 import zlib
@@ -87,6 +89,35 @@ async def prepare(case, selection, steps):
     raise ValueError("Не удалось подготовить контекст.")
 
 
+def replay_input(snapshot, edition):
+    """Убрать оценки из замороженного ввода, в том числе из архивов старых версий."""
+    if edition.mood_enabled:
+        return snapshot["messages"]
+
+    def redact(match):
+        prefix, label, body = match.groups()
+        if label == "PROFILE_CONTEXT":
+            # current.md дописывается после профиля, иногда без самого профиля.
+            body = re.split(r"(?:^|\n)---\nanalyzed_at:", body, maxsplit=1)[0]
+            if not body:
+                return ""
+        else:
+            analysis = json.loads(body)
+            analysis.pop("current_mood", None)
+            body = json.dumps(analysis, ensure_ascii=False)
+        return prefix + llm._fence_user(body, label)
+
+    # Разделители внутри пользовательского текста экранированы при сборке запроса.
+    result = []
+    for message in snapshot["messages"]:
+        text = re.sub(r"\n\ncurrent_mood — [^\n]*\n<<<CURRENT_MOOD\n.*?\nCURRENT_MOOD>>>",
+                      "", message["content"], flags=re.S)
+        text = re.sub(r"(\n\nprofile_context — [^\n]*\n|)<<<(PROFILE_CONTEXT|CURRENT_MESSAGE_ANALYSIS)\n(.*?)\n\2>>>",
+                      redact, text, flags=re.S)
+        result.append({**message, "content": text})
+    return result
+
+
 async def generate(snapshot, selection, turn, notify):
     snap, item = selection
     async with isolated() as chat:
@@ -99,7 +130,8 @@ async def generate(snapshot, selection, turn, notify):
         token = model_context.experiment.set(engine)
         try:
             task = snapshot["task"]
-            messages = [{"role": "system", "content": llm._system(task, item["mask"])}, *snapshot["messages"]]
+            messages = [{"role": "system", "content": llm._system(task, item["mask"])},
+                        *replay_input(snapshot, snap.edition)]
             data = await llm.generate_json(task, messages, .8 if task == "ask" else .5)
             if task == "ask":
                 turn.update(answer=data["question"], domain=snapshot["domain"] or data["domain"])

@@ -119,34 +119,34 @@ async def process_probe_answer(
     await request_runtime.start_waiting()
 
     session_context = session_context_snapshot or current.render_transcript()
-    mood_vec: dict | None = None
     per_message: dict | None = None
-    experiment = model_context.experiment.get()
-    cached = getattr(experiment, "saved_mood", None)
-    try:
-        per_message = cached if cached is not None else await classify_mood(
-            text,
-            about.render_for_prompt(),
-            session_context=session_context,
-        )
-        request_runtime.check()
-        if per_message is not None and cached is None:
-            current.record_mood(per_message)
-            mood_vec = moods.session_mood(current.mood_trajectory, mood_file.baseline())
-            mood_file.set_current(mood_vec, source_at=event.get("ts"))
-            moods.log_turn(
-                mood_vec,
-                raw_event_id=str(event["event_id"]),
-                session_id=current.id,
-                q_num=active_q_num,
-                at=event.get("ts"),
+    if model_context.edition().mood_enabled:
+        experiment = model_context.experiment.get()
+        cached = getattr(experiment, "saved_mood", None)
+        try:
+            per_message = cached if cached is not None else await classify_mood(
+                text,
+                about.render_for_prompt(),
+                session_context=session_context,
             )
-            if experiment:
-                experiment.saved_mood = per_message
-    except LLMUnavailable:
-        raise
-    except Exception:
-        log.exception("mood detection failed (non-fatal)")
+            request_runtime.check()
+            if per_message is not None and cached is None:
+                current.record_mood(per_message)
+                mood_vec = moods.session_mood(current.mood_trajectory, mood_file.baseline())
+                mood_file.set_current(mood_vec, source_at=event.get("ts"))
+                moods.log_turn(
+                    mood_vec,
+                    raw_event_id=str(event["event_id"]),
+                    session_id=current.id,
+                    q_num=active_q_num,
+                    at=event.get("ts"),
+                )
+                if experiment:
+                    experiment.saved_mood = per_message
+        except LLMUnavailable:
+            raise
+        except Exception:
+            log.exception("mood detection failed (non-fatal)")
 
     decision = await voice_service.for_pending(
         message=text, transcript=session_context, mood=per_message,

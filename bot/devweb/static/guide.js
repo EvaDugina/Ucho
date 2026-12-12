@@ -9,17 +9,15 @@ const exampleReplies = [
   ["Lunar","Иногда мне кажется, что в завтрашнем дне мы оставляем себе чуть больше надежды, чем нашли сегодня."],
   ["Observer","Ты уже назвал это привычкой словом «опять»."],
 ];
-const commands = {
-  ask:"/ask о планах на выходные", miniature:"/miniature", telo:"/telo",
-  mirror:"/mirror", pebble:"/pebble", start:"/start", help:"/help", leta:"/leta"
-};
 const paragraph = text=>el("p","",text);
 const line = (key,value)=>group("guide-line",el("b","",key),paragraph(value));
 const display = v=>Array.isArray(v) ? v.join(" · ") : String(v);
 function live(id) {
   const d=ui.data, box=group("live-guide");
-  if(id==="commands") for(const [cmd,caption] of Object.entries(ui.studio.commands))
-    box.append(line(commands[cmd] || "/"+cmd,caption));
+  if(id==="commands") for(const [cmd,caption] of Object.entries(ui.studio.commands)) {
+    const example = cmd === "ask" ? " о планах на выходные" : "";
+    box.append(line("/" + cmd + example,caption));
+  }
   if(id==="models"){
     box.append(title("Модели · "+ui.studio.provider),...Object.values(ui.studio.models).map(paragraph),title("Температуры шагов"));
     for(const [k,[label,,base]] of Object.entries(d.steps)) box.append(line(label,d.temperatures[k]??base));
@@ -34,6 +32,8 @@ function live(id) {
         paragraph(m.description),line("Условия",m.rules||"Не заданы"),line("Температура",m.temperature??"Из шага"),...rules,pre(m.text)));
     }
   }
+  if(id==="mood") box.append(line("Анализ настроения", d.mood_enabled ? "Включён" : "Выключен"));
+  if(id==="speech") box.append(line("Речевые привычки", d.speech_enabled ? "Включены" : "Выключены"));
   if(id==="speech") for(const [k,[label,type]] of Object.entries(d.fields)) {
     const options=Array.isArray(type)?type.join(" · "):type==="list"?"По одной строке, до 1000 символов":"От 1 до 100";
     box.append(group("guide-line",el("b","",label),paragraph(speechHints[k]),note(options),

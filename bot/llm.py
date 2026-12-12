@@ -163,7 +163,7 @@ def _session_context_block(session_context: str) -> str:
 
 def _profile_context_block() -> str:
     portrait = about.render_for_prompt()
-    mood = mood_file.render_for_prompt()
+    mood = mood_file.render_for_prompt() if model_context.edition().mood_enabled else ""
     body = "\n".join(part for part in (portrait, mood) if part).strip()
     if not body:
         return ""
@@ -199,7 +199,6 @@ _TASK_ROUTES: dict[str, tuple[str, tuple[str, ...]]] = {
     "about": (LLM_MODEL_ABOUT, LLM_FALLBACK_ABOUT),
     "mirror": (LLM_MODEL_ABOUT, LLM_FALLBACK_ABOUT),
     "margins": (LLM_MODEL_ASK, LLM_FALLBACK_ASK),
-    "telo": (LLM_MODEL_ASK, LLM_FALLBACK_ASK),
     "communication": (LLM_MODEL_PROCESS, LLM_FALLBACK_PROCESS),
     "select_mask": (LLM_MODEL_PROCESS, LLM_FALLBACK_PROCESS),
 }
@@ -297,21 +296,14 @@ async def generate_json(task: str, messages: list[dict], temperature: float, *, 
 
 async def diary_json(prompt: str, payload: dict, *, page: int | None = None) -> dict:
     instruction = _read_prompt(f"diary/{prompt}.md")
+    if prompt == "miniature" and "garden_weather" in payload:
+        # Дополнение действует и для ранее опубликованных редакций голоса.
+        instruction += "\n\n" + _read_prompt("diary/garden-weather.md")
     return await generate_json(prompt, [
         {"role": "system", "content": instruction},
         {"role": "user", "content": _fence_user(json.dumps(payload, ensure_ascii=False), "DATA")},
     ], temperature=model_context.edition().temperatures.get(prompt, 0.85 if prompt == "miniature" else 0.2),
        page=page)
-
-
-async def telo(entry: str) -> str:
-    data = await generate_json("telo", [
-        {"role": "system", "content": _read_prompt("core/lisa.md") + "\n\n" + _read_prompt("dialogue/telo.md")},
-        {"role": "user", "content": _fence_user(entry, "ENTRY")},
-    ], temperature=model_context.edition().temperatures.get("telo", 0.6))
-    if data["text"] is None:
-        return "Я прислушалась и пока не уловила ясного ощущения."
-    return data["text"]
 
 
 async def ask_next(
@@ -347,7 +339,7 @@ async def select_mask(
 ) -> MaskProposal:
     context = json.dumps({
         "mode": mode, "current_mask": current,
-        "current_message_mood": mood,
+        **({"current_message_mood": mood} if model_context.edition().mood_enabled else {}),
         "task_context": task_context or {},
     }, ensure_ascii=False)
     user = "\n\n".join((
@@ -393,7 +385,8 @@ async def process_answer(
     # Служебное решение о голосе не является свидетельством о личности человека.
     metadata = {key: value for key, value in (metadata or {}).items() if key != "voice"}
     current_mood = None
-    if mood is not None:
+    with_mood = model_context.edition().mood_enabled
+    if with_mood and mood is not None:
         try:
             current_mood = moods.normalize_per_msg(mood)
         except ValueError:
@@ -408,7 +401,7 @@ async def process_answer(
             "answer:\n" + _fence_user(answer, "USER_ANSWER"),
             "current_mood — уже определённое состояние текущего сообщения, "
             "не свидетельство о характере:\n"
-            + _fence_user(json.dumps(current_mood, ensure_ascii=False), "CURRENT_MOOD"),
+            + _fence_user(json.dumps(current_mood, ensure_ascii=False), "CURRENT_MOOD") if with_mood else "",
             f"domain_hint: {domain_hint or 'any'}",
             (
                 "source_metadata:\n"
@@ -430,7 +423,7 @@ async def process_answer(
     )
     deltas = analysis["personality_delta"]
     analysis_context = json.dumps(
-        {"current_mood": current_mood, "personality_delta": [
+        {**({"current_mood": current_mood} if with_mood else {}), "personality_delta": [
             {**d, "summary": d["summary"][:800], "quote": d["quote"][:800]} for d in deltas[:6]
         ]},
         ensure_ascii=False,
@@ -458,6 +451,8 @@ async def classify_mood(
     portrait: str = "",
     session_context: str = "",
 ) -> dict | None:
+    if not model_context.edition().mood_enabled:
+        return None
     system = _read_prompt("analysis/mood.md").replace("{qualities}", ", ".join(moods.QUALITIES))
     user = "\n\n".join(
         part

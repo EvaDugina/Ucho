@@ -18,8 +18,9 @@ from bot.errors import LLMError
 def test_exact_command_list_and_removed_handlers_absent():
     assert [item.command for item in commands.BOT_COMMANDS] == [
         "pebble",
-        "miniature",
         "telo",
+        "mylouvre",
+        "whereismylouvre",
         "ask",
         "mirror",
         "leta",
@@ -90,6 +91,7 @@ async def test_start_registers_commands_and_sends_mirror_photo():
 def test_help_matches_telegram_menu():
     message = SimpleNamespace(answer=AsyncMock())
     asyncio.run(handlers.cmd_help(message))
+    assert "https://open-meteo.com/" in message.answer.await_args.args[0]
     assert set(re.findall(r"^/([a-z]+) ", message.answer.await_args.args[0], re.M)) == {
         item.command for item in commands.BOT_COMMANDS
     }
@@ -123,21 +125,18 @@ async def test_pebble_sends_only_text(dispatcher, monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("name,generator,example", [
-    ("miniature", "margin", "Белый налив."),
-    ("telo", "body_reply", "На кухне тихо распахнулась форточка."),
-])
-async def test_manual_replies_only_reach_private_owner(dispatcher, as_user, monkeypatch, name, generator, example):
+async def test_telo_only_sends_miniatures_to_private_owner(dispatcher, as_user, monkeypatch):
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
+    example = "Белый налив."
     generate = AsyncMock(side_effect=[example, LLMError("generation failed")])
-    monkeypatch.setattr(handlers.diary_delivery, generator, generate)
+    monkeypatch.setattr(handlers.diary_delivery, "margin", generate)
     request = AsyncMock(return_value=SimpleNamespace(message_id=50))
     bot = Bot("1:test", session=request)
 
     async def command(uid, chat_type, chat_id, message_id):
         update = Update.model_validate({"update_id": message_id, "message": {
             "message_id": message_id, "date": 10, "chat": {"id": chat_id, "type": chat_type},
-            "from": {"id": uid, "first_name": "Автор", "is_bot": False}, "text": "/" + name,
+            "from": {"id": uid, "first_name": "Автор", "is_bot": False}, "text": "/telo",
         }})
         await dispatcher.feed_update(bot, update)
 
@@ -147,12 +146,14 @@ async def test_manual_replies_only_reach_private_owner(dispatcher, as_user, monk
     request.assert_not_awaited()
 
     await command(as_user, "private", as_user, 3)
+    generate.assert_awaited_once_with([])
     assert request.await_count == 3  # временная реплика, удаление, ответ
     reply = request.await_args.args[1]
     assert isinstance(reply, SendMessage) and reply.text == example and reply.chat_id == as_user
     path = userctx.user_root() / "_diary_delivery.json"
     before = path.read_bytes()
     await command(as_user, "private", as_user, 4)
+    generate.assert_awaited_with([example])
     assert request.await_args.args[1].text == LLMError("generation failed").user_message
     assert path.read_bytes() == before
     assert list(vault.sessions_dir().iterdir()) == []
@@ -160,6 +161,7 @@ async def test_manual_replies_only_reach_private_owner(dispatcher, as_user, monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("content", "expected"), [
+    ({"text": "/miniature"}, "Не знаю такой команды."),
     *[({"text": "/" + name + " текст"}, "Не знаю такой команды.") for name in ("ucho", "upload", "sea")],
     ({"document": {"file_id": "f", "file_unique_id": "u"}}, "Я принимаю только текст."),
     ({"document": {"file_id": "f", "file_unique_id": "u"}, "caption": "/upload"}, "Я принимаю только текст."),

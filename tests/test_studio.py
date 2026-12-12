@@ -36,18 +36,28 @@ def test_migration_versions_and_publication(tmp_path):
     assert Drafts(old).data == data and old.exists()
 
 
-def test_legacy_review_step_is_ignored_in_import_and_publication(tmp_path):
+def test_retired_steps_ignored_in_drafts_snapshots_and_publication(tmp_path):
     old = tmp_path / "settings.json"
-    removed = {"prompts": {"analysis/communication-review.md": "old"},
-               "temperatures": {"communication-review": .4}}
-    old.write_text(json.dumps(removed))
+    removed = {"prompts": {"analysis/communication-review.md": "old", "dialogue/telo.md": "Старый образ"},
+               "temperatures": {"communication-review": .4, "telo": .6}}
+    old.write_text(json.dumps({
+        "prompts": {**removed["prompts"], "diary/miniature.md": "Моя миниатюра"},
+        "temperatures": {**removed["temperatures"], "miniature": .73},
+    }))
     drafts = Drafts(old)
+    assert drafts.edition.prompts["diary/miniature.md"] == "Моя миниатюра\n"
+    assert drafts.edition.temperatures == {"miniature": .73}
+    assert removed["prompts"].keys().isdisjoint(drafts.edition.prompts)
     data = drafts.data
     for field, values in removed.items():
         data[field].update(values)
-    assert Edition.model_validate(data) == drafts.edition
-    assert "communication-review" not in drafts.edition.temperatures
-    assert "analysis/communication-review.md" not in drafts.edition.prompts
+    raw = json.dumps(data)
+    publication = tmp_path / "voice.json"
+    publication.write_text(raw)
+    assert load_project(publication) == drafts.edition
+    with drafts.db:
+        version = drafts.db.execute("INSERT INTO versions(data) VALUES(?)", (raw,)).lastrowid
+    assert drafts.snapshot(version).edition == drafts.edition
 
 
 def test_manual_and_auto_mask_policy():

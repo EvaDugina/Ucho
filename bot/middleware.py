@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 
 from aiogram import BaseMiddleware
-from aiogram.enums import ChatType
+from aiogram.enums import ChatType, ContentType
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from . import model_context, userctx, users
@@ -35,6 +35,10 @@ class AccessMiddleware(BaseMiddleware):
             return
         userctx.set_user(uid)
         if isinstance(event, Message):
+            # У venue тоже есть location. Принимаем только отдельную статическую точку.
+            if (experiment is None and event.content_type == ContentType.LOCATION
+                    and event.venue is None and event.caption is None and event.location.live_period is None):
+                return await handler(event, data)
             if event.text is None:
                 log.info(
                     "ignored non-text message: uid=%s kind=%s message_id=%s",

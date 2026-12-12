@@ -441,7 +441,9 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None)
             "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     app.on_response_prepare.append(headers)
-    for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js", "controls.js", "guide.js", "articles.js", "help.js", "studio.css", "guide.css", "start-mirror.png", "icons.svg"):
+    for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js",
+                 "controls.js", "guide.js", "articles.js", "help.js", "studio.css", "guide.css",
+                 "prompt-map.js", "prompt-map.css", "start-mirror.png", "icons.svg"):
         app.router.add_get("/" + name, asset)
     app.add_routes([
         web.get("/api/provider", studio.provider),

@@ -14,6 +14,8 @@ import itertools
 import json
 import os
 import tempfile
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 os.environ["TELEGRAM_BOT_TOKEN"] = "1:offline"
 os.environ.setdefault("OWNER_TELEGRAM_ID", "1")
@@ -56,6 +58,27 @@ def offline_mask_selector(monkeypatch):
         return MaskProposal(mask="lunar", reason="insufficient_context", evidence="")
 
     monkeypatch.setattr(voice_service, "select_mask", select)
+
+
+@pytest.fixture(autouse=True)
+def weather_http(monkeypatch):
+    """Имитируем только HTTP-транспорт погоды, включая запросы из тестовой студии."""
+    from bot.services import garden_weather
+
+    data = {"latitude": 59.9375, "longitude": 30.3125, "current_units": {
+        "temperature_2m": "°C", "apparent_temperature": "°C", "precipitation": "mm", "wind_speed_10m": "m/s",
+    }, "current": {
+        "time": "2026-12-12T17:15", "is_day": 0, "weather_code": 71,
+        "temperature_2m": -2.4, "apparent_temperature": -7.1, "precipitation": 0.1,
+        "wind_speed_10m": 3.2,
+    }}
+    response = SimpleNamespace(status=200, json=AsyncMock(return_value=data))
+    client = MagicMock()
+    client.get.return_value.__aenter__.return_value = response
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = client
+    monkeypatch.setattr(garden_weather, "ClientSession", factory)
+    return SimpleNamespace(factory=factory, get=client.get, response=response, data=data)
 
 
 @pytest.fixture

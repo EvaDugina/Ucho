@@ -1,6 +1,7 @@
 import {ui, $, el, group, title, row, grid, note, details, pre, button, field, input, select,
   checkbox, advanced, validate, modal, close, edition, masks, versions, update, save, scales, maskText, versionDiff} from "./controls.js";
 import {speechHints} from "./help.js";
+import {promptMap} from "./prompt-map.js";
 import {historyPage} from "./history.js";
 import {arena, preferences, tests} from "./lab.js";
 
@@ -9,12 +10,13 @@ function identifier() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), x=>x.toString(16).padStart(2,"0")).join("");
 }
 const names = {
+  composition:"Состав запроса",
   history:"История", character:"Характер", masks:"Маски", speech:"Речевые привычки",
   preferences:"Предпочтения", versions:"Версии", publish:"Публикация", arena:"Сравнение", tests:"Тестирование"
 };
 export async function page(name, opts = {}) {
   const body = group("page-body");
-  $("content").className = ["arena","tests"].includes(name) ? "wide" : "";
+  $("content").className = ["arena","tests","composition"].includes(name) ? "wide" : "";
   $("content").replaceChildren(group("spread heading", el("h1","",names[name]),
     button("В чат", () => ui.go("workspace"), "link")), body);
   if (name === "history") return historyPage(body);
@@ -24,9 +26,21 @@ export async function page(name, opts = {}) {
   if (name === "versions") return history(body);
   if (name === "publish") return publication(body);
   const config = edition();
+  if (name === "composition") {
+    const submit = button("Сохранить версию", async () => {
+      const switches = body.querySelectorAll('[role="switch"]');
+      for (const input of switches) input.disabled = true;
+      try { await save(config, names[name]); }
+      finally { for (const input of switches) input.disabled = false; }
+    }, "primary");
+    body.append(promptMap(config, () => {ui.dirty = true;}, submit));
+    return;
+  }
   body.oninput = () => { ui.dirty = true; };
   if (name === "masks") return maskEditor(body, config, opts.key);
   if (name === "speech") {
+    body.append(row(note(config.speech_enabled ? "Речевые привычки включены." : "Правила сохранены и выключены."),
+      button("Изменить в разделе «Состав запроса»", () => ui.go("composition"), "link")));
     const editor = speechEditor(config.speech);
     if (opts.phrase) {
       editor.querySelector("details").open = true;
@@ -233,7 +247,9 @@ function maskEditor(body, config, key="solar") {
     row(activeLabel),
     advanced("Тонкая настройка маски",grid(field("Температура",temp,{origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),autoLabel),
       field("Условия автовыбора",rules),field("Промпт маски",text),
-      title("Свои речевые привычки"),scopeLabel,speechEditor(m.speech,key),
+      title("Свои речевые привычки"),
+      ...(config.speech_enabled ? [] : [note("Речевые привычки выключены в разделе «Состав запроса».")]),
+      scopeLabel,speechEditor(m.speech,key),
       details("Эталонные примеры",examples,addExample)),tools);
   body.replaceChildren(tabs,editor);
 }
@@ -300,6 +316,8 @@ async function publication(body) {
   const preview = await ui.api("publication");
   const data = preview.edition, report = preview.report;
   body.append(note("Версия v" + ui.data.revision + " будет записана в prompts/published/voice.json. Telegram получит её после следующего деплоя через Git."),
+    note("Анализ настроения " + (data.mood_enabled ? "включён" : "выключен") +
+      " · Речевые привычки " + (data.speech_enabled ? "включены" : "выключены")),
     title("Последняя проверка"),note(report ? report.status + " · пройдено " + report.passed + " из " + report.total : "Для этой версии ещё нет отчёта."),
     title("Изменения относительно проекта"), versionDiff(preview.diff),
     title("Эталонные примеры · " + data.examples.length));

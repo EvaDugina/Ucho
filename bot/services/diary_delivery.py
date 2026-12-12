@@ -1,4 +1,4 @@
-"""Плановые отправки, миниатюры и отклики Лизы через образ места."""
+"""Плановые отправки, миниатюры и разбор дневника по команде."""
 from __future__ import annotations
 
 import json
@@ -14,7 +14,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from .. import diary, llm, request_runtime, session, telegram_ids, userctx, vault
 from ..atomic import atomic_write_json
 from ..config import OWNER_TELEGRAM_ID
-from ..validation import authored_text
+from . import garden_weather
 from .session_messages import split_for_telegram
 
 _completed_snapshot: tuple | None = None
@@ -26,7 +26,12 @@ def next_margin(day: date) -> str:
 
 
 async def margin(recent: list[str]) -> str:
-    data = await llm.diary_json("miniature", {"recent": [text[:1000] for text in recent[-7:]]})
+    payload: dict = {"recent": [text[:1000] for text in recent[-7:]]}
+    weather = await garden_weather.current()
+    request_runtime.check()
+    if weather is not None:
+        payload["garden_weather"] = weather
+    data = await llm.diary_json("miniature", payload)
     return data["text"]
 
 
@@ -84,16 +89,8 @@ async def _send_slot(
     atomic_write_json(path, state)
 
 
-async def body_reply() -> str:
-    for entry in reversed(diary.entries()):
-        text = authored_text(entry["text"], entry.get("metadata"))
-        if text:
-            return await llm.telo(text)
-    return "Расскажи немного, как ты сейчас. Тогда я смогу прислушаться."
-
-
 async def send_manual_reply(
-    bot: Bot, uid: int, command_id: int, *, kind: Literal["margins", "telo", "mirror"],
+    bot: Bot, uid: int, command_id: int, *, kind: Literal["margins", "mirror"],
 ) -> None:
     async with session.lock_for(uid):
         path, state = _load_state()
@@ -105,8 +102,6 @@ async def send_manual_reply(
             await request_runtime.start_waiting()
             if kind == "mirror":
                 text = await diary.mirror()
-            elif kind == "telo":
-                text = await body_reply()
             else:
                 text = await margin(_recent_margins(state))
             request_runtime.check()

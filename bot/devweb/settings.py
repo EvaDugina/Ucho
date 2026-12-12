@@ -15,6 +15,7 @@ from ..voice_config import (
     GROUPS,
     PROMPTS,
     PUBLICATION,
+    RETIRED_STEPS,
     SPEECH,
     STEPS,
     TRAITS,
@@ -77,7 +78,7 @@ class Drafts:
             if path.exists():
                 old = json.loads(path.read_text("utf-8"))
                 for key, text in old["prompts"].items():
-                    if key != "analysis/communication-review.md":
+                    if key not in RETIRED_STEPS.values():
                         set_prompt(data, key, text)
                 data["temperatures"].update(old["temperatures"])
             self.commit(data, "Исходная версия")

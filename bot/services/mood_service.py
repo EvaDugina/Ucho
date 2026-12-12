@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime
 
-from .. import about, llm, mood_file, moods, request_runtime, session_log
+from .. import about, llm, model_context, mood_file, moods, request_runtime, session_log
 from ..atomic import atomic_write_text
 
 log = logging.getLogger(__name__)
@@ -21,7 +21,9 @@ def latest_source() -> dict | None:
 
 
 async def refresh_from_latest(*, at: datetime | None = None) -> str:
-    """updated / no_data / unavailable; не добавляет фиктивный ход в траекторию."""
+    """Обновить снимок без добавления фиктивного хода в траекторию."""
+    if not model_context.edition().mood_enabled:
+        return "disabled"
     event = latest_source()
     if event is None:
         return "no_data"

@@ -18,6 +18,6 @@ def edition():
 
 
 def read_prompt(path: str) -> str:
-    if path == "diary/diary-week.md":
+    if path in {"diary/diary-week.md", "diary/garden-weather.md"}:
         return original_prompt(path)
     return edition().prompts[path]

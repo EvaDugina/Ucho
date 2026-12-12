@@ -8,6 +8,30 @@ const $ = id => document.getElementById(id);
 export function setupEditor(close) {
   let catalog, group, path, step;
   let dirty = false, compareButton;
+  const promptText = $("prompt-text");
+  const autoSize = CSS.supports("field-sizing", "content");
+  function fitPrompt() {
+    if (autoSize || !promptText.clientWidth) return;
+    // При замере длинного текста сохраняем положение внешней прокрутки.
+    const editor = $("editor"), top = editor.scrollTop;
+    const borders = promptText.offsetHeight - promptText.clientHeight;
+    promptText.style.height = "0px";
+    promptText.style.height = (promptText.scrollHeight + borders) + "px";
+    editor.scrollTop = top;
+  }
+  function setPrompt(text) {
+    promptText.value = text;
+    fitPrompt();
+  }
+  if (!autoSize) {
+    promptText.addEventListener("input", fitPrompt);
+    let width;
+    new ResizeObserver(([entry]) => {
+      if (width === entry.contentRect.width) return;
+      width = entry.contentRect.width;
+      fitPrompt();
+    }).observe($("edit-fields"));
+  }
   const canLeave = () => !dirty || window.confirm("Оставить несохранённые изменения?");
   function showFile() {
     $("editor-extra").open=false;
@@ -28,7 +52,7 @@ export function setupEditor(close) {
     if (old !== catalog.prompts[path]) $("published-diff").append(versionDiff("- " + old + "\n+ " + catalog.prompts[path]));
     const related = Object.keys(catalog.groups).filter(name => catalog.shared[name]?.includes(path) || catalog.groups[name].includes(step));
     $("affected").textContent = related.join(" · ");
-    $("prompt-text").value = catalog.prompts[path] ?? catalog.base[path];
+    setPrompt(catalog.prompts[path] ?? catalog.base[path]);
     $("temp-field").hidden = !step;
     if (step) {
       $("temperature").value = catalog.temperatures[step] ?? catalog.steps[step][2];
@@ -60,18 +84,19 @@ export function setupEditor(close) {
       showFile();
     }
     showDiff();
+    $("editor").scrollTop = 0;
   }
   const hint = note("Обязательная подстановка  {qualities}");
   hint.id = "placeholder-hint";
   const diff = document.createElement("div");
   diff.id = "published-diff";
-  $("prompt-text").after(hint);
+  promptText.after(hint);
   $("editor-extra").append(diff,$("diff-panel"));
   $("save").after(button("Предпросмотр", async () => {
     const data = edition(catalog);
-    data.prompts[path] = $("prompt-text").value;
+    data.prompts[path] = promptText.value;
     const key = Object.keys(data.masks).find(k => path === "masks/lisa-" + k + ".md");
-    if (key) maskText(data, key, $("prompt-text").value);
+    if (key) maskText(data, key, promptText.value);
     if (["Запись", "/ask"].includes(group) && (!step || ["ask", "reaction"].includes(step))) {
       await preview(data, key || "lunar", group === "/ask" ? "ask" : "reaction");
     } else {
@@ -90,27 +115,27 @@ export function setupEditor(close) {
     modal("История промпта", note(catalog.labels[path]), ...versions.map(v =>
       details("v" + v.id + " · " + v.created + " UTC", pre(v.text),
         button("Подставить в редактор", () => {
-          $("prompt-text").value = v.text;
+          setPrompt(v.text);
           if (step) $("temperature").value = v.temperature ?? catalog.steps[step][2];
           dirty = true; $("save-status").textContent = "Есть изменения"; dismiss();
         }))));
   }));
   $("group").onchange = () => { if (canLeave()) showGroup(); else $("group").value = group; };
   $("file").onchange = () => { if (canLeave()) showFile(); else $("file").value = path; };
-  $("prompt-text").oninput = $("temperature").oninput = () => {
+  promptText.oninput = $("temperature").oninput = () => {
     $("temperature").dataset.origin="Изменено вручную";
     dirty = true;
     $("save-status").textContent = "Есть изменения";
   };
   $("restore").onclick = () => {
-    $("prompt-text").value = catalog.base[path];
+    setPrompt(catalog.base[path]);
     if (step) $("temperature").value = catalog.steps[step][2];
     dirty = true;
     $("save-status").textContent = "Исходные значения готовы к сохранению";
   };
   async function persist() {
     if(step && !$("temperature").reportValidity())return;
-    const payload = {path, text: $("prompt-text").value, revision: catalog.revision};
+    const payload = {path, text: promptText.value, revision: catalog.revision};
     if (step) payload.temperature = Number($("temperature").value);
     $("save").disabled = true;
     try {

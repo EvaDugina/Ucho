@@ -14,7 +14,8 @@ log = logging.getLogger(__name__)
 class RequestMiddleware(BaseMiddleware):
     async def __call__(self, handler, event, data):
         name = data["handler"].callback.__name__
-        if name in {"unknown_command", "unavailable_action"}:
+        # Точка завершает /mylouvre. Незапрошенная точка не должна отменять генерацию.
+        if name in {"unknown_command", "unavailable_action", "on_louvre_location"}:
             return await handler(event, data)
         prepare = None
         if isinstance(event, Message):

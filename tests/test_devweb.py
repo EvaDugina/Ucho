@@ -187,13 +187,46 @@ def test_drafts_survive_restart_and_diff_contains_only_changed_prompt(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_studio_switches_apply_to_next_message(as_user, tmp_path, monkeypatch):
+    drafts = Drafts(tmp_path / "drafts.json")
+    studio = Studio("key", drafts)
+    chat = Chat(as_user)
+    data = drafts.data
+    data.update(mood_enabled=False, speech_enabled=False)
+    data["speech"]["ban"] = ["Принято"]
+    drafts.commit(data)
+    calls = AsyncMock(side_effect=[reply({"personality_delta": []}), Fragments(['{"reaction":"Принято."}'])])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    turn = chat.submit(studio.dispatcher, drafts, "Пробная запись", DEFAULT_MODEL, "lunar")
+    await settle(chat)
+    assert turn["steps"][0]["label"] == "Выбрано вручную"
+    assert [s["task"] for s in turn["steps"][1:]] == ["process", "reaction"]
+    assert "Речь" not in turn["steps"][-1]["sections"]
+    assert not turn["checks"]["issues"]
+    assert calls.await_count == 2
+    await chat.bot.session.close()
+
+
+@pytest.mark.asyncio
 async def test_web_http_access_commands_sse_and_settings(tmp_path):
     async with TestClient(TestServer(create_app("testing", tmp_path / "drafts.json"))) as client:
-        assert "<title>Яблонная — чат с Лизой</title>" in await (await client.get("/")).text()
+        html = await (await client.get("/")).text()
+        assert "<title>Яблонная — чат с Лизой</title>" in html
+        assert 'data-panel="composition"' in html
+        assert html.count('data-command="/telo"') == 1 and "<code>/telo</code>" in html
+        assert "/miniature" not in html
+        for script in ("/app.js", "/guide.js", "/articles.js", "/prompt-map.js"):
+            response = await client.get(script)
+            assert response.status == 200
+            assert "/miniature" not in await response.text(), script
+        assert (await client.get("/prompt-map.css")).status == 200
         assert (await client.get("/api/catalog")).status == 401
         assert (await client.post("/api/login", json={"key": "testing"}, headers={"Origin": "http://elsewhere"})).status == 403
         assert (await client.post("/api/login", json={"key": "testing"})).status == 200
-        assert len((await (await client.get("/api/catalog")).json())["commands"]) == 8
+        commands = (await (await client.get("/api/catalog")).json())["commands"]
+        assert len(commands) == 9 and "miniature" not in commands
+        assert {"mylouvre", "whereismylouvre"} <= commands.keys()
+        assert commands["telo"] == "Получить миниатюру Лизы"
         chat = await (await client.post("/api/chats", json={})).json()
         url = "/api/chats/" + chat["id"]
         assert (await (await client.put(url + "/model", json={"model": list(MODELS)[1]})).json())["model"] == list(MODELS)[1]
@@ -207,6 +240,46 @@ async def test_web_http_access_commands_sse_and_settings(tmp_path):
                 pass
         response.close()
         assert (await client.put("/api/settings", json={"revision": "outdated"})).status == 409
+
+
+@pytest.mark.asyncio
+async def test_telo_uses_miniature_history_and_petersburg_weather(as_user, tmp_path, monkeypatch, weather_http):
+    studio = Studio("key", Drafts(tmp_path / "draft.json"))
+    groups = studio.drafts.view()["groups"]
+    assert groups["/telo"] == ["miniature"] and "/miniature" not in groups
+    assert groups["/mylouvre"] == groups["/whereismylouvre"] == []
+    chat = Chat(as_user)
+    path = userctx.user_root() / "_louvre.json"
+    path.write_text('{"latitude": 50.12, "longitude": 31.45}')
+    for command in ("/mylouvre", "/whereismylouvre"):
+        turn = chat.submit(studio.dispatcher, studio.drafts, command, DEFAULT_MODEL, None)
+        await settle(chat)
+        assert not turn["steps"] and "Telegram" in turn["messages"][0]["text"]
+        assert "Санкт-Петербурга" in turn["messages"][0]["text"]
+    assert json.loads(path.read_text())["latitude"] == 50.12
+    weather_http.get.assert_not_called()
+    texts = ["Запах липы.", "На снегу остался один след."]
+    calls = AsyncMock(side_effect=[reply({"text": text}) for text in texts])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    secret = "Я устала после работы."
+    for i, text in enumerate(texts):
+        if i:
+            session_log.append_required(session_id="initial", role="user", kind="note", text=secret)
+        turn = chat.submit(studio.dispatcher, studio.drafts, "/telo", DEFAULT_MODEL, None)
+        await settle(chat)
+        assert turn["voiceName"] == "Миниатюра" and turn["messages"][0]["text"] == text
+        step, = turn["steps"]
+        assert step["task"] == "miniature"
+        assert step["system"].startswith(studio.drafts.edition.prompts["diary/miniature.md"])
+        assert "garden_weather" in step["system"]
+        payload = step["input"][0]["content"].removeprefix("<<<DATA\n").removesuffix("\nDATA>>>")
+        data = json.loads(payload)
+        assert data.pop("garden_weather")["condition"] == "слабый снег"
+        assert data == {"recent": texts[:i]}
+        params = weather_http.get.call_args.kwargs["params"]
+        assert (params["latitude"], params["longitude"]) == ("59.94", "30.31")
+    assert calls.await_count == 2
+    assert [event["text"] for event in session_log.iter_events()] == [secret]
 
 
 @pytest.mark.asyncio

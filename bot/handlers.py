@@ -18,7 +18,10 @@ from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
+    KeyboardButton,
     Message,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
 )
 
 from . import (
@@ -39,6 +42,7 @@ from .services import (
     conversation_service,
     deletion_service,
     diary_delivery,
+    louvre,
     note_service,
     session_messages,
     voice_service,
@@ -219,7 +223,59 @@ async def cmd_start(message: Message) -> None:
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
     commands = "\n".join(f"/{item.command} — {item.description}" for item in BOT_COMMANDS)
-    await message.answer(f"Для записи в дневнике просто пришли текст.\n\n{commands}")
+    await message.answer(
+        f"Для записи в дневнике просто пришли текст.\n\n{commands}\n\n"
+        "Погода для миниатюр — https://open-meteo.com/ (CC BY 4.0, "
+        "https://creativecommons.org/licenses/by/4.0/).",
+        disable_web_page_preview=True,
+    )
+
+
+@router.message(Command("mylouvre", "whereismylouvre"))
+async def cmd_louvre(message: Message, command: CommandObject) -> None:
+    if model_context.experiment.get() is not None:
+        await message.answer(
+            "В студии мой сад в центре Санкт-Петербурга. В Telegram можно выбрать место "
+            "через /mylouvre и посмотреть его на карте через /whereismylouvre."
+        )
+        return
+    if command.command == "whereismylouvre":
+        try:
+            point = louvre.garden()
+        except (OSError, ValueError):
+            await message.answer("Не смогла прочитать место сада. Выбери его заново через /mylouvre.")
+            return
+        try:
+            await message.answer_location(latitude=point.latitude, longitude=point.longitude)
+        except TelegramAPIError:
+            # Не передаём исключение с данными карты в общий лог ошибок.
+            await message.answer("Не смогла отправить карту. Попробуй позже.")
+        return
+    await message.answer(
+        "Где будет мой сад? В течение 10 минут отправь свою геопозицию кнопкой "
+        "или выбери точку на карте через скрепку. Для погоды я передам Open-Meteo "
+        "координаты, округлённые до сотой градуса.",
+        reply_markup=ReplyKeyboardMarkup(
+            keyboard=[[KeyboardButton(text="Отправить геопозицию", request_location=True)]],
+            resize_keyboard=True, one_time_keyboard=True,
+        ),
+    )
+    louvre.begin_selection(message.bot.id, message.message_id)
+
+
+@router.message(F.location)
+async def on_louvre_location(message: Message) -> None:
+    location = message.location
+    try:
+        point = louvre.Point(latitude=location.latitude, longitude=location.longitude)
+        saved = louvre.select(message.bot.id, message.message_id, point)
+    except (OSError, ValueError, VaultError):
+        text = "Не смогла сохранить место сада. Попробуй ещё раз через /mylouvre."
+    else:
+        if saved is None:
+            return
+        text = "Теперь мой сад здесь" if saved else "Сначала выбери место для сада через /mylouvre."
+    await message.answer(text, reply_markup=ReplyKeyboardRemove())
 
 
 @router.message(Command("pebble"))
@@ -227,12 +283,12 @@ async def cmd_pebble(message: Message) -> None:
     await message.answer("Больно.")
 
 
-@router.message(Command("miniature", "telo", "mirror"))
+@router.message(Command("telo", "mirror"))
 async def cmd_manual_reply(message: Message, command: CommandObject) -> None:
     try:
         await diary_delivery.send_manual_reply(
             message.bot, message.chat.id, message.message_id,
-            kind="margins" if command.command == "miniature" else command.command,
+            kind="margins" if command.command == "telo" else "mirror",
         )
     except LLMError as exc:
         await _answer_llm_failure(message, exc)
@@ -301,7 +357,7 @@ async def cmd_leta(message: Message, command: CommandObject) -> None:
     expected = deletion_service.confirmation_args(uid)
     if (command.args or "").strip() != expected:
         await message.answer(
-            "Это удалит записи дневника, наблюдения, профиль и историю рассылок. "
+            "Это удалит записи дневника, наблюдения, профиль, место сада и историю рассылок. "
             "Резервные снимки удаляются по расписанию ротации.\n\n"
             f"Для подтверждения отправь:\n<code>{html.escape(deletion_service.confirmation_command(uid))}</code>",
             parse_mode="HTML",

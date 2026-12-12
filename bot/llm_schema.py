@@ -35,10 +35,6 @@ class PublicText(Reply):
     text: Text
 
 
-class Scene(Reply):
-    text: Text | None
-
-
 class Question(Reply):
     question: Text
     domain: Literal[*DOMAINS]
@@ -130,7 +126,7 @@ class Week(Reply):
 
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
-    "ask": Question, "reaction": Reaction, "telo": Scene, "miniature": PublicText,
+    "ask": Question, "reaction": Reaction, "miniature": PublicText,
     "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,
     "mood": Mood | InsufficientData, "about": AboutProfile, "diary-entry": Entry,
     "diary-links": Links, "diary-mirror": PublicText, "diary-week": Week,
