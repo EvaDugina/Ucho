@@ -18,10 +18,15 @@ async def choose(
     active = model_context.experiment.get()
     if active and active.mask:
         return active.manual_voice(current, replies)
+    options = model_context.edition().reaction if mode == "reaction" else None
+    if active and options and not options.auto_mask:
+        active.mask = active.edition.manual_mask(active.chat.reaction_mask)
+        return active.manual_voice(current, replies)
     try:
         proposal = await select_mask(
             mode=mode, current=current, message=message, transcript=transcript,
-            guidance=communication.current_guidance(), mood=mood,
+            guidance=communication.current_guidance() if not options or options.guidance else "",
+            mood=mood if not options or options.mood else None,
             task_context=task_context,
         )
     except LLMUnavailable:

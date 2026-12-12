@@ -5,6 +5,19 @@
 .prompt-map [hidden]{display:none!important}
 .pm-controls,.pm-toggle,.pm-tabs,.pm-options,.pm-manual,.pm-caption,.pm-head,.pm-output{display:flex;align-items:center}
 .pm-controls{gap:14px 24px;flex-wrap:wrap;padding:16px 0;border-block:1px solid var(--line)}
+.pm-builder{padding-bottom:16px;margin-bottom:16px;border-bottom:1px solid var(--line)}
+.pm-builder .pm-caption .line,.pm-builder .pm-groups .pm-fields{margin:0}
+.pm-groups{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:16px 0}
+.pm-fields{min-width:0;margin:0;border:none;padding:0}
+.pm-fields legend{width:100%;font-weight:600;border-top:2px solid var(--ink);background:var(--pale);padding:8px 10px}
+.pm-fields .pm-toggle{padding:9px 4px;border-bottom:1px solid var(--line);min-height:64px}
+.pm-fields .pm-toggle:has(:disabled){opacity:.68;cursor:default}
+.pm-toggle input[role=switch]:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+.pm-preview{display:grid;grid-template-columns:minmax(144px,22%) minmax(0,1fr);gap:12px;align-items:start}
+.pm-preview select,.pm-preview details{min-width:0;width:100%;margin:0}
+.pm-preview summary{cursor:pointer;padding:8px 0}
+.pm-preview pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:48vh;overflow:auto}
+@container(max-width:810px){.pm-groups,.pm-preview{grid-template-columns:1fr}.pm-fields .pm-toggle{min-height:0}}
 .pm-toggle{flex:1 1 260px;gap:12px;cursor:pointer}
 .pm-switch{display:flex;flex:1 1 260px;gap:6px;align-items:center}
 .pm-toggle input[role=switch]{appearance:none;flex:none;width:38px;height:22px;border-radius:20px;margin:0;background:#878880;cursor:pointer;padding:3px;border:none}

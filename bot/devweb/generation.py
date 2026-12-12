@@ -38,6 +38,18 @@ class Prepared(Exception):
     """Завершить общую подготовку Arena на границе генерации реплики."""
 
 
+def analysis_file(path):
+    return path.parts[0] in {"_session.json", "01_mood"}
+
+
+def snapshot_files(*, analysis_only=False):
+    root = userctx.user_root()
+    return {path.relative_to(root): zlib.compress(path.read_bytes(), 1)
+            for path in root.rglob("*") if path.is_file() and not path.is_symlink()
+            and path.name != "_request.json" and path.suffix != ".tmp"
+            and (not analysis_only or analysis_file(path.relative_to(root)))}
+
+
 class Experiment:
     def __init__(self, chat, turn, drafts, mask, *, mirror=False):
         self.chat = chat
@@ -62,6 +74,14 @@ class Experiment:
         self.retry_prepared = None
         self.is_retry = False
         self.saved_mood = None
+        self.before = None
+        self.context = None
+
+    def before_analysis(self, context):
+        # Для другого состава запроса возвращаем только изменяемую часть снимка
+        # к моменту после raw, до появления текущей оценки и решения о маске.
+        self.context = context
+        self.before = snapshot_files(analysis_only=True)
 
     def manual_voice(self, current, replies):
         self.turn["voice"] = self.mask
@@ -119,13 +139,10 @@ class Experiment:
                 temperature = self.override
             if not self.replay:
                 # Снимок остаётся на сервере. Будущая ветка не увидит более поздние записи.
-                root = userctx.user_root()
-                files = {path.relative_to(root): zlib.compress(path.read_bytes(), 1)
-                         for path in root.rglob("*") if path.is_file() and not path.is_symlink()
-                         and path.name != "_request.json" and path.suffix != ".tmp"}
                 self.chat.replays[self.turn["id"]] = {
                     "task": task, "messages": messages[1:], "domain": self.domain, "deltas": self.deltas,
-                    "files": files, "text": self.turn["input"], "number": self.turn["id"],
+                    "files": snapshot_files(), "text": self.turn["input"], "number": self.turn["id"],
+                    "before": self.before, "context": self.context,
                 }
                 if self.prepare_only:
                     raise Prepared()

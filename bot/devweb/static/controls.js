@@ -84,10 +84,15 @@ export function modal(name, ...items) {
 }
 export function close() { $("dialog").close(); }
 export const edition = (s = ui.data) => structuredClone(Object.fromEntries(
-  ["format", "mood_enabled", "speech_enabled", "prompts", "temperatures", "traits", "speech", "masks", "examples"]
+  ["format", "mood_enabled", "speech_enabled", "reaction_options", "prompts", "temperatures", "traits", "speech", "masks", "examples"]
     .map(k => [k, s[k]])));
 export const masks = (data = ui.data) => Object.fromEntries(Object.entries(data.masks)
   .filter(([, m]) => m.active && !m.archived).map(([k, m]) => [k, m.name]));
+export function manualMask(data, selected) {
+  const choices = masks(data);
+  if (Object.hasOwn(choices,selected)) return selected;
+  return Object.keys(choices).find(k=>choices[k].trim().toLowerCase()==="monday") || "lunar";
+}
 export const versions = () => Object.fromEntries(ui.data.versions.map(v => [v.id, "v" + v.id + (v.name ? " · " + v.name : "")]));
 export function update(data) {
   ui.data = data;

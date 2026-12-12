@@ -53,7 +53,10 @@ class Studio:
         uid = secrets.randbits(48) + 1
         while str(uid) in self.chats or userctx.root_for(uid).exists():
             uid = secrets.randbits(48) + 1
-        return Chat(uid)
+        chat = Chat(uid)
+        if not self.drafts.edition.reaction.auto_mask:
+            chat.reaction_mask = self.drafts.edition.manual_mask()
+        return chat
 
     def available_chat(self, cid):
         chat = self.chats.get(cid)
@@ -236,6 +239,17 @@ class Studio:
         chat.emit("info", chat.info())
         return web.json_response(chat.info())
 
+    async def select_reaction_mask(self, request):
+        chat = self.chat(request)
+        mask = (await body(request)).get("mask")
+        edition = self.drafts.edition
+        if edition.reaction.auto_mask or not isinstance(mask, str) or mask not in edition.available():
+            raise ValueError("Выберите доступную маску при выключенном автовыборе.")
+        chat.reaction_mask = mask
+        chat.save()
+        chat.emit("info", chat.info())
+        return web.json_response(chat.info())
+
     async def events(self, request):
         chat = self.chat(request)
         response = web.StreamResponse(headers={"Content-Type": "text/event-stream", "Cache-Control": "no-store"})
@@ -365,7 +379,7 @@ class Studio:
         elif action == "fork" and type(job.vote) is int:
             chat = self.new_chat()
             source = self.available_chat(job.source["chat"]) if job.source else None
-            await fork(job.snapshot, job.choices[job.vote], job.state["variants"][job.vote], chat, source)
+            await fork(job.variant_snapshot(job.vote), job.choices[job.vote], job.state["variants"][job.vote], chat, source)
             chat.turns[-1]["steps"] = job.shared + chat.turns[-1]["steps"]
             self.register(chat)
             chat.save(*chat.turns, checkpoint=True)
@@ -452,6 +466,7 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None)
         web.get("/api/chats", studio.chat_list), web.post("/api/chats", studio.create_chat),
         web.patch("/api/chats/{cid}", studio.manage_chat), web.delete("/api/chats/{cid}", studio.manage_chat),
         web.put("/api/chats/{cid}/model", studio.select_model),
+        web.put("/api/chats/{cid}/reaction-mask", studio.select_reaction_mask),
         web.post("/api/chats/{cid}/messages", studio.submit), web.get("/api/chats/{cid}/events", studio.events),
         web.get("/api/settings", studio.settings), web.put("/api/settings", studio.settings),
         web.get("/api/prompts.diff", studio.diff),

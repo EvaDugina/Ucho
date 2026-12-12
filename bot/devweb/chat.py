@@ -81,6 +81,7 @@ class Chat:
         self.uid = uid
         self.title = "Новый чат"
         self.model = DEFAULT_MODEL
+        self.reaction_mask = None
         self.turns = []
         self.replays = {}
         self.on_clear = None
@@ -115,6 +116,7 @@ class Chat:
         voice = next((turn["voiceName"] for turn in reversed(self.turns)
                       if turn.get("status") == "готово" and turn.get("voiceName")), None)
         return {"id": str(self.uid), "title": self.title, "model": self.model, "voiceName": voice,
+                "reactionMask": self.reaction_mask,
                 "lastAt": self.last_at, "expiresAt": self.last_at + RETENTION_MS}
 
     def message(self, number, text):
@@ -152,6 +154,7 @@ class Chat:
 
     def clear(self, turn):
         self.cleared = True
+        self.reaction_mask = None
         self.renamed = False
         if self.history:
             self.history.erase(self.uid, runtime=False)
@@ -176,6 +179,9 @@ class Chat:
             })
         else:
             self.model = model
+            if not text.lstrip().startswith("/") and not drafts.edition.reaction.auto_mask:
+                mask = drafts.edition.manual_mask(mask or self.reaction_mask)
+                self.reaction_mask = mask
             update = Update(update_id=number, message=message)
         turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
                 "preview": "", "messages": [], "steps": []}

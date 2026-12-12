@@ -1,20 +1,46 @@
-import {el, group} from "./controls.js";
+import {details, el, group, manualMask, masks, pre, select, ui} from "./controls.js";
+
+const groups = [
+  ["Шаги обработки", [
+    ["mood","Анализ настроения","Оценка текущего сообщения"],
+    ["auto_mask","Автовыбор маски","Иначе маска закреплена за чатом"],
+    ["process","Анализ личности","Новые наблюдения для профиля"]
+  ]],
+  ["Инструкция модели", [
+    ["base","Общие правила","Обращение и работа с фактами"],
+    ["task","Инструкция реакции","Дополнения из reaction.md"],
+    ["traits","Шкалы характера","Теплота, прямота и возражения"],
+    ["speech","Речевые привычки","Общие правила речи и настройки маски"],
+    ["examples","Эталонные примеры","Образцы для этой маски"]
+  ]],
+  ["Данные разговора", [
+    ["history","История разговора","Более ранние реплики"],
+    ["previous","Предыдущая реплика Лизы","Последний вопрос или ответ"],
+    ["profile","Накопленный профиль","Сохранённые наблюдения"],
+    ["guidance","Предпочтения общения","Памятка о манере общения"],
+    ["source","Тема и источник","Тема беседы и данные события"]
+  ]]
+];
 
 // Схемы показывают правила сборки. Фактический запрос доступен только в инспекторе ответа.
 const scenarios = {
   reaction:"Реакция", ask:"/ask", mirror:"/mirror", miniature:"/telo", week:"Воскресенье", service:"Без модели"
 };
 function scenario(key, config, manual) {
-  const mood = config.mood_enabled, speech = config.speech_enabled;
+  const options = key === "reaction" && config.reaction_options;
+  const on = field => !options || options[field];
+  const mood = config.mood_enabled && on("mood"), speech = config.speech_enabled && on("speech");
+  if (!on("auto_mask")) manual = true;
   const ask = key === "ask";
   const profile = ["Профиль", "если уже собран · до 3 500 знаков"];
-  const memory = [profile, mood && ["Оценка настроения", "если есть снимок · до 1 200 знаков"]];
-  const history = ["История сессии", "если есть контекст"];
-  const guidance = ["Пожелания к общению", "из последней памятки · до 4 096 знаков"];
+  const memory = [on("profile") && profile, mood && !options && ["Оценка настроения", "если есть снимок · до 1 200 знаков"]];
+  const history = on("history") && ["История сессии", options ? "до предыдущей реплики" : "если есть контекст"];
+  const previous = on("previous") && ["Предыдущая реплика Лизы", "до 8 000 знаков или пометка о заметке"];
+  const guidance = on("guidance") && ["Пожелания к общению", "из последней памятки · до 4 096 знаков"];
   const classify = {
     name:"Настроение", when:key === "mirror" ? "последняя запись" : "после сохранения", skip:!mood, skippedLabel:"выключено",
     system:[["Оценить состояние", "mood.md + список допустимых качеств"]],
-    data:[history, profile, [key === "mirror" ? "Последняя запись" : "Текущий текст", "слова владельца"]],
+    data:[history, options && previous, on("profile") && profile, [key === "mirror" ? "Последняя запись" : "Текущий текст", "слова владельца"]],
     result:"Оценка состояния или отметка, что данных мало. При нехватке данных новая оценка не сохраняется."
   };
   const preparation = [
@@ -84,27 +110,29 @@ function scenario(key, config, manual) {
     system:[["Выбрать голос", "select-mask.md + доступные для автовыбора маски"]],
     data:[["Задача и текущая маска", ask ? "тема вопроса" : "режим реакции"],
       !ask && mood && ["Оценка этой записи", "если определена"], [ask ? "Затравка" : "Текущий текст"],
-      ["Недавний разговор", "до 8 000 последних знаков"], guidance],
+      on("history") && ["Недавний разговор", "до 8 000 последних знаков"], options && previous, guidance],
     result:"Модель предлагает маску. Голос сохраняется на три ответа. Сменить его раньше можно по явной просьбе или при переходе к Lunar в уязвимый момент. Резервный голос — Lunar."
   };
-  const common = [history, ...memory, ["Последний вопрос", "до 8 000 знаков или пометка о заметке"], ["Текст владельца"],
-    mood && ["Настроение сообщения", "если данных мало, передаётся null"],
-    ["Тема и сведения об источнике", "без служебного решения о маске"]];
+  const common = [history, ...memory, previous, ["Текст владельца"]];
+  const source = on("source") && ["Тема и сведения об источнике", "без служебного решения о маске"];
+  const currentMood = mood && ["Настроение сообщения", "если данных мало, передаётся null"];
   const process = {
-    name:"Наблюдения", when:"каждая запись",
+    name:"Наблюдения", when:"каждая запись", skip:!on("process"), skippedLabel:"выключено",
     system:[["Выделить наблюдения о человеке", "process.md"]],
-    data:common, result:"Новые наблюдения для профиля с цитатами. Если оснований нет, список остаётся пустым."
+    data:[...common,currentMood,source], result:"Новые наблюдения для профиля с цитатами. Если оснований нет, список остаётся пустым."
   };
   const final = {
     name:ask ? "Вопрос" : "Реакция", when:"ответ Лизы",
-    system:[["Общие правила", "base.md"], ["Личность Лизы", "lisa.md"],
-      ["Характер", "для шкал со значением, отличным от 3"], ["Маска", "текст одного выбранного голоса"],
+    system:[on("base") && ["Общие правила", "base.md"], ["Личность Лизы", "lisa.md"],
+      on("traits") && ["Характер", "для шкал со значением, отличным от 3"], ["Маска", "текст одного выбранного голоса"],
       speech && ["Речевые привычки", "если заданы · правило маски заменяет одноимённое общее"],
-      ["Примеры", "для этой маски и задачи · до 5 000 знаков на ситуацию и на ответ"], ["Задача", ask ? "ask.md" : "reaction.md"]],
+      on("examples") && ["Примеры", "для этой маски и задачи · до 5 000 знаков на ситуацию и на ответ"],
+      on("task") ? ["Задача", ask ? "ask.md" : "reaction.md"] : ["Формат ответа","JSON с полем reaction"]],
     data:ask ? [["Режим и тема", "выбранная тема или любая"], ...memory, guidance, ["Затравка", "если добавлена после /ask"]]
-      : [...common, ["Анализ этой записи", (mood ? "оценка и " : "") + "до шести новых наблюдений с цитатами"], guidance],
+      : [...common, !options && currentMood, source,
+        on("process") ? ["Анализ этой записи", (mood ? "оценка и " : "") + "до шести новых наблюдений с цитатами"] : currentMood, guidance],
     result:ask ? "Один вопрос открывает новую сессию. Недавняя беседа помогает выбрать голос и не входит в финальный запрос."
-      : "Лиза отвечает на запись без встречного вопроса. Наблюдения сохраняются для последующего обновления профиля."
+      : "Лиза отвечает на запись без встречного вопроса." + (on("process") ? " Наблюдения сохраняются для последующего обновления профиля." : "")
   };
   return {
     intro:ask ? "Без текста /ask сначала открывает меню. После выбора темы или команды с затравкой бот готовит вопрос. Новая оценка настроения не запрашивается."
@@ -112,7 +140,7 @@ function scenario(key, config, manual) {
     steps:ask ? [selector, final] : [classify, selector, process, final],
     foot:(ask ? "Ограничения длины маски с пометкой «Только для обычной реакции» пропускаются." :
       "При восстановлении бот использует уже сохранённое решение о маске. Повторно записывать сообщение не нужно.") +
-      " При настройке голоса в конец задачи добавляется напоминание о приоритете правил и формате реплики."
+      (on("task") ? " При настройке голоса в конец задачи добавляется напоминание о приоритете правил и формате реплики." : "")
   };
 }
 
@@ -154,9 +182,58 @@ export function promptMap(config, changed, saveButton, info) {
     line.append(control, group("", el("strong","",label), el("span","pm-hint",description)));
     return info ? group("pm-switch",line,info(label,control)) : line;
   }
-  settings.append(toggle("Анализ настроения","Оценивать записи и учитывать прошлую оценку", "mood_enabled"),
-    toggle("Речевые привычки","Добавлять правила речи для всех масок и каждой в отдельности", "speech_enabled"));
+  settings.append(toggle("Анализ настроения","Разрешить во всех сценариях, включая /mirror", "mood_enabled"),
+    toggle("Речевые привычки","Разрешить для реакций и /ask", "speech_enabled"));
   if (saveButton) settings.append(saveButton);
+  const parts = group("pm-groups"), switches = new Map();
+  function changeOptions(values) {
+    config.reaction_options = {...ui.data.reactionDefaults, ...config.reaction_options, ...values};
+    manual = manualChoice.checked = false;
+    changed?.();
+    draw();
+  }
+  function preset(enabled) {
+    changeOptions(Object.fromEntries([...switches.keys()].map(k=>[k,enabled])));
+  }
+  for (const [heading, fields] of groups) {
+    const box = el("fieldset","pm-fields");
+    box.append(el("legend","",heading));
+    for (const [key,label,description] of fields) {
+      const control=el("input");
+      control.type="checkbox";
+      control.setAttribute("role","switch");
+      control.setAttribute("aria-label",label+" · реакция");
+      control.onchange=()=>changeOptions({[key]:control.checked});
+      const hint=el("span","pm-hint",description), line=el("label","pm-toggle");
+      line.append(control,group("",el("strong","",label),hint));
+      box.append(line);
+      switches.set(key,{control,hint,description});
+    }
+    parts.append(box);
+  }
+  const mask = select(masks(config),manualMask(config));
+  mask.setAttribute("aria-label","Маска для предпросмотра");
+  const output=pre(""), preview=details("Системный промпт реакции",output);
+  const builder=group("pm-builder",
+    group("pm-caption",el("h2","","Состав реакции"),
+      group("line",action("Только Лиза и маска","button",()=>preset(false)),
+        action("Включить всё","button",()=>preset(true)))),
+    el("p","pm-hint","Только в студии · для всех масок. Личность Лизы, маска, текущее сообщение и формат JSON остаются всегда."),
+    parts,group("pm-preview",mask,preview));
+  let request=0;
+  async function showPrompt() {
+    const id=++request;
+    try {
+      const sections=await ui.api("sections","POST",{edition:config,task:"reaction",mask:mask.value});
+      if (id===request) {
+        output.textContent=Object.values(sections).join("\n\n");
+        preview.querySelector("summary").textContent="Системный промпт · "+Object.keys(sections).join(" → ");
+      }
+    } catch (error) {
+      if (id===request) output.textContent=error.message;
+    }
+  }
+  mask.onchange=showPrompt;
   const manualChoice = el("input");
   manualChoice.type = "checkbox";
   manualChoice.onchange = () => { manual = manualChoice.checked; draw(); };
@@ -178,16 +255,26 @@ export function promptMap(config, changed, saveButton, info) {
     ? "Схема меняется сразу. Сохрани версию для следующих запросов в студии. Для Telegram нужны публикация и деплой."
     : "Переключатели меняют только эту схему. Сохранить настройки можно в студии в разделе «Состав запроса».");
   const retry = el("p","pm-foot","Если ответ не соответствует схеме JSON, бот дописывает схему к инструкции и повторяет один раз только этот шаг с теми же данными.");
-  root.append(settings, hint, tabs, intro, options, flow, detail, foot, retry);
+  root.append(el("strong","","Общие настройки версии"),settings, hint, tabs, builder, intro, options, flow, detail, foot, retry);
   detail.setAttribute("aria-live","polite");
   function draw() {
+    builder.hidden = key !== "reaction";
+    if (!builder.hidden) {
+      for (const [field,{control,hint,description}] of switches) {
+        const locked = (field==="mood" && !config.mood_enabled) || (field==="speech" && !config.speech_enabled);
+        control.disabled = locked;
+        control.checked = !locked && (config.reaction_options?.[field] ?? true);
+        hint.textContent=locked ? "Выключено в общих настройках версии" : description;
+      }
+      showPrompt();
+    }
     const view = scenario(key, config, manual);
     for (const tab of tabs.children) tab.setAttribute("aria-pressed",String(tab.dataset.scenario === key));
     intro.textContent = view.intro;
     foot.textContent = view.foot;
     flow.replaceChildren();
     detail.replaceChildren();
-    manualLabel.hidden = key !== "reaction" && key !== "ask";
+    manualLabel.hidden = key === "reaction" ? config.reaction_options?.auto_mask===false : key !== "ask";
     options.hidden = retry.hidden = Boolean(view.local);
     flow.classList.toggle("pm-local",Boolean(view.local));
     if (view.local) {

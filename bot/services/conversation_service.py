@@ -118,16 +118,29 @@ async def process_probe_answer(
     )
     await request_runtime.start_waiting()
 
-    session_context = session_context_snapshot or current.render_transcript()
+    edition = model_context.edition()
+    options = edition.reaction
+    experiment = model_context.experiment.get()
+    if experiment and hasattr(experiment, "before_analysis"):
+        experiment.before_analysis(session_context_snapshot)
+    session_context = ""
+    if options.history:
+        session_context = session_context_snapshot or (
+            session_log.transcript(current.id, before_answer=event["event_id"])
+            if edition.reaction_options else current.render_transcript()
+        )
+    # Последняя реплика доступна классификатору и выборщику по тому же переключателю.
+    recent = session_context
+    if edition.reaction_options and options.previous and event_kind != "note" and active_question:
+        recent = (recent + "\nassistant: " + active_question[:8000]).lstrip()
     per_message: dict | None = None
-    if model_context.edition().mood_enabled:
-        experiment = model_context.experiment.get()
+    if options.mood:
         cached = getattr(experiment, "saved_mood", None)
         try:
             per_message = cached if cached is not None else await classify_mood(
                 text,
-                about.render_for_prompt(),
-                session_context=session_context,
+                about.render_for_prompt() if options.profile else "",
+                session_context=recent,
             )
             request_runtime.check()
             if per_message is not None and cached is None:
@@ -149,7 +162,7 @@ async def process_probe_answer(
             log.exception("mood detection failed (non-fatal)")
 
     decision = await voice_service.for_pending(
-        message=text, transcript=session_context, mood=per_message,
+        message=text, transcript=recent, mood=per_message,
     )
     result = await process_answer(
         question=active_question,
@@ -161,11 +174,8 @@ async def process_probe_answer(
         mask=decision["mask"],
     )
     request_runtime.check()
-    apply_processed(
-        result,
-        raw_event_id=event["event_id"],
-        at=at,
-    )
+    if options.process:
+        apply_processed(result, raw_event_id=event["event_id"], at=at)
 
     reaction = result["reaction"]
     new_q_num = vault.next_q_num()

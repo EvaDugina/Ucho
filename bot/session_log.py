@@ -244,9 +244,20 @@ def find_event(event_id: str | None) -> dict | None:
     return None
 
 
-def transcript(session_id: str | None, *, max_chars: int = 24_000) -> str:
+def transcript(
+    session_id: str | None, *, max_chars: int = 24_000, before_answer: str | None = None,
+) -> str:
     """LLM-friendly transcript из event-log сессии."""
     events = [e for e in session_events(session_id) if e.get("role") in {"assistant", "user"}]
+    if before_answer:
+        # В конструкторе реакции сообщение и последняя реплика идут в отдельных полях.
+        # Граница по ID сохраняет более ранние повторы того же текста.
+        end = next((i for i, e in enumerate(events) if e["event_id"] == before_answer), 0)
+        events = events[:end]
+        for i in range(len(events) - 1, -1, -1):
+            if events[i]["role"] == "assistant":
+                del events[i]
+                break
     if not events:
         return ""
     lines: list[str] = []

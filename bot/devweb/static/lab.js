@@ -27,6 +27,8 @@ function inspect(turn, source, shared=[]) {
     const sections = Object.entries(active.sections).map(([name,text])=>details(name,pre(text)));
     const data = Array.isArray(active.input) ? active.input.map(n=>n.content).join("\n") : "";
     for (const [key,label] of [["SESSION_TRANSCRIPT","История"],["PROFILE_CONTEXT","Память"],
+      ["QUESTION","Предыдущая реплика Лизы"],["USER_ANSWER","Текущее сообщение"],
+      ["CURRENT_MOOD","Настроение"],["SOURCE_METADATA","Данные источника"],
       ["CURRENT_MESSAGE_ANALYSIS","Анализ записи"],["COMMUNICATION_GUIDANCE","Пожелания к общению"]]) {
       const value = data.split("<<<" + key + "\n")[1]?.split("\n" + key + ">>>")[0];
       if (value) sections.push(details(label,pre(value)));
@@ -160,7 +162,7 @@ function configBox(opts, index=0, testing=false) {
   const mask = select(masks(), opts.mask || "lunar");
   const temp = input(opts.temperature,"По настройкам","number");
   temp.min=0; temp.max=2; temp.step=.01;
-  let traits, active, moodEnabled = ui.data.mood_enabled;
+  let traits, active, calls;
   const traitsBox = group("");
   const context = {article:testing ? "tests" : "arena"};
   const main = [field("Модель",modelName,context),field("Маска",mask,context)];
@@ -189,12 +191,13 @@ function configBox(opts, index=0, testing=false) {
     traits = structuredClone(specific?.traits || data.traits);
     traitsBox.replaceChildren(scales(traits));
     active = id;
-    moodEnabled = data.mood_enabled;
+    const options=data.reaction_options;
+    calls=1+Number(data.mood_enabled && options?.mood!==false)+Number(options?.process!==false);
     content.dispatchEvent(new Event("versionchange"));
   }
   version.onchange = () => refresh().catch(err=>ui.notice(err.message));
   const ready = refresh(opts);
-  return {content,ready, reactionCalls:() => moodEnabled ? 3 : 2, value:() => {
+  return {content,ready, reactionCalls:() => calls, value:() => {
     validate(content);
     if (active !== Number(version.value)) throw Error("Дождись загрузки версии.");
     return {mask:mask.value,model:modelName.value,revision:active,temperature:temp.value === "" ? null : Number(temp.value),traits};
@@ -299,8 +302,8 @@ export async function arena(body, opts={}) {
   }
   form.append(row(button(opts.single ? "Повторить ответ" : "Сравнить ответы", start, "primary"),
     opts.source ? button("Другой запрос",()=>ui.go("arena")) : null));
-  body.append(note(opts.source ? "Используется контекст на момент исходного ответа. Дневник не изменится." :
-    "Модель A готовит общий анализ один раз. Если в A настроение выключено, оценки не будет у всех вариантов. Версии с выключенной оценкой её не получают."),form,result);
+  body.append(note(opts.source ? "Используется снимок на момент ответа. Изменение состава данных может потребовать новых вызовов анализа. Исходный дневник сохранится." :
+    "Одинаковый состав данных позволяет использовать один анализ. Для разных наборов данных студия готовит отдельные запросы."),form,result);
   if (opts.single) await start();
   else if (lastArena && !Object.keys(opts).length) {
     if (lastArena.status === "выполняется") bind(lastArena); else draw(lastArena);

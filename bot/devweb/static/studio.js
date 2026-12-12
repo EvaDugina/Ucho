@@ -28,10 +28,9 @@ export async function page(name, opts = {}) {
   const config = edition();
   if (name === "composition") {
     const submit = button("Сохранить версию", async () => {
-      const switches = body.querySelectorAll('[role="switch"]');
-      for (const input of switches) input.disabled = true;
+      body.inert = true;
       try { await save(config, names[name]); }
-      finally { for (const input of switches) input.disabled = false; }
+      finally { body.inert = false; }
     }, "primary");
     body.append(promptMap(config, () => {ui.dirty = true;}, submit, info));
     return;
@@ -319,6 +318,7 @@ async function publication(body) {
   const preview = await ui.api("publication");
   const data = preview.edition, report = preview.report;
   body.append(note("Версия v" + ui.data.revision + " будет записана в prompts/published/voice.json. Telegram получит её после следующего деплоя через Git."),
+    note("Настройки состава реакции для студии в публикацию не входят."),
     note("Анализ настроения " + (data.mood_enabled ? "включён" : "выключен") +
       " · Речевые привычки " + (data.speech_enabled ? "включены" : "выключены")),
     title("Последняя проверка"),note(report ? report.status + " · пройдено " + report.passed + " из " + report.total : "Для этой версии ещё нет отчёта."),

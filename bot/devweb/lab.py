@@ -17,7 +17,7 @@ from ..services import conversation_service, session_messages
 from ..services.answer_service import apply_processed
 from ..voice_config import TRAITS, Edition
 from .chat import Chat
-from .generation import Experiment, Prepared
+from .generation import Experiment, Prepared, analysis_file
 from .scenarios import CASES
 from .settings import MODELS
 
@@ -61,37 +61,84 @@ def blank(item, number=1):
     return {**item, "id": number, "steps": [], "preview": "", "messages": [], "status": "выполняется"}
 
 
-async def prepare(case, selection, steps):
-    """Один raw и один анализ до разветвления. Последний запрос выполняют только варианты."""
+def preparation_key(edition):
+    opts = edition.reaction
+    return (edition.reaction_options is not None, opts.mood, opts.process, opts.history,
+            opts.previous, opts.profile, opts.source, opts.guidance)
+
+
+def restore_files(root, files):
+    for path, content in files.items():
+        target = root / path
+        if not target.resolve().is_relative_to(root.resolve()):
+            raise ValueError("Недопустимый путь в снимке.")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(zlib.decompress(content))
+
+
+async def prepare(case, selection, steps, source=None):
+    """Одинаковый состав данных позволяет подготовить один снимок на несколько вариантов."""
     snap, item = selection
     async with isolated() as chat:
-        turn = blank(item)
+        number = source["number"] if source else 1
+        turn = blank(item, number)
         turn.update(input=case["input"], steps=steps)
         engine = Experiment(chat, turn, snap, item["mask"])
         engine.prepare_only = True
         token = model_context.experiment.set(engine)
         try:
-            session.start(domain="everyday")
-            if case["task"] == "ask":
+            if source:
+                files = source["files"]
+                if source.get("before") is not None:
+                    files = {**{p: b for p, b in files.items() if not analysis_file(p)}, **source["before"]}
+                restore_files(userctx.user_root(), files)
+                if not session.restore_all(only_uid=chat.uid):
+                    raise ValueError("Не удалось восстановить исходную запись.")
+                current = session.get()
+                current.pending_voice = None
+                event = session_log.find_event(current.pending_answer_event_id)
+                if not event:
+                    raise ValueError("Исходная запись не найдена.")
+                # До появления снимков «до анализа» оценка уже была записана.
+                if source.get("before") is None and snap.edition.reaction.mood:
+                    engine.saved_mood = saved_mood(source)
+                await conversation_service.process_probe_answer(
+                    event["text"], raw_event_id=event["event_id"], event_kind=event["kind"],
+                    question="(свободная заметка)" if event["kind"] == "note" else current.last_question,
+                    domain_hint=source["domain"], metadata=event.get("metadata"),
+                    session_context_snapshot=source.get("context"), q_num=event.get("q_num"),
+                )
+            elif case["task"] == "ask":
+                session.start(domain="everyday")
                 hint = case["input"]
                 if case.get("context"):
                     hint = case["context"] + "\n" + hint
                 await llm.ask_next(hint=hint, mask=item["mask"])
             else:
+                session.start(domain="everyday")
                 await conversation_service.process_probe_answer(
                     case["input"], question="(свободная заметка)", event_kind="note",
                     session_context_snapshot=case.get("context") or None, message_id=1,
                 )
         except Prepared:
-            return chat.replays[1]
+            return chat.replays[number]
         finally:
             model_context.experiment.reset(token)
     raise ValueError("Не удалось подготовить контекст.")
 
 
+def saved_mood(snapshot):
+    for message in snapshot["messages"]:
+        match = re.search(r"<<<CURRENT_MESSAGE_ANALYSIS\n(.*?)\nCURRENT_MESSAGE_ANALYSIS>>>",
+                          message["content"], flags=re.S)
+        if match:
+            return json.loads(match[1]).get("current_mood")
+    return None
+
+
 def replay_input(snapshot, edition):
     """Убрать оценки из замороженного ввода, в том числе из архивов старых версий."""
-    if edition.mood_enabled:
+    if edition.mood_enabled and (snapshot.get("task") == "ask" or edition.reaction.mood):
         return snapshot["messages"]
 
     def redact(match):
@@ -146,14 +193,13 @@ async def fork(snapshot, selection, answer, chat, source=None):
     """Продолжить только выбранную ветку с её журналом, профилем и номером вопроса."""
     snap, item = selection
     root = userctx.set_user(chat.uid)
-    for path, content in snapshot["files"].items():
-        target = root / path
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(zlib.decompress(content))
+    restore_files(root, snapshot["files"])
     number = snapshot["number"]
     chat.next_id = number + 1
     chat.title = snapshot["text"][:48]
     chat.model = item["model"]
+    if snapshot["task"] == "reaction":
+        chat.reaction_mask = item["mask"]
     turn = copy.deepcopy(answer)
     turn.update(input=snapshot["text"], id=number, messages=[])
     # Копируем только предшествующие реплики. Кнопки выбора темы привязаны к исходному uid.
@@ -181,8 +227,9 @@ async def fork(snapshot, selection, answer, chat, source=None):
                 raise ValueError("Не удалось восстановить контекст ответа.")
             current = session.get()
             event = session_log.find_event(current.pending_answer_event_id)
-            apply_processed({"personality_delta": snapshot["deltas"]}, raw_event_id=event["event_id"],
-                            at=event["ts"])
+            if snap.edition.reaction.process:
+                apply_processed({"personality_delta": snapshot["deltas"]}, raw_event_id=event["event_id"],
+                                at=event["ts"])
         voice = {"mask": item["mask"], "reason": "manual",
                  "replies": current.voice_replies + 1 if current.voice_mask == item["mask"] else 1}
         await session_messages.send_question(
@@ -207,6 +254,8 @@ class Job:
         self.source = payload.get("source")
         self.cases = []
         self.shared = []
+        self.prepared = {}
+        self.source_key = None
         self.vote = None
         variants = payload.get("variants")
         if not isinstance(variants, list) or len(variants) not in ({1} if report else {1, 2, 3}):
@@ -224,7 +273,8 @@ class Job:
                 raise ValueError("Контекст сообщения уже недоступен.")
             self.snapshot = chat.replay(self.source["turn"])
             source = next(t for t in chat.turns if t["id"] == self.source["turn"])
-            self.shared = source["steps"][:-1]
+            if self.snapshot["task"] == "reaction":
+                self.source_key = preparation_key(studio.drafts.snapshot(source["revision"]).edition)
             self.case = {"input": self.snapshot["text"], "task": self.snapshot["task"]}
         else:
             self.case = scenario(payload)
@@ -249,10 +299,20 @@ class Job:
             self.state["status"] = "остановлено"
         self.notify()
 
+    def group(self, index):
+        if self.case["task"] == "reaction":
+            return preparation_key(self.choices[index][0].edition)
+        return None
+
+    def variant_snapshot(self, index):
+        return self.prepared[self.group(index)][0]
+
     async def variant(self, index):
         turn = self.state["variants"][index]
         try:
-            await generate(self.snapshot, self.choices[index], turn, self.notify)
+            snapshot, steps = self.prepared[self.group(index)]
+            turn["steps"] = list(steps)
+            await generate(snapshot, self.choices[index], turn, self.notify)
         except Exception:
             turn.update(status="ошибка", preview="")
         self.notify()
@@ -264,8 +324,18 @@ class Job:
             elif retry is not None:
                 await self.variant(retry)
             else:
-                if not self.snapshot:
-                    self.snapshot = await prepare(self.case, self.choices[0], self.state["steps"])
+                for index, selection in enumerate(self.choices):
+                    key = self.group(index)
+                    if key in self.prepared:
+                        continue
+                    steps = []
+                    if self.source and key == self.source_key:
+                        snapshot = self.snapshot
+                    else:
+                        snapshot = await prepare(self.case, selection, steps, self.snapshot)
+                    self.prepared[key] = snapshot, steps
+                if not self.source:
+                    self.snapshot = self.variant_snapshot(0)
                 await asyncio.gather(*(self.variant(i) for i in range(len(self.choices))))
             self.state["status"] = "готово"
         except asyncio.CancelledError:

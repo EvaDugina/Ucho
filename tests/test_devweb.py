@@ -20,6 +20,7 @@ from bot.devweb.lab import Job, fork
 from bot.devweb.server import Studio, create_app
 from bot.devweb.settings import DEFAULT_MODEL, MODELS, Drafts
 from bot.services import voice_service
+from bot.voice_config import ReactionOptions
 
 
 class Fragments:
@@ -45,6 +46,159 @@ def reply(data):
 
 async def settle(chat):
     await asyncio.wait_for(asyncio.gather(*chat.tasks), 5)
+
+
+def minimal(drafts, **enabled):
+    data = drafts.data
+    data["masks"]["m_test"] = {"name": "Monday", "text": "Язвительная подруга."}
+    data["traits"]["challenge"] = 5
+    data["examples"] = [{"id": "ex", "mask": "m_test", "task": "reaction",
+                         "input": "Пора", "answer": "Эталон."}]
+    data["reaction_options"] = {**dict.fromkeys(ReactionOptions.model_fields, False), **enabled}
+    drafts.commit(data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", [None, *ReactionOptions.model_fields])
+async def test_reaction_options_one_at_a_time(field, as_user, tmp_path, monkeypatch):
+    from bot import about, communication, mood_file, vault
+
+    drafts = Drafts(tmp_path / "config.json")
+    studio = Studio("key", drafts)
+    minimal(drafts, **({field: True} if field else {}))
+    chat = Chat(as_user)
+    current = session.start()
+    for role, text in [("user", "История-01"), ("assistant", "Реплика-02")]:
+        session_log.append_required(session_id=current.id, role=role, text=text,
+                                    kind="note" if role == "user" else "reaction")
+    session.set_question("Реплика-02", "work", q_num=1, metadata={"source": "источник-03"})
+    monkeypatch.setattr(about, "render_for_prompt", lambda: "Профиль-04")
+    monkeypatch.setattr(communication, "current_guidance", lambda: "Памятка-05")
+    monkeypatch.setattr(mood_file, "render_for_prompt", lambda: "Устаревшая оценка")
+    monkeypatch.setattr(voice_service, "select_mask", llm.select_mask)
+    calls = []
+
+    async def create(**kwargs):
+        assert session_log.find_event(current.pending_answer_event_id)["text"] == "Запись-06"
+        calls.append(kwargs)
+        if kwargs.get("stream"):
+            return Fragments(['{"reaction":"Есть."}'])
+        return reply({
+            "mask": "lunar", "reason": "context", "evidence": "",
+            "personality_delta": [{"aspect": "speech", "summary": "Текст", "quote": "Запись-06", "confidence": .9}],
+            "sign": "+", "energy": "normal", "direction": "auto", "quality": "спокойствие",
+            "dominance": "normal",
+        })
+
+    monkeypatch.setattr(llm._client.chat.completions, "create", create)
+    turn = chat.submit(studio.dispatcher, drafts, "Запись-06", DEFAULT_MODEL, None)
+    await settle(chat)
+    assert turn["status"] == "готово"
+    tasks = [s["task"] for s in turn["steps"] if s.get("task")]
+    extra = {"mood": "mood", "process": "process", "auto_mask": "select_mask"}.get(field)
+    assert tasks == ([extra, "reaction"] if extra else ["reaction"])
+    assert len(calls) == len(tasks)
+    step = turn["steps"][-1]
+    assert turn["voiceName"] == ("Lunar" if field == "auto_mask" else "Monday")
+    sections = {"Личность Лизы", "Маска", "Задача" if field == "task" else "Формат ответа"}
+    for key, label in {"base": "Общие правила", "traits": "Характер", "speech": "Речь",
+                       "examples": "Примеры"}.items():
+        if field == key:
+            sections.add(label)
+    assert set(step["sections"]) == sections
+    assert step["system"] == "\n\n".join(step["sections"].values())
+    body = step["input"][0]["content"]
+    assert body.count("Запись-06") == (2 if field == "process" else 1)
+    if not field:
+        assert body == "<<<USER_ANSWER\nЗапись-06\nUSER_ANSWER>>>"
+    assert "Устаревшая оценка" not in body
+    for key, marker in {"history": "История-01", "previous": "Реплика-02", "profile": "Профиль-04",
+                        "guidance": "Памятка-05", "source": "источник-03",
+                        "mood": "спокойствие", "process": "personality_delta"}.items():
+        assert body.count(marker) == int(key == field)
+    assert bool(about.pending_deltas()) == (field == "process")
+    assert bool(list((vault.mood_dir() / "events").glob("*.jsonl"))) == (field == "mood")
+    await chat.bot.session.close()
+    drafts.db.close()
+
+
+@pytest.mark.asyncio
+async def test_manual_chat_mask_persists_and_ask_keeps_auto(tmp_path, monkeypatch):
+    studio = archived(tmp_path)
+    minimal(studio.drafts)
+    chat, other = studio.new_chat(), studio.new_chat()
+    assert chat.reaction_mask == other.reaction_mask == "m_test"
+    studio.register(chat)
+    calls = AsyncMock(side_effect=[
+        Fragments(['{"reaction":"Ответ."}']),
+        Fragments(['{"reaction":"Второй."}']),
+        Fragments(['{"question":"Что важно?", "domain":"work"}']),
+    ])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    chat.submit(studio.dispatcher, studio.drafts, "Первая", DEFAULT_MODEL, "observer")
+    await settle(chat)
+    assert other.reaction_mask == "m_test"
+    await other.bot.session.close()
+    await reboot(studio, chat.uid)
+    studio = archived(tmp_path)
+    chat = studio.chats[str(chat.uid)]
+    assert chat.info()["reactionMask"] == "observer"
+    for text, name in [("Вторая", "Observer"), ("/ask Работа", "Lunar")]:
+        turn = chat.submit(studio.dispatcher, studio.drafts, text, DEFAULT_MODEL, None)
+        await settle(chat)
+        assert turn["voiceName"] == name
+    assert chat.reaction_mask == "observer"
+    assert "Общие правила" in turn["steps"][-1]["sections"]
+    assert "Речь" in turn["steps"][-1]["sections"]
+    await studio.shutdown(None)
+
+
+@pytest.mark.asyncio
+async def test_mixed_reaction_comparison_and_frozen_input(tmp_path, monkeypatch):
+    studio = archived(tmp_path)
+    drafts = studio.drafts
+    full = {"revision": drafts.revision, "model": DEFAULT_MODEL, "mask": "solar"}
+    minimal(drafts)
+    short = {"revision": drafts.revision, "model": DEFAULT_MODEL, "mask": "m_test"}
+    captured = []
+
+    async def create(**kwargs):
+        captured.append(kwargs)
+        if kwargs.get("stream"):
+            return Fragments(['{"reaction":"Готова."}'])
+        return reply({"personality_delta": [], "sign": "+", "energy": "normal", "direction": "auto",
+                      "quality": "спокойствие", "dominance": "normal"})
+
+    monkeypatch.setattr(llm._client.chat.completions, "create", create)
+    chat = studio.new_chat()
+    studio.register(chat)
+    turn = chat.submit(studio.dispatcher, drafts, "Запись", DEFAULT_MODEL, None)
+    await settle(chat)
+    assert len(captured) == 1
+    number = turn["id"]
+    await reboot(studio, chat.uid)
+    studio = archived(tmp_path)
+    chat = studio.chats[str(chat.uid)]
+    for case in ({"input": "Запись", "task": "reaction"},
+                 {"source": {"chat": str(chat.uid), "turn": number}}):
+        for choices in ([short, full], [full, short]):
+            captured.clear()
+            job = Job(studio, {**case, "variants": choices})
+            await job.task
+            assert job.state["status"] == "готово", job.state
+            assert len(captured) == 4
+            for choice, variant in zip(choices, job.state["variants"], strict=True):
+                body = variant["steps"][-1]["input"][0]["content"]
+                if choice == short:
+                    assert body == "<<<USER_ANSWER\nЗапись\nUSER_ANSWER>>>"
+                    assert not job.variant_snapshot(variant["id"])["deltas"]
+                else:
+                    assert "спокойствие" in body and "personality_delta" in body
+            job.retry(0)
+            await job.task
+            assert len(captured) == 5
+    assert chat.replay(number)["messages"][0]["content"] == "<<<USER_ANSWER\nЗапись\nUSER_ANSWER>>>"
+    await studio.shutdown(None)
 
 
 def test_debug_off_disables_web_and_login(tmp_path, monkeypatch, capsys):

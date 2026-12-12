@@ -1,6 +1,6 @@
 import {setupGuide} from "./guide.js";
 import {info} from "./help.js";
-import {ui, update, modal, close, note, button, row} from "./controls.js";
+import {ui, update, modal, close, note, button, row, manualMask} from "./controls.js";
 import {page} from "./studio.js";
 import {actions, forgetArena} from "./lab.js";
 import {setupEditor} from "./editor.js";
@@ -114,12 +114,13 @@ async function navigate(name, options = {}) {
 }
 function updateChat(info) {
   const chat = studio.chats.find(c => c.id === info.id);
-  const meta = {model: info.model, title: info.title, voiceName:info.voiceName,
+  const meta = {model: info.model, title: info.title, voiceName:info.voiceName, reactionMask:info.reactionMask,
     lastAt:info.lastAt,expiresAt:info.expiresAt};
   if (chat) Object.assign(chat, meta);
   if(studio.current?.id===info.id) {
     Object.assign(studio.current,meta);
     $("model").value=info.model;
+    inputs();
   }
   historyList();
 }
@@ -127,6 +128,11 @@ function inputs() {
   const cmd = $("input").value.trim().split(/\s+/)[0].split("@")[0].toLowerCase();
   const fixed = cmd.startsWith("/") && cmd !== "/ask";
   const mask = $("mask");
+  const sticky = !cmd.startsWith("/") && ui.data?.reaction_options?.auto_mask === false;
+  const auto = mask.querySelector('option[value=""]');
+  if (auto) auto.hidden = auto.disabled = sticky;
+  mask.closest("label").title = sticky ? "Маска реакций этого чата" : "Маска на одну отправку";
+  mask.setAttribute("aria-label",mask.closest("label").title);
   let option = mask.querySelector("[data-fixed]");
   if (fixed) {
     if (!option) {
@@ -141,6 +147,10 @@ function inputs() {
     mask.value = draftMask;
   }
   mask.disabled = fixed;
+  if (!fixed) {
+    mask.value = sticky ? manualMask(ui.data,draftMask || studio.current?.reactionMask) : draftMask;
+    if (mask.selectedIndex < 0) mask.value = "";
+  }
   $("send").disabled = sending || !$("input").value.trim();
 }
 function fresh() {
@@ -461,7 +471,20 @@ $("copy-login").onclick = async () => {
   catch { notice("Выдели команду и скопируй её."); }
 };
 $("input").oninput = () => {inputs();storeDraft();};
-$("mask").onchange = () => { draftMask = $("mask").value;storeDraft(); };
+$("mask").onchange = async () => {
+  draftMask = $("mask").value;
+  storeDraft();
+  const chat = studio.current;
+  if (!chat || ui.data.reaction_options?.auto_mask !== false || $("input").value.trim().startsWith("/")) return;
+  try {
+    const data = await api("chats/" + chat.id + "/reaction-mask","PUT",{mask:draftMask});
+    if (studio.current === chat && data.reactionMask === draftMask) {
+      draftMask = "";
+      storeDraft();
+    }
+    updateChat(data);
+  } catch(err) { notice(err.message); }
+};
 $("model").onchange = async () => {
   const chat = studio.current;
   if (!chat) return;

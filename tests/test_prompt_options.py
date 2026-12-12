@@ -36,6 +36,32 @@ def test_switches_survive_versions_and_publication(tmp_path):
         Edition.model_validate(data)
 
 
+def test_local_options_never_change_publication_or_ask(tmp_path):
+    path = tmp_path / "draft.json"
+    drafts = Drafts(path)
+    old = drafts.revision
+    drafts.publish(drafts.preview()["token"])
+    published = drafts.publication.read_bytes()
+    ask = drafts.edition.sections("ask", "solar")
+    with pytest.raises(ValidationError):
+        drafts.commit({**drafts.data, "reaction_options": {"mood": "false"}})
+    drafts.commit({**drafts.data, "reaction_options": {"process": False, "speech": False}})
+    assert drafts.edition.sections("ask", "solar") == ask
+    assert not drafts.view()["pending"] and not drafts.preview()["diff"]
+    assert "reaction_options" not in drafts.preview()["edition"]
+    drafts.publish(drafts.preview()["token"])
+    assert drafts.publication.read_bytes() == published
+    assert b"reaction_options" not in published
+    drafts.db.close()
+    drafts = Drafts(path)
+    assert not drafts.edition.reaction.process
+    assert drafts.snapshot(old).edition.reaction.process
+    drafts.commit({**drafts.data, "reaction_options": {"mood": True, "speech": True},
+                   "mood_enabled": False, "speech_enabled": False})
+    assert not drafts.edition.reaction.mood and not drafts.edition.reaction.speech
+    drafts.db.close()
+
+
 @pytest.mark.parametrize("task", ["reaction", "ask"])
 def test_speech_only_removes_additional_rules(task):
     version = baseline()

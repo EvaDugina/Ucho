@@ -76,6 +76,7 @@ def _restore(uid, data):
 
 def _metadata(chat):
     state = {"title": chat.title, "model": chat.model, "next": chat.next_id,
+             "reactionMask": chat.reaction_mask,
              "menus": chat.menus, "renamed": chat.renamed}
     if chat.last_failure:
         update, experiment = chat.last_failure
@@ -125,7 +126,12 @@ class History:
                                     (_pack(turn), chat.uid, turn["id"]))
                     continue
                 replay = chat.replays.get(turn["id"])
-                blob = _pack({**replay, "files": _encode_files(replay["files"])}) if replay else None
+                blob = None
+                if replay:
+                    saved = {**replay, "files": _encode_files(replay["files"])}
+                    if replay.get("before") is not None:
+                        saved["before"] = _encode_files(replay["before"])
+                    blob = _pack(saved)
                 self.db.execute("INSERT OR REPLACE INTO turns VALUES(?,?,?,?)",
                                 (chat.uid, turn["id"], _pack(turn), blob))
             if checkpoint:
@@ -141,6 +147,8 @@ class History:
             raise ValueError("Контекст сообщения уже недоступен.")
         snapshot = _unpack(row[0])
         snapshot["files"] = _decode_files(snapshot["files"])
+        if snapshot.get("before") is not None:
+            snapshot["before"] = _decode_files(snapshot["before"])
         return snapshot
 
     def load(self, drafts):
@@ -151,6 +159,7 @@ class History:
             chat = copy_context().run(Chat, uid)
             state = _unpack(state)
             chat.title, chat.model = state["title"], state["model"]
+            chat.reaction_mask = state.get("reactionMask")
             chat.last_at, chat.next_id, chat.renamed = last_at, state["next"], state["renamed"]
             chat.menus = {int(k): tuple(v) for k, v in state["menus"].items()}
             if vault_data:
@@ -161,6 +170,8 @@ class History:
                 turn = _unpack(data)
                 _interrupt(turn)
                 chat.turns.append(turn)
+                if "reactionMask" not in state and turn.get("task") == "reaction" and turn.get("mask"):
+                    chat.reaction_mask = turn["mask"]
                 if replay:
                     chat.replays[number] = None
             if retry := state.get("retry"):

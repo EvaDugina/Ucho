@@ -20,6 +20,7 @@ from ..voice_config import (
     STEPS,
     TRAITS,
     Edition,
+    ReactionOptions,
     baseline,
     load_project,
 )
@@ -93,7 +94,10 @@ class Drafts:
         return self.edition.model_dump()
 
     def project(self):
-        return load_project(self.publication).model_dump()
+        return load_project(self.publication).model_dump(exclude={"reaction_options"})
+
+    def publishable(self):
+        return self.edition.model_dump(exclude={"reaction_options"})
 
     def snapshot(self, revision=None):
         if revision is None or revision == self.revision:
@@ -160,7 +164,8 @@ class Drafts:
             "maskUsage": {key: {task: self._mask_usage(key, task) for task in ("reaction", "ask")}
                           for key in self.edition.available()},
             "defaultMasks": initial["masks"], "defaultSpeech": initial["speech"], "sources": initial["sources"],
-            "published": project, "pending": project != self.data,
+            "reactionDefaults": ReactionOptions().model_dump(),
+            "published": project, "pending": project != self.publishable(),
             "hasPublication": self.publication.exists(),
             **self.data, "diff": self.diff(),
         }
@@ -185,13 +190,14 @@ class Drafts:
     def preview(self):
         project = self.project()
         report = next((r for r in self.records("report") if r["revision"] == self.revision), None)
-        return {"diff": compare(project, self.data), "edition": self.data, "report": report,
+        edition = self.publishable()
+        return {"diff": compare(project, edition), "edition": edition, "report": report,
                 "token": digest([self.revision, self.data, project])}
 
     def publish(self, token):
         if not token or token != self.preview()["token"]:
             raise ValueError("Версия изменилась. Обновите предпросмотр публикации.")
-        atomic_write_json(self.publication, Edition.model_validate(self.data).model_dump())
+        atomic_write_json(self.publication, self.publishable())
 
     def records(self, kind):
         return [dict(json.loads(row["data"]), id=row["id"], created=row["created"]) for row in

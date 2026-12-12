@@ -56,7 +56,8 @@ function maskUsage(key, m) {
   const rows = [
     ["Температура", ...tasks.map(task=>usage[task].temperature + (m.temperature == null ? " · шаг" : " · маска")),
       maskFields["Температура"]],
-    ["Число примеров", ...tasks.map(task=>d.examples.filter(x=>x.mask===key && x.task===task).length),
+    ["Число примеров", ...tasks.map(task=>task==="reaction" && d.reaction_options?.examples===false ? "Выключены" :
+      d.examples.filter(x=>x.mask===key && x.task===task).length),
       maskFields["Эталонные примеры"]],
   ];
   for (const [k,[label]] of Object.entries(d.fields)) {
@@ -121,8 +122,10 @@ function live(id) {
     box.append(title("Пример · «Я опять отложил всё на завтра»"),note("Иллюстрация стиля. Эти примеры не входят в промпт."));
     for (const pair of exampleReplies) box.append(line(...pair));
   }
-  if(id==="mood") box.append(line("Анализ настроения", d.mood_enabled ? "Включён" : "Выключен"));
-  if(id==="speech") box.append(line("Речевые привычки", d.speech_enabled ? "Включены" : "Выключены"));
+  if(id==="mood") box.append(line("Анализ настроения", !d.mood_enabled ? "Выключен" :
+    d.reaction_options?.mood===false ? "Выключен для реакций студии" : "Включён"));
+  if(id==="speech") box.append(line("Речевые привычки", !d.speech_enabled ? "Выключены" :
+    d.reaction_options?.speech===false ? "Выключены для реакций студии" : "Включены"));
   if(id==="character") box.append(details("Личность Лизы · текст",pre(d.prompts["core/lisa.md"])));
   if(id==="prompts"){
     box.append(title("Тексты версии v"+d.revision),note("Здесь можно только читать. Сохранённые настройки доступны в редакторе."));
