@@ -3,17 +3,16 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
-import json
 import re
 import time
 import zlib
 
 from jiter import from_json
 
-from .. import diary, request_runtime, userctx
+from .. import request_runtime, userctx
 from ..config import LLM_PROVIDER_NAME
 from ..errors import LLMError
-from ..validation import safe_question_text, safe_user_text
+from ..llm_schema import Completion
 from ..voice_config import STEPS
 from .diagnostics import check
 
@@ -28,11 +27,10 @@ def preview(task, raw):
     if not isinstance(value, str):
         return ""
     if task == "ask":
-        return safe_question_text(value)
-    value, _ = safe_user_text(value, limit=2000)
-    # Ждём следующий символ после группы знаков: «Правда.!?» ещё может стать вопросом.
-    sentences = re.findall(r"[^.!?？]+[.!?？]+(?=[^.!?？])", value)
-    return " ".join(s.strip() for s in sentences if "?" not in s and "？" not in s)
+        return value
+    # До финала показываем только завершённые предложения, сохраняя исходный текст.
+    ends = list(re.finditer(r"[.!?？…]+(?=[^.!?？…])", value))
+    return value[:ends[-1].end()] if ends else ""
 
 
 class Prepared(Exception):
@@ -59,7 +57,6 @@ class Experiment:
         self.turn["traits"] = dict(self.edition.traits)
         self.revision = drafts.revision
         self.mirror = mirror
-        self.guard = None
 
     def manual_voice(self, current, replies):
         self.turn["voice"] = self.mask
@@ -76,31 +73,32 @@ class Experiment:
         if self.turn["preview"]:
             self.turn["partial"] = self.turn["preview"]
             self.turn["preview"] = ""
-        if self.turn["steps"] and self.turn["steps"][-1]["status"] == "готово":
-            self.turn["steps"][-1]["status"] = "ошибка проверки"
         self.chat.changed(self.turn)
 
-    def _visible(self, value):
-        if self.guard is None:
-            return value
-        if isinstance(value, str):
-            if value.startswith("<<<DATA\n") and value.endswith("\nDATA>>>"):
-                try:
-                    data = json.loads(value.removeprefix("<<<DATA\n").removesuffix("\nDATA>>>"))
-                except ValueError:
-                    return "〔данные дневника скрыты〕"
-                return "<<<DATA\n" + json.dumps(self._visible(data), ensure_ascii=False) + "\nDATA>>>"
-            return "〔дословные основания скрыты〕" if self.guard.copies(value) else value
-        if isinstance(value, list):
-            return [self._visible(item) for item in value]
-        if isinstance(value, dict):
-            return {k: self._visible(v) for k, v in value.items() if k not in {"quote", "draft_to_rewrite"}}
-        return value
+    def format_error(self, *, retry):
+        step = self.turn["steps"][-1]
+        step.update(status="повтор" if retry else "ошибка", result="Неверный формат ответа")
+        self.turn["preview"] = ""
+        self.chat.changed(self.turn)
+
+    def accept(self, task, data):
+        step = self.turn["steps"][-1]
+        # Дневник и промежуточные разборы не дублируем в технической трассировке.
+        step.update(status="готово", result="Данные дневника скрыты." if self.mirror else data)
+        if task in {"ask", "reaction"}:
+            final = data["question" if task == "ask" else "reaction"]
+            step["final"] = final
+            rules = {**self.edition.speech, **self.edition.masks[self.voice].speech}
+            try:
+                checks = check(final, task, rules)
+            except Exception:
+                # Диагностика стиля не должна блокировать реплику или сравнение.
+                checks = {"issues": ["Подсказки недоступны"], "sentences": 0, "words": len(final.split())}
+            step["checks"] = self.turn["checks"] = checks
+        self.chat.changed(self.turn)
 
     async def generate(self, client, task, messages, default_temperature):
         request_runtime.check()
-        if self.mirror and self.guard is None:
-            self.guard = diary.QuoteCheck(e["text"] for e in diary.entries())
         temperature = self.edition.temperature(task, self.voice, default_temperature)
         speaking = task in {"reaction", "ask"}
         if speaking:
@@ -127,7 +125,8 @@ class Experiment:
             "label": STEPS[task][0], "status": "выполняется", "model": self.model,
             "provider": LLM_PROVIDER_NAME if client is not None else None,
             "revision": self.revision, "prompt_hash": hashlib.sha256(system.encode()).hexdigest()[:8],
-            "temperature": temperature, "system": self._visible(system), "input": self._visible(messages[1:]),
+            "temperature": temperature, "system": system,
+            "input": "Данные дневника скрыты." if self.mirror else messages[1:],
         }
         step["task"] = task
         if speaking:
@@ -146,10 +145,12 @@ class Experiment:
                 stream = await client.chat.completions.create(**options, stream=True,
                                                               stream_options={"include_usage": True})
                 raw = ""
+                request_id = None
                 async with stream:
                     async for chunk in stream:
                         request_runtime.check()
                         self.usage(step, chunk)
+                        request_id = getattr(chunk, "id", None) or request_id
                         if not chunk.choices:
                             continue
                         raw += chunk.choices[0].delta.content or ""
@@ -157,29 +158,14 @@ class Experiment:
                         if visible and visible != self.turn["preview"]:
                             self.turn["preview"] = visible
                             self.chat.emit("preview", {"id": self.turn["id"], "text": visible})
+                completion = Completion(raw, self.model, request_id)
             else:
                 reply = await client.chat.completions.create(**options)
                 self.usage(step, reply)
-                raw = reply.choices[0].message.content or ""
+                completion = Completion.from_response(reply, self.model)
             request_runtime.check()
-            data = json.loads(raw)
-            if not isinstance(data, dict):
-                raise ValueError("JSON object required")
-            step.update(status="готово", result=self._visible(data))
-            if speaking:
-                from .. import llm
-
-                field = "question" if task == "ask" else "reaction"
-                final = (llm.validated_question(dict(data), self.domain)[field] if task == "ask"
-                         else llm.validated_reaction(data))
-                rules = {**self.edition.speech, **self.edition.masks[self.voice].speech}
-                step["final"] = final
-                step["checks"] = check(final, task, rules, str(data.get(field, "")))
-                self.turn["checks"] = step["checks"]
-            if task == "diary-mirror":
-                # Отклонённые целые черновики также не попадают в браузер.
-                step["result"] = "Текст передан на проверку совпадений."
-            return data
+            step["request_id"] = completion.request_id
+            return completion
         except asyncio.CancelledError:
             step["status"] = "прервано"
             raise

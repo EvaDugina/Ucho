@@ -164,22 +164,18 @@ def _load_store() -> dict:
     return data
 
 
-def _confidence(value: object) -> float:
-    try:
-        return round(max(0.0, min(1.0, float(value))), 3)
-    except (TypeError, ValueError):
-        return 0.5
-
-
 def record_deltas(
     raw: object,
     *,
     raw_event_id: str,
-    raw_text: str,
     at: object | None = None,
 ) -> list[dict]:
     """Сохранить валидные personality-дельты, привязанные к raw event."""
     if not raw_event_id or not isinstance(raw, list):
+        return []
+    store = _load_store()
+    # Recovery после ошибки доставки не должен второй раз добавлять дельты тех же слов.
+    if any(item.get("raw_event_id") == raw_event_id for item in store["items"]):
         return []
     created_at = (
         at.isoformat(timespec="seconds")
@@ -187,26 +183,16 @@ def record_deltas(
         else str(at or datetime.now().isoformat(timespec="seconds"))
     )
     accepted: list[dict] = []
-    for candidate in raw[:6]:
-        if not isinstance(candidate, dict):
-            continue
-        aspect = str(candidate.get("aspect") or "").strip()
-        summary = str(candidate.get("summary") or "").strip()
-        quote = str(candidate.get("quote") or "").strip()
-        if aspect not in ASPECTS or not summary or not quote:
-            continue
-        if quote not in raw_text:
-            log.warning("personality delta dropped: quote is not verbatim")
-            continue
+    for candidate in raw:
         accepted.append(
             {
                 "id": uuid.uuid4().hex,
                 "created_at": created_at,
                 "raw_event_id": raw_event_id,
-                "aspect": aspect,
-                "summary": summary[:800],
-                "quote": quote[:800],
-                "confidence": _confidence(candidate.get("confidence")),
+                "aspect": candidate["aspect"],
+                "summary": candidate["summary"],
+                "quote": candidate["quote"],
+                "confidence": candidate.get("confidence", 0.5),
                 "status": "pending",
                 "synthesized_in": None,
                 "synthesized_at": None,
@@ -214,7 +200,6 @@ def record_deltas(
         )
     if not accepted:
         return []
-    store = _load_store()
     store["items"].extend(accepted)
     atomic_write_json(deltas_path(), store)
     return accepted

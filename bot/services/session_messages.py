@@ -23,25 +23,42 @@ DOMAIN_LABELS = {
 }
 TG_MSG_LIMIT = 4000
 
+
 def format_q(q_num: int, domain: str = "", question_text: str = "") -> str:
     label = DOMAIN_LABELS.get(domain, domain or "на выбор")
-    body = question_text[:3500].rstrip() + ("…" if len(question_text) > 3500 else "")
-    return f"Q{q_num} · <i>{html.escape(label)}</i>\n\n<code>{html.escape(body)}</code>"
+    return f"Q{q_num} · <i>{html.escape(label)}</i>\n\n<code>{html.escape(question_text)}</code>"
 
 
-def split_for_telegram(text: str) -> list[str]:
-    if len(text) <= TG_MSG_LIMIT:
-        return [text]
-    chunks: list[str] = []
-    rest = text
-    while len(rest) > TG_MSG_LIMIT:
-        cut = rest.rfind("\n", 0, TG_MSG_LIMIT)
-        cut = cut + 1 if cut >= 1000 else TG_MSG_LIMIT
-        chunks.append(rest[:cut])
-        rest = rest[cut:]
-    if rest:
-        chunks.append(rest)
-    return chunks
+def split_for_telegram(text: str, *, limit: int = TG_MSG_LIMIT, as_html: bool = False) -> list[str]:
+    """Разрезаем исходник до экранирования, учитывая сущности HTML и пары UTF-16."""
+    parts = []
+    start = 0
+    last_visible = len(text.rstrip()) - 1
+    while start < len(text):
+        end = start
+        size = 0
+        while end < len(text):
+            char = text[end]
+            width = 2 if ord(char) > 0xFFFF else len(html.escape(char)) if as_html else 1
+            if size + width > limit:
+                break
+            size += width
+            end += 1
+        if end == start:
+            raise ValueError("В сообщении нет места для текста.")
+        if end < len(text):
+            # По возможности оставляем абзац или слово целиком и избегаем пустого хвоста.
+            if start < last_visible < end:
+                end = last_visible
+            lower = start + (end - start) * 3 // 4
+            boundary = text.rfind("\n", lower, end)
+            if boundary == -1:
+                boundary = text.rfind(" ", lower, end)
+            if boundary >= lower:
+                end = boundary + 1
+        parts.append(text[start:end])
+        start = end
+    return parts
 
 
 async def send_question(
@@ -57,25 +74,43 @@ async def send_question(
     event_kind: str | None = None,
     metadata: dict | None = None,
 ) -> Message:
-    body = safe_chat_html(text) if plain else format_q(q_num, domain, text)
-    if suffix:
-        body += suffix
-    request_runtime.check()
-    sent = await bot.send_message(chat_id, body, parse_mode="HTML")
+    overhead = 0 if plain else len(format_q(q_num, domain))
+    parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=True)
     current = session.get()
-    if current is not None:
-        session_log.append_required(
-            session_id=current.id,
-            role="assistant",
-            kind=event_kind or ("reaction" if plain else "question"),
-            text=text,
-            at=getattr(sent, "date", None),
-            message_id=sent.message_id,
-            reply_to_message_id=reply_to_message_id if plain else None,
-            q_num=q_num,
-            domain=domain,
-            metadata=metadata,
-        )
-        session.voice_sent(metadata)
-        session.set_question(text, domain, q_num=q_num, metadata=metadata)
-    return sent
+    delivered: list[Message] = []
+    try:
+        for i, part in enumerate(parts):
+            if plain:
+                body = safe_chat_html(part)
+            elif not i:
+                body = format_q(q_num, domain, part)
+            else:
+                body = f"<code>{html.escape(part)}</code>"
+            if i == len(parts) - 1:
+                body += suffix
+            request_runtime.check()
+            delivered.append(await bot.send_message(chat_id, body, parse_mode="HTML"))
+    finally:
+        # Отмена и обрыв между частями не должны скрыть уже отправленные сообщения.
+        if current is not None and delivered:
+            complete = len(delivered) == len(parts)
+            delivered_text = text if complete else "".join(parts[:len(delivered)])
+            details = dict(metadata or {})
+            if not complete:
+                details.pop("voice", None)
+                details["partial"] = True
+            session_log.append_required(
+                session_id=current.id,
+                role="assistant",
+                kind=event_kind or ("reaction" if plain else "question"),
+                text=delivered_text,
+                at=getattr(delivered[0], "date", None),
+                message_id=delivered[0].message_id,
+                message_ids=[msg.message_id for msg in delivered],
+                reply_to_message_id=reply_to_message_id if plain else None,
+                q_num=q_num, domain=domain, metadata=details,
+            )
+            if complete:
+                session.voice_sent(details)
+            session.set_question(delivered_text, domain, q_num=q_num, metadata=details)
+    return delivered[0]

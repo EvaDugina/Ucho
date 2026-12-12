@@ -16,16 +16,26 @@ VALID = {"sign": "-", "energy": "low", "direction": "auto",
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("response", [{}, {"sign": "0"}, {**VALID, "quality": "unknown"},
-                                      {"insufficient_data": True}, None])
-async def test_classifier_does_not_invent_neutral_on_bad_response(monkeypatch, response):
+                                      {"insufficient_data": 1}, None])
+async def test_classifier_does_not_invent_neutral_on_bad_response(monkeypatch, stub_completion, response):
     async def chat(*args, **kwargs):
         if response is None:
             raise LLMError("offline")
         return response
 
-    monkeypatch.setattr(llm, "_chat_json", chat)
+    stub_completion(chat)
     with pytest.raises(LLMError):
         await llm.classify_mood("Мне грустно")
+
+
+@pytest.mark.asyncio
+async def test_insufficient_data_is_a_valid_result(stub_completion):
+    from unittest.mock import AsyncMock
+
+    chat = AsyncMock(return_value={"insufficient_data": True})
+    stub_completion(chat)
+    assert await llm.classify_mood("Привет.") is None
+    chat.assert_awaited_once()
 
 
 def _source(text="Мне грустно", *, sid="source", at="2026-05-20T21:00:00+03:00"):

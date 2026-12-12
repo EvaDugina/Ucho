@@ -90,16 +90,17 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
                 session_context=transcript,
             )
             request_runtime.check()
-            current.record_mood(classified)
-            mood_vector = moods.session_mood(current.mood_trajectory, mood_file.baseline())
-            mood_file.set_current(mood_vector, source_at=event.get("ts"))
-            moods.log_turn(
-                mood_vector,
-                raw_event_id=raw_event_id,
-                session_id=current.id,
-                q_num=q_num,
-                at=event.get("ts"),
-            )
+            if classified is not None:
+                current.record_mood(classified)
+                mood_vector = moods.session_mood(current.mood_trajectory, mood_file.baseline())
+                mood_file.set_current(mood_vector, source_at=event.get("ts"))
+                moods.log_turn(
+                    mood_vector,
+                    raw_event_id=raw_event_id,
+                    session_id=current.id,
+                    q_num=q_num,
+                    at=event.get("ts"),
+                )
     except Exception:
         log.warning("mood recovery unavailable uid=%s; previous mood retained", uid)
     try:
@@ -119,7 +120,6 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
         apply_processed(
             result,
             raw_event_id=raw_event_id,
-            original_answer=text,
             at=event.get("ts"),
         )
     except LLMError as exc:
@@ -134,7 +134,7 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
         log.exception("pending recovery failed uid=%s event=%s", uid, raw_event_id)
         return
 
-    reaction = str(result.get("reaction") or "").strip() or "Я вижу твоё сообщение."
+    reaction = result["reaction"]
     reaction_q_num = vault.next_q_num()
     metadata = {"voice": decision}
     try:

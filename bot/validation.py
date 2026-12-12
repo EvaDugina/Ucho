@@ -6,7 +6,6 @@ import re
 from difflib import SequenceMatcher
 
 MAX_USER_TEXT = 10_000
-MAX_QUESTION_TEXT = 2_000
 
 
 def _truncate(value: str, limit: int) -> str:
@@ -33,23 +32,10 @@ def safe_user_text(raw: str, limit: int = MAX_USER_TEXT) -> tuple[str, bool]:
     return (_truncate(value, limit) if truncated else value).strip(), truncated
 
 
-def safe_question_text(raw: str) -> str:
-    """Свести LLM-вопрос к одной строке ограниченной длины."""
-    value, _ = safe_user_text(raw, limit=MAX_QUESTION_TEXT)
-    return re.sub(r"\s+", " ", value).strip()
-
-
 def safe_chat_html(text: str) -> str:
-    """Показать LLM-вывод как текст, не как Telegram HTML."""
-    if not text:
-        return ""
-    value = str(text).replace("\r\n", "\n").replace("\r", "\n")
-    value = "".join(
-        char
-        for char in value
-        if char in {"\n", "\t"} or (ord(char) >= 0x20 and ord(char) != 0x7F)
-    )
-    return html.escape(value)
+    """Экранировать динамический текст без изменения содержания."""
+    return html.escape(text)
+
 
 def authored_text(text: str, metadata: dict | None = None) -> str:
     """Отделить видимые цитаты и известный книжный фрагмент от слов автора."""

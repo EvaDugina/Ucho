@@ -1,0 +1,137 @@
+"""Контракты ответов. Решения о содержании остаются в промптах."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator
+
+from . import about, moods
+from .config import DOMAINS
+from .voice import MaskProposal
+
+Text = Annotated[str, StringConstraints(pattern=r"\S")]
+
+
+@dataclass(frozen=True)
+class Completion:
+    raw: str = field(repr=False)
+    model: str
+    request_id: str | None = None
+
+    @classmethod
+    def from_response(cls, response, model: str) -> Completion:
+        choices = getattr(response, "choices", None)
+        message = getattr(choices[0], "message", None) if choices else None
+        content = getattr(message, "content", None)
+        return cls(content if isinstance(content, str) else "", model, getattr(response, "id", None))
+
+
+class Reply(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True, allow_inf_nan=False)
+
+
+class PublicText(Reply):
+    text: Text
+
+
+class Scene(Reply):
+    text: Text | None
+
+
+class Question(Reply):
+    question: Text
+    domain: Literal[*DOMAINS]
+
+
+class Reaction(Reply):
+    reaction: Text
+
+
+class Guidance(Reply):
+    rules: list[Text]
+
+
+class Delta(Reply):
+    aspect: Literal[*sorted(about.ASPECTS)]
+    summary: Text
+    quote: Text
+    confidence: float = Field(ge=0, le=1)
+
+
+class Analysis(Reply):
+    personality_delta: list[Delta]
+
+
+class Mood(Reply):
+    sign: Literal[*moods.SIGNS]
+    energy: Literal[*moods.ENERGY]
+    direction: Literal[*moods.DIRECTION]
+    quality: Literal[*moods.QUALITIES]
+    dominance: Literal[*moods.DOMINANCE]
+
+
+class InsufficientData(Reply):
+    insufficient_data: Literal[True]
+
+    @field_validator("insufficient_data", mode="before")
+    @classmethod
+    def boolean_flag(cls, value):
+        # Для Literal[True] Pydantic также принимает число 1.
+        if not isinstance(value, bool):
+            raise ValueError("Ожидался логический признак.")
+        return value
+
+
+class MetadataUpdate(Reply):
+    field: Literal[*tuple(about.PROFILE_LABELS)]
+    delta_ids: list[Text] = Field(min_length=1)
+    reason: Text
+
+
+class AboutProfile(Reply):
+    speech_register: Text | None = Field(alias="register")
+    tone: Text | None
+    openness: int | None = Field(ge=1, le=5)
+    provocation_tolerance: Literal["low", "medium", "high"] | None
+    thought_flow: Text | None
+    direct_questions_attitude: Literal["welcomes", "needs_context", "avoids", "context_dependent"] | None
+    metadata_updates: list[MetadataUpdate]
+    profile: Text
+
+
+class Fact(Reply):
+    kind: Literal["состояние", "обстоятельство", "намерение", "действие", "способ", "результат", "открытая история"]
+    topic: Text
+    detail: Text
+    quote: Text
+
+
+class Entry(Reply):
+    facts: list[Fact]
+
+
+class Link(Reply):
+    number: int = Field(ge=0)
+    story: Text
+    relation: Literal["повторение", "изменение", "от намерения к действию", "результат", "противоречие"]
+
+
+class Links(Reply):
+    links: list[Link]
+
+
+class Observation(PublicText):
+    sources: list[Text]
+
+
+class Week(Reply):
+    observations: list[Observation]
+
+
+SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
+    "ask": Question, "reaction": Reaction, "telo": Scene, "miniature": PublicText,
+    "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,
+    "mood": Mood | InsufficientData, "about": AboutProfile, "diary-entry": Entry,
+    "diary-links": Links, "diary-mirror": PublicText, "diary-week": Week,
+}.items()}

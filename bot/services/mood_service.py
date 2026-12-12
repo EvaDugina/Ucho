@@ -33,6 +33,8 @@ async def refresh_from_latest(*, at: datetime | None = None) -> str:
             session_context=session_log.transcript(event["session_id"]),
         )
         request_runtime.check()
+        if classified is None:
+            return "no_data"
         # Одна повторная оценка с контекстом, без смешивания с прошлым /mirror.
         vector = moods.session_mood([classified], prior=moods._to_numeric(classified))
         mood_file.set_current(vector, source_at=event["ts"], analyzed_at=at, trigger="about")

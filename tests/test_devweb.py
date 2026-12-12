@@ -64,6 +64,23 @@ def test_debug_off_disables_web_and_login(tmp_path, monkeypatch, capsys):
 
 
 @pytest.mark.asyncio
+async def test_retry_clears_preview_and_style_warnings_do_not_block(as_user, tmp_path, monkeypatch):
+    studio = Studio("key", Drafts(tmp_path / "draft.json"))
+    chat = Chat(as_user)
+    create = AsyncMock(side_effect=[
+        Fragments(['{"question":"Черновик","domain":"wrong"}']),
+        Fragments(['{"question":"Два? Ещё вопрос?","domain":"work"}']),
+    ])
+    monkeypatch.setattr(llm._client.chat.completions, "create", create)
+    turn = chat.submit(studio.dispatcher, studio.drafts, "/ask тема", DEFAULT_MODEL, "lunar")
+    await settle(chat)
+    assert [step["status"] for step in turn["steps"][-2:]] == ["повтор", "готово"]
+    assert turn["status"] == "готово" and not turn["preview"] and turn["checks"]["issues"]
+    assert "Два? Ещё вопрос?" in turn["messages"][0]["text"]
+    assert "Черновик" not in str(turn)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("model", MODELS)
 @pytest.mark.parametrize("provider", ["OpenRouter", "AITunnel"])
 async def test_web_ask_menu_mask_snapshot_and_live_stream(as_user, tmp_path, monkeypatch, model, provider):
@@ -119,7 +136,7 @@ async def test_all_note_steps_use_selected_model_and_cancel_keeps_raw(as_user, t
     async with asyncio.timeout(4):
         while not first["preview"]:
             await asyncio.sleep(.01)
-    assert first["preview"] == "Принято."
+    assert first["preview"] == "Принято. Что случилось?"
     assert all(call.kwargs["model"] == "deepseek-v4.1-flash" for call in calls.await_args_list)
     assert all(step["provider"] == "AITunnel" for step in first["steps"])
     assert len(first["steps"]) == 4
@@ -169,7 +186,7 @@ async def test_web_http_access_commands_sse_and_settings(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_mirror_trace_redacts_rejected_draft_and_leta_is_isolated(as_user, tmp_path, monkeypatch):
+async def test_mirror_trace_hidden_while_public_answer_is_unchanged_and_leta_is_isolated(as_user, tmp_path, monkeypatch):
     studio = Studio("key", Drafts(tmp_path / "draft.json"))
     first, other = Chat(as_user), Chat(as_user + 100_000)
     secret = "У синей реки светились фонари"
@@ -183,12 +200,13 @@ async def test_mirror_trace_redacts_rejected_draft_and_leta_is_isolated(as_user,
     monkeypatch.setattr(about_service, "refresh_profile", AsyncMock(return_value=("", "", "")))
     monkeypatch.setattr(about, "render_for_prompt", lambda: "")
     monkeypatch.setattr(diary, "index", AsyncMock(return_value=([], True)))
-    calls = AsyncMock(side_effect=[reply({"text": secret}), reply({"text": "Сохранилось одно воспоминание."})])
+    calls = AsyncMock(return_value=reply({"text": secret}))
     monkeypatch.setattr(llm._client.chat.completions, "create", calls)
     turn = first.submit(studio.dispatcher, studio.drafts, "/mirror", DEFAULT_MODEL, None)
     await settle(first)
-    assert secret not in json.dumps(turn, ensure_ascii=False)
-    assert turn["messages"][0]["text"] == "Сохранилось одно воспоминание."
+    assert secret not in json.dumps(turn["steps"], ensure_ascii=False)
+    assert turn["messages"][0]["text"] == secret
+    calls.assert_awaited_once()
     first.submit(studio.dispatcher, studio.drafts, "/leta УДАЛИТЬ " + str(first.uid), DEFAULT_MODEL, None)
     await settle(first)
     userctx.set_user(first.uid)
@@ -197,10 +215,10 @@ async def test_mirror_trace_redacts_rejected_draft_and_leta_is_isolated(as_user,
     assert list(session_log.iter_events())[0]["text"] == secret
 
 
-def test_partial_json_never_displays_service_fields_or_questions():
+def test_partial_json_shows_questions_without_service_fields():
     assert preview("ask", '{"domain":"work","question":"До') == "До"
     assert preview("ask", '{"domain":"work"') == ""
-    assert preview("reaction", '{"reaction":"Да. Правда?! Скорее') == "Да."
+    assert preview("reaction", '{"reaction":"Да. Правда?! Скорее') == "Да. Правда?!"
 
 
 @pytest.mark.asyncio

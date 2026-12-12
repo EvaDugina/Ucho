@@ -6,16 +6,13 @@ MARKS = {"dots": r"…|\.{3}", "dash": r"[—–]|\s-\s", "emoji": r"[☀-➿\U0
          "profanity": r"(?i)\b(?:хуй|бля(?:ть|дь)|пизд\w*|ебать)\b"}
 
 
-def check(text, task, rules, raw=None):
+def check(text, task, rules):
     issues = []
-    original = text if raw is None else raw
-    questions = len(re.findall("[?？]", original))
+    questions = len(re.findall("[?？]", text))
     if task == "ask" and questions != 1:
         issues.append("В /ask нужен ровно один вопрос")
     if task == "reaction" and questions:
-        issues.append("Встречный вопрос в исходной реакции")
-    if raw is not None and raw.strip() != text:
-        issues.append("Текст изменён при проверке")
+        issues.append("Встречный вопрос в реакции")
     count = sum(bool(s.strip()) for s in SENTENCES.findall(text))
     if not rules.get("minimum", 1) <= count <= rules.get("maximum", 10000):
         issues.append("Количество предложений вне диапазона")

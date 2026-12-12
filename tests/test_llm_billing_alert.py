@@ -52,16 +52,16 @@ async def test_billing_alert_once_until_api_recovers(monkeypatch):
     llm.set_billing_notifier(notify)
     for _ in range(2):
         with pytest.raises(LLMError) as caught:
-            await llm._chat_json("ask", [])
+            await llm._completion("ask", [], .2)
         assert caught.value.billing is True
         assert caught.value.user_message == "Я без денег."
     assert sent == ["alert"]
 
-    assert await llm._chat_json("ask", []) == {"ok": True}
+    assert (await llm._completion("ask", [], .2)).raw == '{"ok": true}'
     llm.set_billing_notifier(None)
     llm.set_billing_notifier(notify)
     with pytest.raises(LLMError):
-        await llm._chat_json("ask", [])
+        await llm._completion("ask", [], .2)
     assert sent == ["alert", "alert"]
 
 
@@ -79,11 +79,11 @@ async def test_guest_billing_error_alerts_owner_once_even_after_restart(monkeypa
     userctx.set_user(main.OWNER_TELEGRAM_ID + 1)
     for _ in range(2):
         with pytest.raises(LLMError):
-            await llm._chat_json("ask", [])
+            await llm._completion("ask", [], .2)
     llm.set_billing_notifier(None)
     llm.set_billing_notifier(lambda: main._send_billing_alert(bot))
     with pytest.raises(LLMError):
-        await llm._chat_json("ask", [])
+        await llm._completion("ask", [], .2)
     assert sent == [(main.OWNER_TELEGRAM_ID, "Я без денег.")]
 
 
@@ -100,10 +100,10 @@ async def test_other_model_success_does_not_rearm_billing_alert(monkeypatch):
 
     llm.set_billing_notifier(notify)
     with pytest.raises(LLMError):
-        await llm._chat_json("ask", [])
-    assert await llm._chat_json("about", []) == {"reply": "Другой ответ"}
+        await llm._completion("ask", [], .2)
+    assert (await llm._completion("about", [], .2)).raw == '{"reply": "Другой ответ"}'
     with pytest.raises(LLMError):
-        await llm._chat_json("ask", [])
+        await llm._completion("ask", [], .2)
     assert sent == ["alert"]
 
 
@@ -111,7 +111,6 @@ async def test_other_model_success_does_not_rearm_billing_alert(monkeypatch):
 @pytest.mark.parametrize(("first", "uses_fallback"), [
     (_reply('{"reply": "Основная"}'), False),
     (_api_error(402), True),
-    (_reply("Некорректный JSON"), True),
 ])
 async def test_successful_model_route_does_not_alert(monkeypatch, first, uses_fallback):
     primary, fallback = "gemini-3.8-flash", "gemini-3.7-flash"
@@ -120,7 +119,8 @@ async def test_successful_model_route_does_not_alert(monkeypatch, first, uses_fa
     notify = AsyncMock()
     llm.set_billing_notifier(notify)
 
-    assert await llm._chat_json("about", []) == {"reply": "Резервная" if uses_fallback else "Основная"}
+    reply = await llm._completion("about", [], .2)
+    assert ("Резервная" if uses_fallback else "Основная") in reply.raw
     assert [call.kwargs["model"] for call in create.await_args_list] == (
         [primary, fallback] if uses_fallback else [primary]
     )
@@ -139,10 +139,10 @@ async def test_rate_limit_is_not_billing_but_insufficient_quota_is(monkeypatch):
 
     llm.set_billing_notifier(notify)
     with pytest.raises(LLMError):
-        await llm._chat_json("about", [])
+        await llm._completion("about", [], .2)
     assert sent == []
     with pytest.raises(LLMError):
-        await llm._chat_json("about", [])
+        await llm._completion("about", [], .2)
     assert sent == ["alert"]
 
 
@@ -159,7 +159,7 @@ async def test_telegram_failure_does_not_hide_llm_error(monkeypatch):
     llm.set_billing_notifier(notify)
     for _ in range(2):
         with pytest.raises(LLMError):
-            await llm._chat_json("ask", [])
+            await llm._completion("ask", [], .2)
     assert attempts == ["attempt", "attempt"]
     assert not llm._billing_alert_state_path.exists()
 

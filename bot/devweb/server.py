@@ -219,7 +219,7 @@ class Studio:
                     with self.drafts.db:
                         self.drafts.db.execute("DELETE FROM records WHERE kind='feedback' AND id=?", (data["delete"],))
                 else:
-                    record = {k: str(data.get(k, ""))[:5000] for k in
+                    record = {k: str(data.get(k, "")) for k in
                               ("input", "answer", "corrected", "task", "model", "mask", "label", "revision")}
                     if not record["answer"].strip() or record["task"] not in {"ask", "reaction"}:
                         raise ValueError("Выберите ответ для оценки.")

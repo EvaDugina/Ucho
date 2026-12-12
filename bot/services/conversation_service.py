@@ -118,16 +118,17 @@ async def process_probe_answer(
             session_context=session_context,
         )
         request_runtime.check()
-        current.record_mood(per_message)
-        mood_vec = moods.session_mood(current.mood_trajectory, mood_file.baseline())
-        mood_file.set_current(mood_vec, source_at=event.get("ts"))
-        moods.log_turn(
-            mood_vec,
-            raw_event_id=str(event["event_id"]),
-            session_id=current.id,
-            q_num=active_q_num,
-            at=event.get("ts"),
-        )
+        if per_message is not None:
+            current.record_mood(per_message)
+            mood_vec = moods.session_mood(current.mood_trajectory, mood_file.baseline())
+            mood_file.set_current(mood_vec, source_at=event.get("ts"))
+            moods.log_turn(
+                mood_vec,
+                raw_event_id=str(event["event_id"]),
+                session_id=current.id,
+                q_num=active_q_num,
+                at=event.get("ts"),
+            )
     except Exception:
         log.exception("mood detection failed (non-fatal)")
 
@@ -147,11 +148,10 @@ async def process_probe_answer(
     apply_processed(
         result,
         raw_event_id=event["event_id"],
-        original_answer=text,
         at=at,
     )
 
-    reaction = str(result.get("reaction") or "").strip() or "Я услышала тебя."
+    reaction = result["reaction"]
     new_q_num = vault.next_q_num()
     reaction_metadata = {"voice": decision}
     return ReactionPayload(

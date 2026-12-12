@@ -23,12 +23,10 @@ async def choose(
             guidance=communication.current_guidance(), mood=mood,
             task_context=task_context,
         )
-        # Проверка нужна и на границе сервиса: неподдержанная схема не идёт в policy.
-        proposal = voice.MaskProposal.model_validate(proposal)
     except Exception:
         log.warning("mask selection unavailable; using lunar")
         proposal = None
-    decision = voice.resolve(proposal, current=current, replies=replies, message=message)
+    decision = voice.resolve(proposal, current=current, replies=replies)
     if active:
         active.turn["decision"] = decision
     return decision

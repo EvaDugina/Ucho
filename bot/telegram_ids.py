@@ -77,3 +77,18 @@ class ChatMessages:
         if not self.owns(record):
             return None
         return record.get("telegram_message_id", record.get("message_id"))
+
+    def message_ids(self, record: dict) -> list[int]:
+        """Все части одной реплики, включая прежний формат с единственным ID."""
+        if not self.owns(record):
+            return []
+        values = record.get("telegram_message_ids")
+        if not isinstance(values, list):
+            values = [self.message_id(record)]
+        ids = []
+        for value in values:
+            if isinstance(value, str) and value.isdecimal():
+                value = int(value)
+            if type(value) is int:
+                ids.append(value)
+        return ids

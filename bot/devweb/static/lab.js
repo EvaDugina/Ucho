@@ -21,7 +21,7 @@ function inspect(turn, source, shared=[]) {
   if (turn.checks) {
     parts.push(note(turn.checks.sentences + " предл. · " + turn.checks.words + " слов"));
     for (const issue of turn.checks.issues) parts.push(el("p","warning",issue));
-    if (!turn.checks.issues.length) parts.push(note("Формальные проверки пройдены"));
+    if (!turn.checks.issues.length) parts.push(note("Замечаний по стилю нет"));
   }
   if (active?.sections) {
     parts.push(title("Состав промпта"));
@@ -339,7 +339,7 @@ export async function tests(body) {
         const avg = list => list.length ? (list.reduce((a,b)=>a+b,0)/list.length).toFixed(1) : "—";
         const banned = r.rows.flatMap(x => x.issues).filter(x => x.startsWith("Запрещённое") || x.startsWith("Нежелательная")).length;
         const card = group("variant", title(model(r.model)),note(r.voiceName+" · v"+r.revision+" · "+r.status),
-          el("strong","",r.passed + " из " + r.total + " прошли проверки"),
+          el("strong","",r.passed + " из " + r.total + " без замечаний"),
           note("Запрещённые выражения · " + banned),
           note("Повторы начала · " + r.repeated + "   /   Слов в среднем · " + avg(r.rows.map(t=>t.words))),
           note("Твоя оценка · " + avg(scores) + " из 5"));
@@ -385,7 +385,7 @@ export async function tests(body) {
       await box.ready;
       follow(await post("jobs",{variants:[box.value()],cases:ids}));
     },"primary"),count));
-  body.append(note("Формат и речь проверяются автоматически. Характер оцениваешь ты по шкале от 1 до 5."),form,status,reports);
+  body.append(note("Замечания о стиле не меняют ответы. Характер оцениваешь ты по шкале от 1 до 5."),form,status,reports);
   if (runningTest) follow(runningTest);
   await history();
 }

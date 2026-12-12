@@ -8,7 +8,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bot import diary, handlers, llm, session, session_log, userctx, vault
-from bot.errors import LLMError
 from bot.services import deletion_service, diary_delivery
 from bot.services.session_messages import TG_MSG_LIMIT
 
@@ -23,10 +22,10 @@ def write(day, text, *, role="user", kind="note", metadata=None):
 
 
 @pytest.mark.asyncio
-async def test_telo_uses_latest_authored_words(as_user, monkeypatch):
+async def test_telo_uses_latest_authored_words(as_user, monkeypatch, stub_completion):
     scene = "Я открыла форточку. Занавеска чуть приподнялась."
     chat = AsyncMock(return_value={"text": scene})
-    monkeypatch.setattr(llm, "_chat_json", chat)
+    stub_completion(chat)
     write(1, "«Он нервничал»")
     assert "Расскажи" in await diary_delivery.body_reply()
     chat.assert_not_awaited()
@@ -43,8 +42,7 @@ async def test_telo_uses_latest_authored_words(as_user, monkeypatch):
     chat.return_value = {"text": None}
     assert "не уловила" in await diary_delivery.body_reply()
     chat.return_value = {"text": "я" * 161}
-    with pytest.raises(LLMError):
-        await diary_delivery.body_reply()
+    assert await diary_delivery.body_reply() == "я" * 161
 
 
 @pytest.mark.asyncio
@@ -104,40 +102,39 @@ async def test_migration_links_days_preserves_exception_and_resumes(as_user, mon
 
 
 @pytest.mark.asyncio
-async def test_invalid_evidence_is_retried_without_losing_raw(as_user, monkeypatch):
+async def test_index_accepts_model_quote_and_keeps_original_raw(as_user, monkeypatch):
     write(1, "Трудный разговор состоялся.")
     model = AsyncMock(return_value={"facts": [{"kind": "результат", "topic": "разговор",
                                                "detail": "Помирились.", "quote": "мы помирились"}]})
     monkeypatch.setattr(llm, "diary_json", model)
-    with pytest.raises(LLMError, match="unsupported"):
-        await diary.index(diary.entries())
-    model.return_value = {"facts": []}
-    assert await diary.index(diary.entries()) == ([], True)
-    assert len(diary.entries()) == 1 and model.await_count == 2
+    facts, done = await diary.index(diary.entries())
+    assert done and facts[0]["quote"] == "мы помирились"
+    assert diary.entries()[0]["text"] == "Трудный разговор состоялся."
+    assert await diary.index(diary.entries()) == (facts, True)
+    model.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_single_entry_mirror_rephrases_unquoted_copy_and_uses_profile(as_user, monkeypatch):
+async def test_mirror_accepts_unquoted_copy_and_uses_profile(as_user, monkeypatch):
     original = "Я медленно дошла до дома."
     write(7, original)
     model = AsyncMock(side_effect=[
         {"facts": [{"kind": "действие", "topic": "дорога", "detail": "Вернулась домой пешком.", "quote": original}]},
         {"text": "За неделю ты обнаружила: МЕДЛЕННО дошла, до дома."},
-        {"text": "В одной записи виден выбранный темп прогулки. Для сравнения нужны другие дни."},
     ])
     monkeypatch.setattr(llm, "diary_json", model)
     monkeypatch.setattr(diary.communication, "refresh_for_report", AsyncMock())
     monkeypatch.setattr(diary.about_service, "refresh_profile", AsyncMock(return_value=("", "Нейтральный профиль.", None)))
     result = await diary.mirror()
-    assert result.startswith("В одной записи")
+    assert result == "За неделю ты обнаружила: МЕДЛЕННО дошла, до дома."
     request = model.await_args.args[1]
     assert request["total_entries"] == 1 and request["profile"] == "Нейтральный профиль."
     assert "quote" not in request["facts"][0]
-    assert not diary.QuoteCheck([original]).copies(result)
+    assert model.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_week_requires_new_evidence_and_rejects_quoted_copy(as_user, monkeypatch):
+async def test_week_preselects_evidence_and_accepts_first_reply(as_user, monkeypatch):
     older = write(4, "Я заранее готовлю этот разговор.")
     newer = write(10, "Я наконец позвонила сестре.")
     write(13, "Это написано уже после разбора.")
@@ -157,38 +154,38 @@ async def test_week_requires_new_evidence_and_rejects_quoted_copy(as_user, monke
     monkeypatch.setattr(llm, "diary_json", model)
     monkeypatch.setattr(diary.communication, "refresh_for_report", AsyncMock())
     result = await diary.weekly(SUNDAY, [])
-    assert len(seen) == 2
-    assert result == [{"story": older["event_id"] + "/0", "text": "Подготовка сменилась поступком.",
+    assert len(seen) == 1
+    assert result == [{"story": older["event_id"] + "/0", "text": "Заранее готовлю этот разговор.",
                        "sources": [older["event_id"] + "/0", newer["event_id"] + "/0"]}]
     assert seen[0]["from"].startswith("2026-12-06T10:00")
     assert all(f["date"] < SUNDAY.isoformat() for f in seen[0]["history"])
 
 
 @pytest.mark.asyncio
-async def test_margins_receive_only_their_recent_replies(as_user, monkeypatch):
+async def test_margins_receive_only_their_recent_replies(as_user, monkeypatch, stub_completion):
     write(9, "Секрет дневника для проверки.")
     session.start(domain="ethics")
     initial = session.get().to_dict()
-    sent = ["Пыль.", "У дверей чёрные туфли. Каблук натёрт только у левой.", "Тонко звякнул фарфор."]
-    model = AsyncMock(side_effect=[{"text": "Мне все равно."}, *({"text": t} for t in sent)])
-    monkeypatch.setattr(llm, "_chat_json", model)
+    sent = ["Мне все равно.", "Ты дома?\nЗа окном тихо. Уже ночь.", "Пыль.", "У дверей чёрные туфли. Каблук натёрт только у левой.", "Тонко звякнул фарфор."]
+    model = AsyncMock(side_effect=[{"text": t} for t in sent])
+    stub_completion(model)
     recent = []
     for expected in sent:
         assert await diary_delivery.margin(recent) == expected
         recent.append(expected)
     for call in model.await_args_list:
         route, messages = call.args
-        assert route == "margins" and "На блюдце осталась вишнёвая косточка" in messages[0]["content"]
+        assert route == "miniature" and "На блюдце осталась вишнёвая косточка" in messages[0]["content"]
         assert "Секрет дневника" not in str(messages)
         assert "Маска Lunar" not in str(messages)
     assert session.get().to_dict() == initial
 
 
 @pytest.mark.asyncio
-async def test_plain_reaction_suppresses_model_question(monkeypatch, as_user):
+async def test_plain_reaction_preserves_model_question(monkeypatch, stub_completion, as_user):
     replies = [{"personality_delta": []}, {"reaction": "Я поняла. Что было дальше?"}]
-    monkeypatch.setattr(llm, "_chat_json", AsyncMock(side_effect=replies))
-    assert (await llm.process_answer("", "Запись.", None))["reaction"] == "Я поняла."
+    stub_completion(AsyncMock(side_effect=replies))
+    assert (await llm.process_answer("", "Запись.", None))["reaction"] == "Я поняла. Что было дальше?"
 
 
 @pytest.mark.asyncio
@@ -277,15 +274,15 @@ def test_legacy_queue_preserves_raw_and_selects_last_note(as_user):
     assert not session.has_queued()
 
 @pytest.mark.asyncio
-async def test_mirror_rewrites_uninvited_question(as_user, monkeypatch):
+async def test_mirror_keeps_uninvited_question(as_user, monkeypatch):
     write(8, "День прошёл.")
     model = AsyncMock(side_effect=[{"facts": []}, {"text": "О чём ты думаешь?"},
                                   {"text": "По одной короткой записи перемен пока не видно."}])
     monkeypatch.setattr(llm, "diary_json", model)
     monkeypatch.setattr(diary.communication, "refresh_for_report", AsyncMock())
     monkeypatch.setattr(diary.about_service, "refresh_profile", AsyncMock(return_value=("", "", None)))
-    assert "?" not in await diary.mirror()
-    assert model.await_args.args[1]["draft_to_rewrite"] == "О чём ты думаешь?"
+    assert await diary.mirror() == "О чём ты думаешь?"
+    assert model.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -295,9 +292,15 @@ async def test_mirror_rewrites_uninvited_question(as_user, monkeypatch):
 ])
 async def test_mirror_sends_complete_report(as_user, monkeypatch, report):
     monkeypatch.setattr(diary, "mirror", AsyncMock(return_value=report))
-    send = AsyncMock()
-    await handlers.cmd_mirror(SimpleNamespace(answer=send))
-    chunks = [call.args[0] for call in send.await_args_list]
+    send = AsyncMock(side_effect=[SimpleNamespace(message_id=n) for n in range(11, 20)])
+    bot = SimpleNamespace(send_message=send)
+    await diary_delivery.send_manual_reply(bot, as_user, 10, kind="mirror")
+    await diary_delivery.send_manual_reply(bot, as_user, 10, kind="mirror")
+    diary.mirror.assert_awaited_once()
+    chunks = [call.args[1] for call in send.await_args_list]
     assert "".join(chunks) == report
     assert all(0 < len(chunk) <= TG_MSG_LIMIT for chunk in chunks)
     assert (len(chunks) > 1) == (len(report) > TG_MSG_LIMIT)
+    slot, = diary_delivery._load_state()[1]["manual"].values()
+    assert slot["kind"] == "mirror" and slot["text"] == report
+    assert slot["telegram_message_ids"] == deletion_service.collect_chat_message_ids() == list(range(11, 11 + len(chunks)))

@@ -22,7 +22,6 @@ STEPS = {
     "telo": ("Образ состояния", "dialogue/telo.md", 0.6),
     "miniature": ("Миниатюра и семь образцов", "diary/miniature.md", 0.85),
     "communication": ("Пожелания к общению", "analysis/communication.md", 0.2),
-    "communication-review": ("Проверка пожеланий", "analysis/communication-review.md", 0.1),
     "about": ("Накопленный профиль", "analysis/about.md", 0.3),
     "diary-entry": ("События записи", "diary/diary-entry.md", 0.2),
     "diary-links": ("Связи событий", "diary/diary-links.md", 0.2),
@@ -40,7 +39,7 @@ GROUPS = {
     "/ask": ["select_mask", "ask"],
     "/miniature": ["miniature"],
     "/telo": ["telo"],
-    "/mirror": ["communication", "communication-review", "about", "diary-entry", "diary-links", "diary-mirror"],
+    "/mirror": ["communication", "about", "diary-entry", "diary-links", "diary-mirror"],
     "/pebble": [], "/start": [], "/help": [], "/leta": [],
 }
 EXTRA_FILES = {
@@ -117,7 +116,7 @@ class Example(Strict):
     mask: str
     task: Literal["ask", "reaction"]
     input: Text
-    answer: Text
+    answer: Annotated[str, StringConstraints(pattern=r"\S")]
 
 
 def check_speech(rules):
@@ -143,6 +142,18 @@ class Edition(Strict):
     speech: Speech = Field(default_factory=dict)
     masks: dict[str, Persona]
     examples: list[Example] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def read_legacy(cls, data):
+        # Поддерживаем опубликованные файлы и снимки SQLite без перезаписи их истории.
+        if isinstance(data, dict):
+            data = dict(data)
+            for field, key in (("prompts", "analysis/communication-review.md"),
+                               ("temperatures", "communication-review")):
+                if isinstance(data.get(field), dict) and key in data[field]:
+                    data[field] = {k: v for k, v in data[field].items() if k != key}
+        return data
 
     @model_validator(mode="after")
     def valid(self):
@@ -204,7 +215,8 @@ class Edition(Strict):
                 value = " · ".join(value)
             if value:
                 speech.append(f"{label} — {value}")
-        examples = [{"ситуация": x.input, "реплика": x.answer}
+        # Библиотека и снимки хранят примеры целиком, размер ограничен только в промпте.
+        examples = [{"ситуация": x.input[:5000], "реплика": x.answer[:5000]}
                     for x in self.examples if x.task == task and x.mask == mask]
         sections = {
             "Общие правила": self.prompts["core/base.md"],

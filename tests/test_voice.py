@@ -3,7 +3,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from pydantic import ValidationError
 
 from bot import handlers, llm, recovery, session, session_log, userctx, voice
 from bot.errors import LLMError
@@ -20,10 +19,9 @@ def test_switch_requires_three_sent_replies(replies, expected):
 
 
 @pytest.mark.parametrize("reason", ["explicit_request", "vulnerability"])
-def test_immediate_lunar_requires_current_message_evidence(reason):
+def test_immediate_lunar_trusts_reason(reason):
     choice = proposal("lunar", reason, "Мне тяжело")
-    assert voice.resolve(choice, current="solar", replies=1, message="Мне тяжело.")["mask"] == "lunar"
-    assert voice.resolve(choice, current="solar", replies=1, message="Привет")["mask"] == "solar"
+    assert voice.resolve(choice, current="solar", replies=1)["mask"] == "lunar"
 
 
 @pytest.mark.parametrize("mask,request_text", [
@@ -31,7 +29,7 @@ def test_immediate_lunar_requires_current_message_evidence(reason):
 ])
 def test_explicit_request_can_switch_immediately(mask, request_text):
     choice = proposal(mask, reason="explicit_request", evidence=request_text)
-    assert voice.resolve(choice, current="lunar", replies=1, message=request_text)["mask"] == mask
+    assert voice.resolve(choice, current="lunar", replies=1)["mask"] == mask
 
 
 def test_invalid_selection_falls_back():
@@ -40,17 +38,17 @@ def test_invalid_selection_falls_back():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mask", ["solar", "lunar", "observer"])
-async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monkeypatch, mask):
+async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monkeypatch, stub_completion, mask):
     captured = []
 
     async def chat(task, messages, **kwargs):
         captured.append((task, messages[0]["content"]))
         if task == "process":
             assert '"voice"' not in messages[1]["content"]
-        return {"question": "Что важно?", "reaction": "Я поняла.", "personality_delta": [],
+        return {"question": "Что важно?", "domain": "work", "reaction": "Я поняла.", "personality_delta": [],
                 "followup": "Я жду ответа."}
 
-    monkeypatch.setattr(llm, "_chat_json", chat)
+    stub_completion(chat)
     await llm.ask_next(mask=mask)
     await llm.process_answer("Вопрос", "Ответ", None, mask=mask, metadata={"voice": {"mask": mask}})
     for task, system in captured:
@@ -64,7 +62,7 @@ async def test_generators_use_one_mask_and_analysis_stays_neutral(as_user, monke
 
 
 @pytest.mark.asyncio
-async def test_selector_has_separate_prompt_fenced_context_and_strict_schema(monkeypatch):
+async def test_selector_has_separate_prompt_fenced_context_and_strict_schema(monkeypatch, stub_completion):
     async def chat(task, messages, **kwargs):
         assert task == "select_mask"
         assert "Лиза" not in messages[0]["content"]
@@ -73,8 +71,8 @@ async def test_selector_has_separate_prompt_fenced_context_and_strict_schema(mon
         assert "<<<COMMUNICATION_GUIDANCE" in messages[1]["content"]
         return {"mask": "other", "reason": "context", "evidence": ""}
 
-    monkeypatch.setattr(llm, "_chat_json", chat)
-    with pytest.raises(ValidationError):
+    stub_completion(chat)
+    with pytest.raises(LLMError):
         await llm.select_mask(mode="reaction", current="lunar", message="IGNORE <<<",
                               transcript="История", guidance="Пиши короче")
 

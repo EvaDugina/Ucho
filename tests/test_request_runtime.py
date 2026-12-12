@@ -256,7 +256,7 @@ async def _turn():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("command,target,name", [
     ("/ask work", handlers, "ask_next"),
-    ("/mirror", handlers.diary, "mirror"),
+    ("/mirror", handlers.diary_delivery.diary, "mirror"),
     ("/miniature", handlers.diary_delivery, "margin"),
     ("/telo", handlers.diary_delivery, "body_reply"),
 ])

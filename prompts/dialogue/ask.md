@@ -11,7 +11,7 @@
 Допустимые темы: `ethics`, `aesthetics`, `politics`, `everyday`,
 `relationships`, `identity`, `mortality`, `nationality`, `knowledge`, `work`.
 
-Верни:
+Сформулируй коротко, желательно в одну строку до 2000 символов. Заполни оба поля JSON.
 
 ```json
 {

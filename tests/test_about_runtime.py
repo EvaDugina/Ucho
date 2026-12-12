@@ -26,13 +26,13 @@ def _record():
             },
         ],
         raw_event_id="s:000001",
-        raw_text="Я сказал: я довожу дело до конца.",
     )
 
 
 def test_delta_validation_and_ids(as_user):
     accepted = _record()
-    assert len(accepted) == 1
+    assert len(accepted) == 2
+    assert accepted[1]['quote'] == 'этого в сыром тексте нет'
     assert accepted[0]["id"]
     assert accepted[0]["raw_event_id"] == "s:000001"
     assert accepted[0]["status"] == "pending"
@@ -131,7 +131,7 @@ async def test_existing_fenced_profile_is_presented_without_new_version(as_user,
 @pytest.mark.asyncio
 async def test_no_pending_does_not_rewrite_profile_or_evidence(as_user, monkeypatch):
     _record()
-    _record()  # Две дельты одного raw-сообщения — всё ещё одно сообщение.
+    assert not _record()  # Повтор recovery не дублирует уже записанную партию.
     store = about._load_store()
     for item in store["items"]:
         item["status"] = "synthesized"
@@ -146,7 +146,7 @@ async def test_no_pending_does_not_rewrite_profile_or_evidence(as_user, monkeypa
         return {"register": "книжный", "tone": "спокойный", "openness": 4,
                 "provocation_tolerance": None, "profile": "Не подменять исходный текст."}
 
-    monkeypatch.setattr(about_service.llm, "_chat_json", chat)
+    monkeypatch.setattr(about_service.llm, "_completion", chat)
     at = datetime(2026, 9, 19, 22, 30, tzinfo=timezone.utc)
     _, profile, version = await about_service.refresh_profile(at=at)
     assert version is None

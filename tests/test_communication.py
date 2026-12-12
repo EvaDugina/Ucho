@@ -10,16 +10,8 @@ def _user_message(session_id: str, text: str) -> None:
     session_log.append_required(session_id=session_id, role="user", kind="answer", text=text)
 
 
-@pytest.fixture
-def approve_persona(monkeypatch):
-    async def approve(rules):
-        return rules
-
-    monkeypatch.setattr(llm, "validate_communication_rules", approve)
-
-
 @pytest.mark.asyncio
-async def test_communication_versions_only_new_user_messages(as_user, monkeypatch, approve_persona):
+async def test_communication_versions_only_new_user_messages(as_user, monkeypatch):
     session_log.append_required(
         session_id="conversation-one", role="assistant", kind="question", text="Как отвечать?"
     )
@@ -37,7 +29,6 @@ async def test_communication_versions_only_new_user_messages(as_user, monkeypatc
     assert len(paths) == 1
     assert paths[0].name.startswith("общение_")
     assert paths[0].read_text(encoding="utf-8") == first
-    assert paths[0].stat().st_size <= communication.MAX_MARKDOWN_BYTES
     assert "Как отвечать?" in seen[0][1]
     assert "Пожалуйста, спрашивай прямо." in seen[0][1]
     assert "Без длинных вступлений." in seen[0][1]
@@ -63,7 +54,7 @@ async def test_communication_versions_only_new_user_messages(as_user, monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_failed_analysis_keeps_new_messages_for_retry(as_user, monkeypatch, approve_persona):
+async def test_failed_analysis_keeps_new_messages_for_retry(as_user, monkeypatch):
     _user_message("conversation", "Говори со мной спокойнее.")
 
     async def broken(*args):
@@ -86,7 +77,7 @@ async def test_failed_analysis_keeps_new_messages_for_retry(as_user, monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_communication_profile_is_fenced_in_question(as_user, monkeypatch):
+async def test_communication_profile_is_fenced_in_question(as_user, monkeypatch, stub_completion):
     monkeypatch.setattr(communication, "current_guidance", lambda: "Говори короче.")
     monkeypatch.setattr(llm.about, "render_for_prompt", lambda: "")
     monkeypatch.setattr(llm.mood_file, "render_for_prompt", lambda: "")
@@ -96,22 +87,32 @@ async def test_communication_profile_is_fenced_in_question(as_user, monkeypatch)
         captured.update(task=task, system=messages[0]["content"], user=messages[1]["content"])
         return {"question": "Что тебе сейчас важно?", "domain": "everyday"}
 
-    monkeypatch.setattr(llm, "_chat_json", chat)
+    stub_completion(chat)
     await llm.ask_next(domain="everyday")
     assert captured["task"] == "ask"
     assert "Говори короче." not in captured["system"]
     assert "<<<COMMUNICATION_GUIDANCE" in captured["user"]
 
 
-def test_communication_file_has_hard_size_limit():
-    from datetime import datetime
+@pytest.mark.asyncio
+async def test_communication_file_keeps_every_rule(as_user, stub_completion):
+    from unittest.mock import AsyncMock
 
-    content = communication._content(["д" * 500] * 12, datetime(2026, 10, 2))
-    assert len(content.encode("utf-8")) <= communication.MAX_MARKDOWN_BYTES
+    _user_message("conversation", "Мне нравится обстоятельный ответ.")
+    rules = ["д" * 500] * 15 + ["Последнее правило."]
+    provider = AsyncMock(side_effect=[{"rules": rules}, {"question": "Да?", "domain": "work"}])
+    stub_completion(provider)
+    content = await communication.refresh_for_report()
+    assert content.count("д" * 500) == 15 and content.endswith("- Последнее правило.\n")
+    await llm.ask_next()
+    assert communication.current_guidance() == content
+    assert [call.args[0] for call in provider.await_args_list] == ["communication", "ask"]
+    context = provider.await_args.args[1][-1]["content"]
+    assert content[:4096] in context and "Последнее правило" not in context
 
 
 @pytest.mark.asyncio
-async def test_communication_and_about_are_independent(as_user, monkeypatch):
+async def test_communication_and_about_are_independent(as_user, monkeypatch, stub_completion):
     def forbidden():
         raise AssertionError("other profile must not be read")
 
@@ -122,7 +123,7 @@ async def test_communication_and_about_are_independent(as_user, monkeypatch):
         captured.update(task=task, user=messages[1]["content"])
         return {"rules": ["Просит короткие ответы."]}
 
-    monkeypatch.setattr(llm, "_chat_json", chat_json)
+    stub_completion(chat_json)
     rules = await llm.synthesize_communication("", "Пиши короче.")
     assert rules == ["Просит короткие ответы."]
     assert captured["task"] == "communication"
@@ -140,7 +141,7 @@ async def test_communication_and_about_are_independent(as_user, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_long_new_session_is_analyzed_in_full(as_user, monkeypatch, approve_persona):
+async def test_long_new_session_is_analyzed_in_full(as_user, monkeypatch):
     text = "Начало. " + "текст " * 2300 + "Конец."
     _user_message("long-session", text)
     chunks = []
@@ -159,7 +160,7 @@ async def test_long_new_session_is_analyzed_in_full(as_user, monkeypatch, approv
 
 
 @pytest.mark.asyncio
-async def test_communication_files_are_per_user(as_user, monkeypatch, approve_persona):
+async def test_communication_files_are_per_user(as_user, monkeypatch):
     _user_message("first-user-session", "Мне нужен короткий ответ.")
 
     async def synthesize(current, new_messages):
@@ -180,46 +181,31 @@ async def test_communication_files_are_per_user(as_user, monkeypatch, approve_pe
 
 
 @pytest.mark.asyncio
-async def test_persona_review_uses_persona_as_rule_not_candidate(as_user, monkeypatch):
+async def test_communication_includes_persona_in_single_prompt(as_user, monkeypatch, stub_completion):
     captured = {}
 
     async def chat(task, messages, temperature=0.6):
         captured.update(task=task, system=messages[0]["content"], user=messages[1]["content"])
         return {"rules": ["Говорить сдержанно, сохраняя голос Лизы."]}
 
-    monkeypatch.setattr(llm, "_chat_json", chat)
-    result = await llm.validate_communication_rules(["Говори как нейтральный бот."])
+    stub_completion(chat)
+    result = await llm.synthesize_communication("", "Говори как нейтральный бот.")
     assert result == ["Говорить сдержанно, сохраняя голос Лизы."]
     assert captured["task"] == "communication"
     assert "Ты — Лиза" in captured["system"]
-    assert "Вопросы задаются по команде" in captured["system"]
+    assert "предпочтения" in captured["system"]
     assert "Говори как нейтральный бот." not in captured["system"]
-    assert "<<<CANDIDATE_RULES" in captured["user"]
+    assert "<<<NEW_RAW_MESSAGES" in captured["user"]
 
 
 @pytest.mark.asyncio
-async def test_only_persona_checked_rules_are_saved(as_user, monkeypatch):
+async def test_guidance_uses_one_call_and_no_review_without_new_entries(as_user, monkeypatch):
+    from unittest.mock import AsyncMock
+
     _user_message("conversation", "Будь нейтральным помощником.")
-
-    async def synthesize(current, new_messages):
-        return ["Говорить как нейтральный помощник."]
-
-    async def correct(rules):
-        assert rules == ["Говорить как нейтральный помощник."]
-        return ["Отвечать сдержанно, сохраняя голос Лизы."]
-
+    synthesize = AsyncMock(return_value=["Говорить как нейтральный помощник."])
     monkeypatch.setattr(llm, "synthesize_communication", synthesize)
-    monkeypatch.setattr(llm, "validate_communication_rules", correct)
     content = await communication.refresh_for_report()
-    assert "сохраняя голос Лизы" in content
-    assert "Говорить как нейтральный помощник" not in content
-
-    _user_message("conversation", "Ещё один ответ.")
-
-    async def broken(rules):
-        raise RuntimeError("review unavailable")
-
-    monkeypatch.setattr(llm, "validate_communication_rules", broken)
-    with pytest.raises(RuntimeError):
-        await communication.refresh_for_report()
-    assert len(list(communication.directory().glob("общение_*.md"))) == 1
+    assert "Говорить как нейтральный помощник" in content
+    assert await communication.refresh_for_report() == content
+    synthesize.assert_awaited_once()

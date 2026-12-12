@@ -22,7 +22,6 @@ from aiogram.types import (
 )
 
 from . import (
-    diary,
     model_context,
     request_runtime,
     session,
@@ -32,7 +31,7 @@ from . import (
 )
 from .commands import BOT_COMMANDS, set_owner_commands
 from .config import DOMAINS
-from .errors import LLMError, VaultError
+from .errors import LLMError, LLMFormatError, VaultError
 from .llm import ask_next
 from .middleware import AccessMiddleware
 from .request_middleware import RequestMiddleware
@@ -64,7 +63,10 @@ async def _answer_llm_failure(message: Message, exc: LLMError, *, pending=False)
     if active := model_context.experiment.get():
         active.failed()
     await request_runtime.finish_waiting()
-    await message.answer(PENDING_ANALYSIS_MESSAGE if pending and not exc.billing and not active else exc.user_message)
+    text = exc.user_message
+    if pending and not exc.billing and not active:
+        text = (text + " Запись сохранена.") if isinstance(exc, LLMFormatError) else PENDING_ANALYSIS_MESSAGE
+    await message.answer(text)
 
 
 async def _answer_callback_llm_failure(callback: CallbackQuery, exc: LLMError) -> None:
@@ -184,10 +186,8 @@ async def _generate_question(
             mask=decision["mask"],
         )
         request_runtime.check()
-        selected_domain = str(result.get("domain") or domain or "everyday")
-        if selected_domain not in DOMAINS:
-            selected_domain = "everyday"
-        question = str(result["question"]).strip()
+        selected_domain = result["domain"]
+        question = result["question"]
         current = session.start(domain=selected_domain)
         q_num = vault.next_q_num()
         await request_runtime.finish_waiting()
@@ -227,12 +227,12 @@ async def cmd_pebble(message: Message) -> None:
     await message.answer("Больно.")
 
 
-@router.message(Command("miniature", "telo"))
+@router.message(Command("miniature", "telo", "mirror"))
 async def cmd_manual_reply(message: Message, command: CommandObject) -> None:
     try:
         await diary_delivery.send_manual_reply(
             message.bot, message.chat.id, message.message_id,
-            kind="telo" if command.command == "telo" else "margins",
+            kind="margins" if command.command == "miniature" else command.command,
         )
     except LLMError as exc:
         await _answer_llm_failure(message, exc)
@@ -293,22 +293,6 @@ async def cb_ask_domain(callback: CallbackQuery) -> None:
     except LLMError as exc:
         log.warning("ask callback unavailable")
         await _answer_callback_llm_failure(callback, exc)
-
-
-@router.message(Command("mirror"))
-async def cmd_mirror(message: Message) -> None:
-    uid = userctx.current_uid()
-    try:
-        async with session.lock_for(uid):
-            await request_runtime.start_waiting()
-            report = await diary.mirror()
-            await request_runtime.finish_waiting()
-            for chunk in session_messages.split_for_telegram(report):
-                request_runtime.check()
-                await message.answer(chunk)
-    except LLMError as exc:
-        log.warning("mirror unavailable")
-        await _answer_llm_failure(message, exc)
 
 
 @router.message(Command("leta"))

@@ -121,6 +121,24 @@ async def test_sunday_empty_week_one_margin_even_after_restart(owner, bot, monke
 
 
 @pytest.mark.asyncio
+async def test_sunday_keeps_all_observations_and_unverified_ids(owner, bot, monkeypatch, stub_completion):
+    facts = [{"id": str(day), "story": "общая", "date": when(day, 12).isoformat(),
+              "topic": "встреча", "detail": "планы", "relation": "повторение"} for day in (7, 9)]
+    monkeypatch.setattr(diary, "index", AsyncMock(return_value=(facts, True)))
+    observations = [{"text": "Наблюдение? " * 110, "sources": ["неизвестный"]} for _ in range(5)]
+    provider = AsyncMock(return_value={"observations": observations})
+    stub_completion(provider)
+    bot.send_message.side_effect = [SimpleNamespace(message_id=i) for i in range(51, 60)]
+    await delivery.dispatch(bot, now=when(13, 10))
+    provider.assert_awaited_once()
+    slot = delivery._load_state()[1]["slots"]["2026-12-13"]
+    assert slot["observations"] == [dict(item, story="общая") for item in observations]
+    parts = [call.args[1] for call in bot.send_message.await_args_list]
+    assert len(parts) > 1
+    assert "".join(parts) == slot["text"] == "\n\n".join(item["text"] for item in observations)
+
+
+@pytest.mark.asyncio
 async def test_sunday_failure_retries_and_report_preserves_evening_date(owner, bot, monkeypatch):
     await delivery.dispatch(bot, now=when(11, 9))
     path = userctx.user_root() / "_diary_delivery.json"

@@ -36,6 +36,20 @@ def test_migration_versions_and_publication(tmp_path):
     assert Drafts(old).data == data and old.exists()
 
 
+def test_legacy_review_step_is_ignored_in_import_and_publication(tmp_path):
+    old = tmp_path / "settings.json"
+    removed = {"prompts": {"analysis/communication-review.md": "old"},
+               "temperatures": {"communication-review": .4}}
+    old.write_text(json.dumps(removed))
+    drafts = Drafts(old)
+    data = drafts.data
+    for field, values in removed.items():
+        data[field].update(values)
+    assert Edition.model_validate(data) == drafts.edition
+    assert "communication-review" not in drafts.edition.temperatures
+    assert "analysis/communication-review.md" not in drafts.edition.prompts
+
+
 def test_manual_and_auto_mask_policy():
     data = baseline().model_dump()
     data["masks"]["new"] = dict(name="Новая", text="Шепчи.", rules="Тишина")
@@ -75,6 +89,24 @@ async def result(client, job):
             if line.startswith(b"data: "):
                 last = json.loads(line[6:])
     return last
+
+
+@pytest.mark.asyncio
+async def test_feedback_keeps_long_answer_and_limits_only_prompt(tmp_path):
+    path = tmp_path / "draft.json"
+    payload = {"task": "reaction", "mask": "lunar", "input": "Пример", "answer": "Слово " * 2000 + "Конец."}
+    async with TestClient(TestServer(create_app("test", path))) as client:
+        await client.post("/api/login", json={"key": "test"})
+        result = await client.post("/api/library/feedback", json=payload)
+        assert result.status == 200
+        saved, = await (await client.get("/api/library/feedback")).json()
+        assert saved["answer"] == payload["answer"]
+    data = baseline().model_dump()
+    data["examples"] = [{"id": "example", **payload}]
+    edition = Edition.model_validate(data)
+    example = edition.sections("reaction", "lunar")["Примеры"]
+    assert "Слово" in example and "Конец." not in example
+    assert edition.examples[0].answer == payload["answer"]
 
 
 @pytest.mark.asyncio
@@ -121,7 +153,7 @@ async def test_arena_raw_once_votes_fork_and_report(tmp_path, monkeypatch, task)
 
 
 @pytest.mark.asyncio
-async def test_published_telegram_speech_and_separate_temperatures(tmp_path, as_user, monkeypatch):
+async def test_published_telegram_speech_and_separate_temperatures(tmp_path, as_user, monkeypatch, stub_completion):
     from bot.devweb.diagnostics import check
 
     drafts = Drafts(tmp_path / "old.json")
@@ -138,9 +170,11 @@ async def test_published_telegram_speech_and_separate_temperatures(tmp_path, as_
 
     async def fake(route, messages, temperature):
         calls.append((route, messages[0]["content"], temperature))
+        if route.startswith("diary-"):
+            return {"facts": [], "observations": []}
         return {"question": "Что там?", "domain": "work"}
 
-    monkeypatch.setattr(llm, "_chat_json", fake)
+    stub_completion(fake)
     await llm.ask_next(mask="spring")
     assert calls[-1][2] == .77 and "Словно в саду" in calls[-1][1]
     assert "Сразу и лаконично" in calls[-1][1]
@@ -148,8 +182,8 @@ async def test_published_telegram_speech_and_separate_temperatures(tmp_path, as_
     assert calls[-1][2] == .25 and "Словно в саду" not in calls[-1][1]
     await llm.diary_json("diary-entry", {})
     assert calls[-1][2] == .44
-    await llm.diary_json("diary-week", {}, route="mirror")
-    assert calls[-1][0] == "mirror" and "Словно в саду" not in calls[-1][1]
+    await llm.diary_json("diary-week", {})
+    assert calls[-1][0] == "diary-week" and "Словно в саду" not in calls[-1][1]
     assert len(check("Выражение…", "reaction", project.masks["spring"].speech)["issues"]) == 2
 
 

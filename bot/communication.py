@@ -14,10 +14,7 @@ from .config import DAILY_TZ
 
 log = logging.getLogger(__name__)
 
-MAX_MARKDOWN_BYTES = 4096
 MAX_INPUT_CHARS = 12_000
-MAX_RULES = 12
-MAX_RULE_CHARS = 220
 VERSION_RE = re.compile(r"общение_\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{6}\.md")
 
 
@@ -110,52 +107,28 @@ def _chunks(rows: list[str]) -> list[str]:
 
 def _content(rules: list[str], now: datetime) -> str:
     header = f"# Как общаться с человеком\n\nОбновлено: {now:%Y-%m-%d %H:%M} ({DAILY_TZ})\n\n"
-    cleaned = [" ".join(rule.split()).lstrip("-* ")[:MAX_RULE_CHARS] for rule in rules[:MAX_RULES]]
-    cleaned = [rule for rule in cleaned if rule]
-    if not cleaned:
+    if not rules:
         return header + "Пока нет подтверждённых предпочтений в общении.\n"
-    content = header
-    for rule in cleaned:
-        line = f"- {rule}\n"
-        if len((content + line).encode("utf-8")) > MAX_MARKDOWN_BYTES:
-            break
-        content += line
-    if len(content.encode("utf-8")) > MAX_MARKDOWN_BYTES:
-        raise ValueError("communication profile exceeds size limit")
-    return content
-
-
-def _rules_from_content(content: str) -> list[str]:
-    return [line[2:].strip() for line in content.splitlines() if line.startswith("- ")]
+    return header + "".join(f"- {rule}\n" for rule in rules)
 
 
 async def refresh_for_report(*, rebuild_all: bool = False) -> str:
     """Перед разбором учесть все новые user-сообщения и сохранить версию."""
-    from .llm import synthesize_communication, validate_communication_rules
+    from .llm import synthesize_communication
 
     previous = "" if rebuild_all else current_guidance()
     cursor = _load_cursor()
     if rebuild_all or not previous:
         cursor = {}
     rows, updated = _new_messages(cursor)
-    rules: list[str] = []
-    guidance = previous
-    if rows:
-        for chunk in _chunks(rows):
-            rules = await synthesize_communication(guidance, chunk)
-            guidance = _content(rules, datetime.now(ZoneInfo(DAILY_TZ)))
-    elif previous:
-        rules = _rules_from_content(previous)
-        if not rules:
-            return previous
-    if rules:
-        checked_rules = await validate_communication_rules(rules)
-        if not rows and checked_rules == rules:
-            return previous
-        rules = checked_rules
-    now = datetime.now(ZoneInfo(DAILY_TZ))
+    if not rows:
+        return previous
+    content = previous
+    for chunk in _chunks(rows):
+        rules = await synthesize_communication(content, chunk)
+        now = datetime.now(ZoneInfo(DAILY_TZ))
+        content = _content(rules, now)
     request_runtime.check()
-    content = _content(rules, now)
     folder = directory()
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"общение_{now:%Y-%m-%d_%H-%M-%S-%f}.md"

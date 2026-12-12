@@ -100,12 +100,11 @@ async def generate(snapshot, selection, turn, notify):
         try:
             task = snapshot["task"]
             messages = [{"role": "system", "content": llm._system(task, item["mask"])}, *snapshot["messages"]]
-            data = await engine.generate(llm._client, task, messages, .8 if task == "ask" else .5)
+            data = await llm.generate_json(task, messages, .8 if task == "ask" else .5)
             if task == "ask":
-                parsed = llm.validated_question(data, snapshot["domain"])
-                turn.update(answer=parsed["question"], domain=parsed["domain"])
+                turn.update(answer=data["question"], domain=snapshot["domain"] or data["domain"])
             else:
-                turn.update(answer=llm.validated_reaction(data), domain=snapshot["domain"] or "everyday")
+                turn.update(answer=data["reaction"], domain=snapshot["domain"] or "everyday")
             turn.update(status="готово", preview="")
         finally:
             model_context.experiment.reset(token)
@@ -139,7 +138,7 @@ async def fork(snapshot, selection, answer, chat):
             current = session.get()
             event = session_log.find_event(current.pending_answer_event_id)
             apply_processed({"personality_delta": snapshot["deltas"]}, raw_event_id=event["event_id"],
-                            original_answer=event["text"], at=event["ts"])
+                            at=event["ts"])
         voice = {"mask": item["mask"], "reason": "manual",
                  "replies": current.voice_replies + 1 if current.voice_mask == item["mask"] else 1}
         await session_messages.send_question(

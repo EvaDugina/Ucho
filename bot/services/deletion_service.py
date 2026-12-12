@@ -58,20 +58,17 @@ def collect_chat_message_ids(
     root = userctx.user_root()
     chat = telegram_ids.ChatMessages.current()
     for row in session_log.iter_events():
-        if chat.owns(row):
-            for key in ("telegram_message_id", "message_id", "reply_to_message_id"):
-                value = row.get(key)
-                if value is not None:
-                    with suppress(TypeError, ValueError):
-                        ids.add(int(value))
+        ids.update(chat.message_ids(row))
+        if chat.owns(row) and row.get("reply_to_message_id") is not None:
+            with suppress(TypeError, ValueError):
+                ids.add(int(row["reply_to_message_id"]))
 
     deliveries = root / "_diary_delivery.json"
     if deliveries.is_file() and not deliveries.is_symlink():
         try:
             state = json.loads(deliveries.read_text("utf-8"))
             for slot in chain(state["slots"].values(), state.get("manual", {}).values()):
-                if chat.owns(slot) and isinstance(slot.get("message_id"), int):
-                    ids.add(slot["message_id"])
+                ids.update(chat.message_ids(slot))
         except (ValueError, KeyError, TypeError, OSError):
             log.warning("could not read delivery message IDs for chat purge")
 

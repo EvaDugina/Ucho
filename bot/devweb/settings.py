@@ -76,7 +76,8 @@ class Drafts:
             if path.exists():
                 old = json.loads(path.read_text("utf-8"))
                 for key, text in old["prompts"].items():
-                    set_prompt(data, key, text)
+                    if key != "analysis/communication-review.md":
+                        set_prompt(data, key, text)
                 data["temperatures"].update(old["temperatures"])
             self.commit(data, "Исходная версия")
 

@@ -32,6 +32,12 @@ class LLMError(UchoError):
         )
 
 
+class LLMFormatError(LLMError):
+    def __init__(self, task: str):
+        super().__init__(f"invalid LLM format: {task}",
+                         user_message="Модель дважды вернула ответ в неверном формате. Попробуй ещё раз.")
+
+
 class VaultError(UchoError):
     """Сбой записи в файловом хранилище."""
 

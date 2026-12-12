@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import random
-import re
 from datetime import date, datetime, time, timedelta
 from itertools import chain
 from pathlib import Path
@@ -15,9 +14,8 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from .. import diary, llm, request_runtime, session, telegram_ids, userctx, vault
 from ..atomic import atomic_write_json
 from ..config import OWNER_TELEGRAM_ID
-from ..errors import LLMError
-from ..model_context import read_prompt
 from ..validation import authored_text
+from .session_messages import split_for_telegram
 
 _completed_snapshot: tuple | None = None
 
@@ -28,18 +26,8 @@ def next_margin(day: date) -> str:
 
 
 async def margin(recent: list[str]) -> str:
-    examples = read_prompt("diary/miniature.md").split("\n\n")[1:]
-    guard = diary.QuoteCheck([*recent, *examples])
-    for _ in range(2):
-        data = await llm.diary_json("miniature", {"recent": recent[-7:]}, route="margins")
-        text = data.get("text")
-        if not isinstance(text, str) or not 2 <= len(text.strip()) <= 240:
-            continue
-        if len(re.findall(r"[.!?…]+(?=\s|$)", text)) > 2 or "\n" in text or guard.copies(text):
-            continue
-        if not re.search(r"\b(ты|вы|тебе|тебя|вам|ответь|напиши|дневник)\b", text, re.I):
-            return text.strip()
-    raise LLMError("invalid margins reply")
+    data = await llm.diary_json("miniature", {"recent": [text[:1000] for text in recent[-7:]]})
+    return data["text"]
 
 
 def _load_state() -> tuple[Path, dict]:
@@ -66,21 +54,33 @@ async def _send_slot(
     old_date = state.get("next_margin")
     if next_date is not None:
         state["next_margin"] = next_date
+    bot_id = telegram_ids.current_bot_id()
+    if slot.get("telegram_bot_id") != bot_id:
+        # Номер части из чата прежнего бота не относится к новому чату.
+        slot.pop("telegram_message_ids", None)
+        slot.pop("message_id", None)
     # Telegram не даёт идемпотентного ключа. При неизвестном результате не дублируем отправку.
     slot.update(
-        status="sending", telegram_bot_id=telegram_ids.current_bot_id(),
+        status="sending", telegram_bot_id=bot_id,
         sending_at=datetime.now(diary.MOSCOW).isoformat(),
     )
     atomic_write_json(path, state)
+    ids = slot.setdefault("telegram_message_ids", [])
+    parts = split_for_telegram(slot["text"])
     try:
-        sent = await bot.send_message(uid, slot["text"])
+        for part in parts[len(ids):]:
+            request_runtime.check()
+            sent = await bot.send_message(uid, part)
+            ids.append(sent.message_id)
+            slot["message_id"] = ids[0]
+            atomic_write_json(path, state)
     except (TelegramRetryAfter, TelegramBadRequest):
         slot["status"] = "ready"
         if next_date is not None:
             state["next_margin"] = old_date
         atomic_write_json(path, state)
         raise
-    slot.update(status="sent", message_id=sent.message_id)
+    slot["status"] = "sent"
     atomic_write_json(path, state)
 
 
@@ -92,7 +92,9 @@ async def body_reply() -> str:
     return "Расскажи немного, как ты сейчас. Тогда я смогу прислушаться."
 
 
-async def send_manual_reply(bot: Bot, uid: int, command_id: int, *, kind: Literal["margins", "telo"]) -> None:
+async def send_manual_reply(
+    bot: Bot, uid: int, command_id: int, *, kind: Literal["margins", "telo", "mirror"],
+) -> None:
     async with session.lock_for(uid):
         path, state = _load_state()
         # Один и тот же Telegram update может прийти повторно после перезапуска.
@@ -101,7 +103,12 @@ async def send_manual_reply(bot: Bot, uid: int, command_id: int, *, kind: Litera
         slot = manual.get(key)
         if slot is None:
             await request_runtime.start_waiting()
-            text = await body_reply() if kind == "telo" else await margin(_recent_margins(state))
+            if kind == "mirror":
+                text = await diary.mirror()
+            elif kind == "telo":
+                text = await body_reply()
+            else:
+                text = await margin(_recent_margins(state))
             request_runtime.check()
             slot = {"kind": kind, "text": text}
             manual[key] = slot

@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import itertools
+import json
 import os
 import tempfile
 
@@ -55,3 +56,18 @@ def offline_mask_selector(monkeypatch):
         return MaskProposal(mask="lunar", reason="insufficient_context", evidence="")
 
     monkeypatch.setattr(voice_service, "select_mask", select)
+
+
+@pytest.fixture
+def stub_completion(monkeypatch):
+    """Подменить транспорт, оставив штатную проверку схем и повтор."""
+    from bot import llm
+    from bot.llm_schema import Completion
+
+    def install(respond):
+        async def complete(task, messages, temperature):
+            data = await respond(task, messages, temperature=temperature)
+            return Completion(json.dumps(data, ensure_ascii=False), "test")
+
+        monkeypatch.setattr(llm, "_completion", complete)
+    return install

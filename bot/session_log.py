@@ -83,6 +83,7 @@ def append(
     text: str,
     at: object | None = None,
     message_id: int | None = None,
+    message_ids: list[int] | None = None,
     reply_to_message_id: int | None = None,
     q_num: int | None = None,
     domain: str | None = None,
@@ -119,6 +120,8 @@ def append(
             "source": "telegram",
             "metadata": dict(metadata or {}),
         }
+        if message_ids and len(message_ids) > 1:
+            entry["telegram_message_ids"] = message_ids
         if domain is not None:
             entry["domain"] = domain
         with path.open("a", encoding="utf-8") as f:
@@ -296,14 +299,8 @@ def message_ids(session_id: str | None = None) -> list[int]:
     ids: list[int] = []
     events = session_events(session_id) if session_id else iter_events()
     chat = telegram_ids.ChatMessages.current()
-    for e in events:
-        mid = chat.message_id(e)
-        if mid is None:
-            continue
-        try:
-            ids.append(int(mid))
-        except (TypeError, ValueError):
-            continue
+    for event in events:
+        ids.extend(chat.message_ids(event))
     return ids
 
 
@@ -311,7 +308,7 @@ def find_session_by_message_id(message_id: int) -> str | None:
     mid = int(message_id)
     chat = telegram_ids.ChatMessages.current()
     for e in reversed(iter_events()):
-        if chat.message_id(e) == mid:
+        if mid in chat.message_ids(e):
             sid = e.get("session_id")
             return str(sid) if sid else None
     return None
