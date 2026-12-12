@@ -40,13 +40,40 @@ details.advanced>summary{list-style:none;display:flex;align-items:center;justify
 .hint-pop h3{font-size:15px;margin:0}
 .hint-pop p,.studio .hint-pop p{margin:7px 0;white-space:pre-line}
 .hint-pop .current{color:var(--accent)}
+.hint-pop .hint-example,#reading .field-example{padding-left:12px;border-left:2px solid #bdcbaa;color:var(--accent)}
+.hint-pop .hint-example::before,#reading .field-example::before{content:"Пример";display:block;font-weight:600;font-size:13px}
+.guide-chapter{font-size:14px;color:var(--muted);min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#manual header button{flex:none}
+#reading .field-hit small,.guide-fields summary span{color:var(--muted);font:13px/1.45 var(--sans);text-align:right}
+.guide-fields{margin-block:22px}
+.guide-fields details{border-bottom:1px solid var(--line);scroll-margin-top:16px}
+.guide-fields summary{display:grid;grid-template-columns:14px minmax(0,1fr) minmax(0,38%);gap:8px;align-items:center;padding:12px 0;list-style:none}
+.guide-fields summary::-webkit-details-marker{display:none}
+.guide-fields summary::before{content:"";width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:rotate(-45deg)}
+.guide-fields details[open]>summary{color:var(--accent)}
+.guide-fields details[open]>summary::before{transform:rotate(45deg)}
+.guide-fields details[open]{padding-bottom:12px}
+#reading .field-example{margin:14px 0}
+.guide-usage{table-layout:fixed;border-collapse:collapse;width:100%;margin:14px 0;font:14px/1.5 var(--sans);text-align:left}
+.guide-usage th,.guide-usage td{padding:9px 6px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
+.guide-usage th{font-weight:550}
+.guide-usage thead{position:sticky;top:calc(0px - var(--reading-top));background:var(--pale);box-shadow:0 1px var(--line)}
+.rule-toggle{padding:0;text-align:left;max-width:100%;overflow-wrap:anywhere;color:var(--accent);text-decoration:underline dotted;text-underline-offset:3px}
+.rule-toggle[aria-expanded=true],.rule-toggle:hover{text-decoration-style:solid}
+.guide-usage .rule-explanation{padding:6px 14px;background:#f7f8f5;font-size:15px}
+@media(max-width:520px){
+  .guide-fields summary{grid-template-columns:14px minmax(0,1fr);gap:2px 8px}
+  .guide-fields summary span{grid-column:2;text-align:left}
+  .guide-usage{font-size:13px}
+  #manual header{gap:8px}
+}
 #manual{inset:0;padding:0;border:0;border-radius:16px;color:var(--ink);background:white;width:min(800px,96vw);height:min(90dvh,960px);max-height:none;max-width:none;overflow:hidden;box-shadow:0 16px 100px #20261826}
 #manual[open]{display:flex;flex-direction:column}
 #manual::backdrop{background:#191f1640}
 #manual header{display:flex;align-items:center;gap:14px;border-bottom:1px solid var(--line);padding:14px clamp(18px,5vw,52px);min-height:66px}
 #guide-close{margin-left:auto}
 #guide-search{min-width:0;width:min(390px,82%);padding:9px 14px;background:var(--pale);border-radius:9px;border:1px solid var(--line);font-size:16px}
-#reading{flex:1;overflow:auto;overscroll-behavior:contain;padding:32px clamp(18px,5vw,52px) 54px;line-height:1.68;overflow-wrap:anywhere;outline:none}
+#reading{--reading-top:32px;flex:1;overflow:auto;overscroll-behavior:contain;padding:var(--reading-top) clamp(18px,5vw,52px) 54px;line-height:1.68;overflow-wrap:anywhere;outline:none}
 #reading h1{font-size:clamp(31px,5vw,44px);line-height:1.13;margin:7px 0 18px}
 #reading h3{font-size:16px;margin:23px 0 6px;line-height:1.4}
 #reading p{margin:7px 0}
@@ -64,7 +91,7 @@ details.advanced>summary{list-style:none;display:flex;align-items:center;justify
 .article-pager button+button{text-align:right}
 @media(max-width:760px){
   #manual{width:100%;height:100dvh;border-radius:0;font-size:16px}
-  #reading{padding-top:20px;padding-bottom:max(32px,env(safe-area-inset-bottom))}
+  #reading{--reading-top:20px;padding-bottom:max(32px,env(safe-area-inset-bottom))}
   #manual .link{font-size:14px;min-height:40px}
   #manual header{padding-block:8px}
   .info-button{width:32px;height:32px;font-size:14px}

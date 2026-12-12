@@ -138,6 +138,16 @@ class Drafts:
             previous = content
         return list(reversed(versions))
 
+    def _mask_usage(self, key, task):
+        # Справка показывает источник действующих значений без копирования текстов и примеров.
+        edition = self.edition
+        local = edition.speech_overrides(task, key)
+        return {
+            "temperature": edition.temperature(task, key, STEPS[task][2]),
+            "speech": {k: "mask" if k in local else "common"
+                       for k in edition.speech_rules(task, key)},
+        }
+
     def view(self):
         project = self.project()
         initial = defaults()
@@ -147,6 +157,8 @@ class Drafts:
             "revision": self.revision, "groups": GROUPS, "shared": EXTRA_FILES,
             "steps": STEPS, "labels": PROMPTS, "base": self.base,
             "scales": TRAITS, "fields": SPEECH, "versions": versions,
+            "maskUsage": {key: {task: self._mask_usage(key, task) for task in ("reaction", "ask")}
+                          for key in self.edition.available()},
             "defaultMasks": initial["masks"], "defaultSpeech": initial["speech"], "sources": initial["sources"],
             "published": project, "pending": project != self.data,
             "hasPublication": self.publication.exists(),

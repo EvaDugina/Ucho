@@ -209,12 +209,16 @@ class Edition(Strict):
         return self._configured_speech(task, mask) if self.speech_enabled else {}
 
     def _configured_speech(self, task, mask):
+        return {**self.speech, **self.speech_overrides(task, mask)}
+
+    def speech_overrides(self, task, mask):
+        """Какие поля маски заменяют общие правила при сборке этой реплики."""
         persona = self.masks[mask]
         local = dict(persona.speech)
         if persona.reaction_length_only and task == "ask":
             for key in ("minimum", "maximum"):
                 local.pop(key, None)
-        return {**self.speech, **local}
+        return local
 
     def sections(self, task, mask):
         if task not in {"reaction", "ask"} or mask not in self.available():

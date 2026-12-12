@@ -39,6 +39,31 @@ def test_initial_voice_version_is_reversible_and_once(tmp_path):
     restored.db.close()
 
 
+def test_guide_uses_effective_settings_for_each_task(tmp_path):
+    drafts = Drafts(tmp_path / "settings.json")
+    data = drafts.data
+    data["temperatures"]["ask"] = 0.42
+    data["speech"]["maximum"] = 6
+    data["masks"]["solar"]["temperature"] = 0
+    data["masks"]["observer"]["active"] = False
+    drafts.commit(data)
+    usage = drafts.view()["maskUsage"]
+    assert "observer" not in usage
+    assert usage["solar"]["ask"]["temperature"] == 0
+    assert usage["lunar"]["ask"]["temperature"] == 0.42
+    assert usage["solar"]["reaction"]["speech"]["maximum"] == "mask"
+    assert usage["solar"]["ask"]["speech"]["maximum"] == "common"
+    assert "minimum" not in usage["solar"]["ask"]["speech"]
+    for key, tasks in usage.items():
+        for task, params in tasks.items():
+            rules = {k: (data["masks"][key] if source == "mask" else data)["speech"][k]
+                     for k, source in params["speech"].items()}
+            assert rules == drafts.edition.speech_rules(task, key)
+    drafts.commit({**data, "speech_enabled": False})
+    assert drafts.view()["maskUsage"]["solar"]["reaction"]["speech"] == {}
+    drafts.db.close()
+
+
 def test_transfer_preserves_manual_settings_and_custom_text():
     data = baseline().model_dump()
     mask = data["masks"]["lunar"]
@@ -61,7 +86,7 @@ async def test_provider_catalog_needs_login_and_no_generation(tmp_path, monkeypa
         await web.post("/api/login", json={"key": "test"})
         state = await (await web.get("/api/provider")).json()
         assert state["ok"] and state["models"] == ["example"]
-        for name in ["guide.css", "guide.js", "articles.js", "help.js"]:
+        for name in ["guide.css", "guide.js", "articles.js", "help.js", "parameters.js"]:
             assert (await web.get("/" + name)).status == 200
 
 

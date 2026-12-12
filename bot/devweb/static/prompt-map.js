@@ -134,7 +134,7 @@ function column(heading, role, items) {
   return group("pm-column", group("pm-head", el("strong","",heading), el("code","",role)), list);
 }
 
-export function promptMap(config, changed, saveButton) {
+export function promptMap(config, changed, saveButton, info) {
   const root = group("prompt-map"), settings = group("pm-controls"), tabs = group("pm-tabs");
   const intro = el("p","pm-intro"), flow = group("pm-flow"), detail = group("pm-detail");
   const foot = el("p","pm-foot"), summary = el("span","pm-hint");
@@ -152,7 +152,7 @@ export function promptMap(config, changed, saveButton) {
     };
     const line = el("label", "pm-toggle");
     line.append(control, group("", el("strong","",label), el("span","pm-hint",description)));
-    return line;
+    return info ? group("pm-switch",line,info(label,control)) : line;
   }
   settings.append(toggle("Анализ настроения","Оценивать записи и учитывать прошлую оценку", "mood_enabled"),
     toggle("Речевые привычки","Добавлять правила речи для всех масок и каждой в отдельности", "speech_enabled"));

@@ -1,6 +1,6 @@
 import {ui, $, el, group, title, row, grid, note, details, pre, button, field, input, select,
   checkbox, advanced, validate, modal, close, edition, masks, versions, update, save, scales, maskText, versionDiff} from "./controls.js";
-import {speechHints} from "./help.js";
+import {info} from "./help.js";
 import {promptMap} from "./prompt-map.js";
 import {historyPage} from "./history.js";
 import {arena, preferences, tests} from "./lab.js";
@@ -33,7 +33,7 @@ export async function page(name, opts = {}) {
       try { await save(config, names[name]); }
       finally { for (const input of switches) input.disabled = false; }
     }, "primary");
-    body.append(promptMap(config, () => {ui.dirty = true;}, submit));
+    body.append(promptMap(config, () => {ui.dirty = true;}, submit, info));
     return;
   }
   body.oninput = () => { ui.dirty = true; };
@@ -114,8 +114,11 @@ function speechEditor(rules, maskKey=null) {
     const original=JSON.stringify(value)===JSON.stringify(defaults?.[key]);
     const origin=value==null ? (local ? "Унаследовано" : "По маске") :
       (original && ui.data.sources[(maskKey || "common")+"."+key]) || "Изменено вручную";
-    const text=speechHints[key]+(kind==="list"?" По одному на строку, до 1000 символов.":"")+
-      (local?" Своя настройка заменяет общую. Очисти поле для наследования.":"");
+    const text = [
+      kind==="list" && "По одному на строку, до 1 000 символов.",
+      local && "Своё значение заменяет общее. Очисти поле для наследования.",
+      !ui.data.speech_enabled && "Речевые привычки сейчас выключены в разделе «Состав запроса»."
+    ].filter(Boolean).join(" ");
     const target=local || ["minimum","maximum","length","metaphor","advice","favorite"].includes(key) ? basic : extra;
     target.append(field(label,n,{article:"speech",text,origin}));
     n.oninput=()=>{
@@ -208,7 +211,7 @@ function maskEditor(body, config, key="solar") {
   const addExample = button("+ Добавить пример", () => {
     const request = input("", "Ситуация", "area"), answer = input("", "Реплика Лизы", "area");
     const task = select({reaction:"Реакция",ask:"Вопрос /ask"});
-    modal("Пример речи",field("Режим",task),field("Запрос",request),field("Ответ",answer),
+    modal("Пример речи",field("Режим",task,{article:"preferences"}),field("Запрос",request),field("Ответ",answer),
       button("Добавить в маску", () => {
         if (!request.value.trim() || !answer.value.trim()) throw Error("Заполните обе реплики.");
         config.examples.push({id:identifier(),task:task.value,mask:key,input:request.value,answer:answer.value});
@@ -243,9 +246,9 @@ function maskEditor(body, config, key="solar") {
   auto.addEventListener("input",()=>rules.required=auto.checked);
   const descSource=ui.data.defaultMasks[key]?.description===m.description?"Из промпта":"Изменено вручную";
   editor.append(field("Название",name),field("Описание",desc,{origin:m.description?descSource:null}),
-    field("Манера речи",tone,{article:"masks",text:"Фрагмент промпта о тоне и ритме. Изменение сразу отражается в полном тексте маски."}),
+    field("Манера речи",tone),
     row(activeLabel),
-    advanced("Тонкая настройка маски",grid(field("Температура",temp,{origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),autoLabel),
+    advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),autoLabel),
       field("Условия автовыбора",rules),field("Промпт маски",text),
       title("Свои речевые привычки"),
       ...(config.speech_enabled ? [] : [note("Речевые привычки выключены в разделе «Состав запроса».")]),

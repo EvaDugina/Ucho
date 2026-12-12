@@ -110,7 +110,8 @@ function saveCase(turn, done) {
   const groupName = input("", "Мои ситуации"), task = select(modes, turn?.task);
   const context = input("","Предыстория","area"), expect = input("","Что важно услышать от Лизы"),
     avoid = input("","По одной фразе на строку","area");
-  modal("Новый сценарий",grid(field("Группа",groupName),field("Режим",task)),field("Сообщение",text),
+  modal("Новый сценарий",grid(field("Группа",groupName),field("Режим",task,{article:"tests"})),
+    field("Сообщение",text,{article:"tests"}),
     field("Контекст",context),field("Критерий для ручной оценки",expect),field("Нежелательные фразы",avoid),
     button("Сохранить сценарий", async () => {
       await post("library/case",{group:groupName.value || "Мои ситуации",task:task.value,input:text.value,
@@ -161,8 +162,9 @@ function configBox(opts, index=0, testing=false) {
   temp.min=0; temp.max=2; temp.step=.01;
   let traits, active, moodEnabled = ui.data.mood_enabled;
   const traitsBox = group("");
-  const main = [field("Модель",modelName),field("Маска",mask)];
-  const extra = [field("Температура",temp),field("Версия",version)];
+  const context = {article:testing ? "tests" : "arena"};
+  const main = [field("Модель",modelName,context),field("Маска",mask,context)];
+  const extra = [field("Температура",temp,context),field("Версия",version,context)];
   const content = testing
     ? group("test-settings",title("Параметры прогона"),grid(...main,...extra),title("Характер"),traitsBox)
     : group("variant",title("Вариант " + votes[index]),...main,
@@ -326,8 +328,7 @@ export async function preferences(body) {
     const filter = select({"":"Все",...Object.fromEntries(feedback.map(f=>[f[k],labelsMap[f[k]] || f[k]]))});
     filter.onchange = render;
     filters.push(f=>!filter.value || filter.value === f[k]);
-    filterBox.append(field(name,filter,{article:"preferences",
-      text:"Показывает только оценки с выбранным значением. «Все» снимает этот фильтр. Можно сочетать несколько фильтров."}));
+    filterBox.append(field(name,filter,{article:"preferences",parameter:"Фильтры"}));
   }
   function render() {
     list.replaceChildren();

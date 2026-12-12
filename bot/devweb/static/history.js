@@ -20,9 +20,7 @@ function rename(chat) {
     ui.updateChat(fresh);
   },"primary");
   name.onkeydown = e=>{if(e.key==="Enter" && !e.isComposing) save.click();};
-  modal("Переименовать чат",field("Название чата",name,{
-    article:"history",text:"От 1 до 120 символов. Название видно на всех подключённых устройствах. Срок хранения не меняется."
-  }),save);
+  modal("Переименовать чат",field("Название чата",name),save);
   name.select();
 }
 
