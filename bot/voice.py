@@ -1,20 +1,27 @@
 """Проверка рекомендации маски и ограничение частоты переключений."""
 from __future__ import annotations
 
-from typing import Literal, get_args
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-Mask = Literal["solar", "lunar", "observer"]
-MASKS = frozenset(get_args(Mask))
+from .model_context import edition
+
 MIN_REPLIES = 3
 
 
 class MaskProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    mask: Mask
+    mask: str
     reason: Literal["keep", "context", "explicit_request", "vulnerability", "insufficient_context"]
     evidence: str = Field(max_length=400)
+
+    @field_validator("mask")
+    @classmethod
+    def allowed(cls, value):
+        if value not in edition().available(auto=True):
+            raise ValueError("Маска не участвует в автовыборе.")
+        return value
 
 
 def snapshot(events: list[dict]) -> tuple[str, int]:
@@ -29,7 +36,7 @@ def snapshot(events: list[dict]) -> tuple[str, int]:
 
 def valid_decision(value: object) -> bool:
     return (
-        isinstance(value, dict) and isinstance(value.get("mask"), str) and value["mask"] in MASKS
+        isinstance(value, dict) and isinstance(value.get("mask"), str) and value["mask"] in edition().available()
         and isinstance(value.get("reason"), str)
         and type(value.get("replies")) is int and value["replies"] >= 1
     )
@@ -40,7 +47,7 @@ def resolve(
     message: str = "",
 ) -> dict:
     """Счётчик в результате относится к будущей успешной отправке."""
-    current = current if isinstance(current, str) and current in MASKS else None
+    current = current if isinstance(current, str) and current in edition().available(auto=True) else None
     replies = max(0, replies)
     if proposal is None:
         mask, reason = "lunar", "selector_unavailable"

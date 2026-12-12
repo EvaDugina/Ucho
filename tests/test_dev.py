@@ -48,14 +48,20 @@ async def test_dev_gates_telegram_actions(dev_env, monkeypatch, username, check_
 
 
 @pytest.mark.asyncio
-async def test_dev_requires_openrouter_even_with_other_provider(dev_env, monkeypatch):
+async def test_dev_requires_at_least_one_provider(dev_env, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", " ")
-    monkeypatch.setenv("AITUNNEL_API_KEY", "other-key")
+    monkeypatch.delenv("AITUNNEL_API_KEY", raising=False)
     client = Mock()
     monkeypatch.setattr(main, "create_bot", client)
-    with pytest.raises(dev.DevStartupError, match="OPENROUTER_API_KEY"):
+    with pytest.raises(dev.DevStartupError, match=r"OPENROUTER_API_KEY или AITUNNEL_API_KEY в корневом \.env"):
         await dev.run()
     client.assert_not_called()
+
+
+def test_dev_accepts_aitunnel_only(dev_env, monkeypatch):
+    monkeypatch.setenv("OPENROUTER_API_KEY", "  ")
+    monkeypatch.setenv("AITUNNEL_API_KEY", "test-key")
+    assert dev._expected_username() == "ucho_test_bot"
 
 
 @pytest.mark.asyncio

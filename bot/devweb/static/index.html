@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Яблонная — чат с Лизой</title>
+  <link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/studio.css"><script type="module" src="/app.js"></script>
+</head>
+<body>
+  <aside id="sidebar">
+    <header><span class="brand">Яблонная</span><button class="icon-btn" id="collapse" aria-label="Свернуть панель"><svg class="icon" aria-hidden="true"><use href="/icons.svg#panel"></use></svg></button></header>
+    <nav aria-label="Рабочее пространство" id="navigation" hidden>
+      <button id="new-chat"><svg class="icon" aria-hidden="true"><use href="/icons.svg#new"></use></svg>Новый чат</button>
+      <button data-panel="arena"><svg class="icon"><use href="/icons.svg#arena"></use></svg>Сравнение</button>
+      <button data-panel="history"><svg class="icon"><use href="/icons.svg#history"></use></svg>История</button>
+      <h2>Личность</h2>
+      <button data-panel="character"><svg class="icon"><use href="/icons.svg#heart"></use></svg>Характер</button>
+      <button data-panel="masks"><svg class="icon"><use href="/icons.svg#mask"></use></svg>Маски</button>
+      <button data-panel="speech"><svg class="icon"><use href="/icons.svg#chat"></use></svg>Речевые привычки</button>
+      <button data-panel="editor" id="open-editor"><svg class="icon"><use href="/icons.svg#sliders"></use></svg>Промпты</button>
+      <h2>Лаборатория</h2>
+      <button data-panel="preferences"><svg class="icon"><use href="/icons.svg#star"></use></svg>Предпочтения</button>
+      <button data-panel="tests"><svg class="icon"><use href="/icons.svg#flask"></use></svg>Тестирование</button>
+      <button data-panel="versions"><svg class="icon"><use href="/icons.svg#layers"></use></svg>Версии</button>
+    </nav>
+    <footer id="publication" hidden><span><i class="dot"></i><span id="revision"></span></span>
+      <button class="button" data-panel="publish">Опубликовать<svg class="icon"><use href="/icons.svg#right"></use></svg></button>
+    </footer>
+  </aside>
+  <button id="backdrop" aria-label="Закрыть меню" hidden></button>
+  <main id="main">
+    <header class="topbar"><button class="icon-btn" id="expand" aria-label="Открыть панель"><svg class="icon" aria-hidden="true"><use href="/icons.svg#panel"></use></svg></button><span id="breadcrumb">Чат с Лизой</span>
+      <div id="devices" hidden>
+        <button class="link" id="connect" hidden>Подключить телефон</button>
+        <button class="link" id="logout">Выйти</button>
+      </div>
+    </header>
+    <section id="login" class="login" hidden>
+      <h1>Студия запущена</h1>
+      <div id="desktop-login" hidden>
+        <p>В этом браузере нужно войти. В PowerShell из папки проекта выполни команду и открой полученную ссылку в Chrome.</p>
+        <code id="login-command">docker compose -f docker-compose.dev.yml exec -T web python -m bot.devweb login</code>
+        <button id="copy-login" class="button">Скопировать команду</button>
+        <p class="muted">Вход на этом компьютере сохранится на 30 дней. Никому не отправляй ссылку владельца.</p>
+      </div>
+      <form id="phone-login" hidden>
+        <p>На компьютере нажми «Подключить телефон». Отсканируй QR-код или введи восемь цифр с экрана.</p>
+        <label>Одноразовый код<input id="phone-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required></label>
+        <button class="primary">Войти</button>
+      </form>
+      <p id="login-error" role="alert"></p>
+    </section>
+    <section id="workspace" class="workspace empty" hidden>
+      <div id="timeline" aria-label="Переписка"></div>
+      <div class="compose-area">
+        <div class="welcome"><h1>Что обсудим?</h1></div>
+        <form id="composer">
+          <textarea id="input" rows="2" aria-label="Сообщение Лизе" placeholder="Напиши Лизе…"></textarea>
+          <div class="toolbar">
+            <div class="commands-wrap"><button type="button" id="command-toggle" class="tool" aria-label="Команды" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="/icons.svg#terminal"></use></svg><span class="command-title">Команды</span></button><div id="commands" class="popup" hidden></div></div>
+            <label class="tool" title="Маска на одну отправку"><svg class="icon" aria-hidden="true"><use href="/icons.svg#mask"></use></svg><select id="mask" aria-label="Маска на одну отправку"><option value="">Авто</option></select><svg class="icon" aria-hidden="true"><use href="/icons.svg#chev"></use></svg></label>
+            <span class="spacer"></span>
+            <label class="tool model"><svg class="icon" aria-hidden="true"><use href="/icons.svg#book"></use></svg><select id="model" aria-label="Модель"></select><svg class="icon" aria-hidden="true"><use href="/icons.svg#chev"></use></svg></label>
+            <button id="send" class="send" type="submit" aria-label="Отправить сообщение" disabled><svg class="icon" aria-hidden="true"><use href="/icons.svg#arrow"></use></svg></button>
+          </div>
+        </form>
+        <p id="provider-status" class="provider-status" hidden>Для ответов модели укажи <code>OPENROUTER_API_KEY</code> или <code>AITUNNEL_API_KEY</code> в <code>.env</code>. Локальные команды и редактор уже доступны.</p>
+        <div class="quick">
+          <button data-command="/ask"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ask"></use></svg><span>Задать вопрос</span><code>/ask</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
+<button data-command="/miniature"><svg class="icon" aria-hidden="true"><use href="/icons.svg#miniature"></use></svg><span>Получить миниатюру</span><code>/miniature</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
+<button data-command="/mirror"><svg class="icon" aria-hidden="true"><use href="/icons.svg#mirror"></use></svg><span>Посмотреть в зеркало</span><code>/mirror</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
+        </div>
+      </div>
+    </section>
+    <section id="page" class="studio" hidden><div id="content"></div></section>
+    <dialog id="dialog" class="studio"><div id="inside"></div></dialog>
+    <section id="editor" hidden>
+      <div class="editor-heading"><h1>Промпты</h1><button id="editor-close" class="icon-btn" aria-label="Вернуться в чат"><svg class="icon" aria-hidden="true"><use href="/icons.svg#close"></use></svg></button></div>
+      <div class="editor-selects"><label>Действие<select id="group"></select></label><label id="file-field">Промпт<select id="file"></select></label></div>
+      <p id="fixed" hidden>Без вызова модели</p>
+      <div id="edit-fields">
+        <div class="file-meta"><code id="file-name"></code><span id="affected"></span></div>
+        <label class="sr" for="prompt-text">Текст промпта</label><textarea id="prompt-text" spellcheck="false"></textarea>
+        <label class="temp" id="temp-field">Температура шага<input type="number" id="temperature" min="0" max="2" step="0.01"></label>
+        <div class="editor-actions"><button class="primary" id="save">Сохранить черновик</button><button class="button" id="restore">Вернуть исходные значения</button><span id="save-status" role="status"></span></div>
+      </div>
+      <details id="diff-panel"><summary>Отличия от проекта</summary><pre id="diff"></pre><a href="/api/prompts.diff" download>Скачать .diff</a></details>
+    </section>
+    <div id="notice" role="alert" hidden></div>
+  </main>
+</body></html>

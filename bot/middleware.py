@@ -7,7 +7,7 @@ from aiogram import BaseMiddleware
 from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
-from . import userctx, users
+from . import model_context, userctx, users
 
 log = logging.getLogger(__name__)
 
@@ -29,7 +29,9 @@ class AccessMiddleware(BaseMiddleware):
     async def __call__(self, handler, event: TelegramObject, data: dict):
         user = data.get("event_from_user")
         uid = user.id if user is not None else None
-        if uid is None or not users.is_allowed(uid) or not is_private_user_chat(event, uid):
+        experiment = model_context.experiment.get()
+        allowed = uid == experiment.uid if experiment else users.is_allowed(uid)
+        if uid is None or not allowed or not is_private_user_chat(event, uid):
             return
         userctx.set_user(uid)
         if isinstance(event, Message):

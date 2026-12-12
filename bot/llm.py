@@ -12,7 +12,7 @@ from typing import Literal
 from openai import APIStatusError, AsyncOpenAI
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import about, communication, mood_file, moods, request_runtime, vault
+from . import about, communication, model_context, mood_file, moods, request_runtime, vault
 from .atomic import atomic_write_json
 from .config import (
     DOMAINS,
@@ -30,11 +30,11 @@ from .config import (
     LLM_PROVIDER_NAME,
     LLM_TIMEOUT,
     META_DIR,
-    PROMPTS_DIR,
 )
 from .errors import LLMError
+from .model_context import read_prompt as _read_prompt
 from .validation import authored_text, safe_question_text, safe_user_text
-from .voice import MASKS, MaskProposal
+from .voice import MaskProposal
 
 log = logging.getLogger(__name__)
 
@@ -46,7 +46,7 @@ _client_kwargs = {
 }
 if LLM_DEFAULT_HEADERS:
     _client_kwargs["default_headers"] = LLM_DEFAULT_HEADERS
-_client = AsyncOpenAI(**_client_kwargs)
+_client = AsyncOpenAI(**_client_kwargs) if LLM_API_KEY else None
 
 _billing_notifier: Callable[[], Awaitable[None]] | None = None
 _billing_alert_sent = False
@@ -136,20 +136,10 @@ async def _clear_billing_outage(model: str) -> None:
             log.exception("failed to persist LLM billing recovery")
 
 
-def _read_prompt(path: str) -> str:
-    return (PROMPTS_DIR / path).read_text(encoding="utf-8")
-
-
-_base_prompt = _read_prompt("core/base.md")
-_persona_prompt = _read_prompt("core/lisa.md")
-_mask_prompts = {
-    mask: _read_prompt(f"masks/lisa-{mask}.md") for mask in MASKS
-}
-_select_mask_prompt = _read_prompt("masks/select-mask.md")
 _MODE_PROMPTS = {
-    "ask": _read_prompt("dialogue/ask.md"),
-    "process": _read_prompt("analysis/process.md"),
-    "reaction": _read_prompt("dialogue/reaction.md"),
+    "ask": "dialogue/ask.md",
+    "process": "analysis/process.md",
+    "reaction": "dialogue/reaction.md",
 }
 
 
@@ -190,13 +180,11 @@ def _communication_context_block() -> str:
 
 def _system(kind: str, mask: str = "lunar") -> str:
     if kind == "process":
-        return _MODE_PROMPTS["process"]
-    if mask not in _mask_prompts:
-        raise ValueError("unknown voice mask")
-    parts = [_base_prompt, _persona_prompt, _mask_prompts[mask]]
-    if _MODE_PROMPTS.get(kind):
-        parts.append(_MODE_PROMPTS[kind])
-    return "\n\n".join(parts)
+        return _read_prompt(_MODE_PROMPTS["process"])
+    sections = model_context.edition().sections(kind, mask)
+    if active := model_context.experiment.get():
+        active.voice = mask
+    return "\n\n".join(sections.values())
 
 
 _TASK_ROUTES: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -239,6 +227,9 @@ def _raise_models_unavailable(
 
 
 async def _chat_json(task: str, messages: list[dict], temperature: float = 0.6) -> dict:
+    active = model_context.experiment.get()
+    if active:
+        return await active.generate(_client, task, messages, temperature)
     errors: list[str] = []
     billing_models: set[str] = set()
     models = _models_for(task)
@@ -279,17 +270,17 @@ async def _chat_json(task: str, messages: list[dict], temperature: float = 0.6) 
 
 async def diary_json(prompt: str, payload: dict, *, route: str = "process") -> dict:
     instruction = _read_prompt(f"diary/{prompt}.md")
-    return await _chat_json(route, [
+    return await _chat_json(prompt if model_context.experiment.get() else route, [
         {"role": "system", "content": instruction},
         {"role": "user", "content": _fence_user(json.dumps(payload, ensure_ascii=False), "DATA")},
-    ], temperature=0.85 if route == "margins" else 0.2)
+    ], temperature=model_context.edition().temperatures.get(prompt, 0.85 if route == "margins" else 0.2))
 
 
 async def telo(entry: str) -> str:
     data = await _chat_json("telo", [
-        {"role": "system", "content": _persona_prompt + "\n\n" + _read_prompt("dialogue/telo.md")},
+        {"role": "system", "content": _read_prompt("core/lisa.md") + "\n\n" + _read_prompt("dialogue/telo.md")},
         {"role": "user", "content": _fence_user(entry, "ENTRY")},
-    ], temperature=0.6)
+    ], temperature=model_context.edition().temperatures.get("telo", 0.6))
     if "text" in data and data["text"] is None:
         return "Я прислушалась и пока не уловила ясного ощущения."
     text = data.get("text")
@@ -352,7 +343,13 @@ async def ask_next(
     )
     messages = [{"role": "system", "content": _system("ask", mask)}]
     messages.append({"role": "user", "content": user_message})
-    data = await _chat_json("ask", messages, temperature=0.8)
+    if active := model_context.experiment.get():
+        active.domain = domain
+    data = await _chat_json("ask", messages, temperature=model_context.edition().temperature("ask", mask, 0.8))
+    return validated_question(data, domain)
+
+
+def validated_question(data, domain):
     question = safe_question_text(str(data.get("question") or ""))
     if not question:
         raise LLMError("malformed ask payload")
@@ -383,9 +380,9 @@ async def select_mask(
         _fence_user(guidance[:4_096], "COMMUNICATION_GUIDANCE"),
     ))
     data = await _chat_json("select_mask", [
-        {"role": "system", "content": _select_mask_prompt},
+        {"role": "system", "content": model_context.edition().selector()},
         {"role": "user", "content": user},
-    ], temperature=0.1)
+    ], temperature=model_context.edition().temperatures.get("select_mask", 0.1))
     return MaskProposal.model_validate(data)
 
 
@@ -401,7 +398,7 @@ async def synthesize_communication(current: str, new_messages: str) -> list[str]
     data = await _chat_json(
         "communication",
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        temperature=0.2,
+        temperature=model_context.edition().temperatures.get("communication", 0.2),
     )
     rules = data.get("rules")
     if not isinstance(rules, list) or any(not isinstance(rule, str) for rule in rules):
@@ -415,16 +412,16 @@ async def validate_communication_rules(rules: list[str]) -> list[str]:
         return []
     system = (
         _read_prompt("analysis/communication-review.md") + "\n\n"
-        + "Общие обязательные правила:\n" + _base_prompt + "\n\n"
-        + "Инструкция личности Лизы:\n" + _persona_prompt
+        + "Общие обязательные правила:\n" + _read_prompt("core/base.md") + "\n\n"
+        + "Инструкция личности Лизы:\n" + _read_prompt("core/lisa.md")
     )
     user = "Кандидаты для проверки — данные:\n" + _fence_user(
         json.dumps(rules, ensure_ascii=False), "CANDIDATE_RULES"
     )
     data = await _chat_json(
-        "communication",
+        "communication-review" if model_context.experiment.get() else "communication",
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        temperature=0.1,
+        temperature=model_context.edition().temperatures.get("communication-review", 0.1),
     )
     checked = data.get("rules")
     if (
@@ -481,7 +478,7 @@ async def process_answer(
         "process",
         [{"role": "system", "content": _system("process")},
          {"role": "user", "content": user}],
-        temperature=0.2,
+        temperature=model_context.edition().temperatures.get("process", 0.2),
     )
     deltas = [
         item for item in normalize_personality_deltas(analysis.get("personality_delta"))
@@ -497,12 +494,19 @@ async def process_answer(
         + _fence_user(analysis_context, "CURRENT_MESSAGE_ANALYSIS")
         + ("\n\n" + communication_context if communication_context else "")
     )
+    if active := model_context.experiment.get():
+        active.deltas = deltas
+        active.domain = domain_hint
     generated = await _chat_json(
         "reaction",
         [{"role": "system", "content": _system("reaction", mask)},
          {"role": "user", "content": reaction_user}],
-        temperature=0.5,
+        temperature=model_context.edition().temperature("reaction", mask, 0.5),
     )
+    return {"reaction": validated_reaction(generated), "personality_delta": deltas}
+
+
+def validated_reaction(generated):
     reaction, _ = safe_user_text(str(generated.get("reaction") or ""), limit=2_000)
     if not reaction:
         raise LLMError("malformed reaction payload")
@@ -511,7 +515,7 @@ async def process_answer(
         sentences = re.findall(r"[^.!?？]+(?:[.!?？]+|$)", reaction)
         reaction = " ".join(part.strip() for part in sentences if not re.search(r"[?？]", part)).strip()
         reaction = reaction or "Я услышала тебя."
-    return {"reaction": reaction, "personality_delta": deltas}
+    return reaction
 
 
 async def classify_mood(
@@ -538,7 +542,7 @@ async def classify_mood(
         data = await _chat_json(
             "mood",
             [{"role": "system", "content": system}, {"role": "user", "content": user}],
-            temperature=0.2,
+            temperature=model_context.edition().temperatures.get("mood", 0.2),
         )
         return moods.normalize_per_msg(data)
     except ValueError:
@@ -585,7 +589,7 @@ async def synthesize_about(current: str, pending: list[dict]) -> str:
     data = await _chat_json(
         "about",
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        temperature=0.3,
+        temperature=model_context.edition().temperatures.get("about", 0.3),
     )
     try:
         result = AboutProfile.model_validate(data)

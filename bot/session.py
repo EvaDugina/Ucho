@@ -87,7 +87,7 @@ class Session:
         valid = set(cls.__dataclass_fields__)
         clean = {key: value for key, value in data.items() if key in valid}
         current = cls(**clean)
-        if not isinstance(current.voice_mask, str) or current.voice_mask not in voice.MASKS:
+        if not isinstance(current.voice_mask, str) or current.voice_mask not in voice.edition().available():
             current.voice_mask = "lunar"
         if type(current.voice_replies) is not int or current.voice_replies < 0:
             current.voice_replies = 0

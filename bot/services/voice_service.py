@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import logging
 
-from .. import communication, request_runtime, session, voice
+from .. import communication, model_context, request_runtime, session, voice
 from ..llm import select_mask
 
 log = logging.getLogger(__name__)
@@ -14,6 +14,9 @@ async def choose(
     current: str | None = None, replies: int = 0, mood: dict | None = None,
     task_context: dict | None = None,
 ) -> dict:
+    active = model_context.experiment.get()
+    if active and active.mask:
+        return active.manual_voice(current, replies)
     try:
         proposal = await select_mask(
             mode=mode, current=current, message=message, transcript=transcript,
@@ -25,7 +28,10 @@ async def choose(
     except Exception:
         log.warning("mask selection unavailable; using lunar")
         proposal = None
-    return voice.resolve(proposal, current=current, replies=replies, message=message)
+    decision = voice.resolve(proposal, current=current, replies=replies, message=message)
+    if active:
+        active.turn["decision"] = decision
+    return decision
 
 
 async def for_pending(

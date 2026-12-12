@@ -1,0 +1,177 @@
+"""Личный тестовый диалог и локальный транспорт для штатного роутера aiogram."""
+from __future__ import annotations
+
+import asyncio
+import html
+import itertools
+import json
+import re
+from datetime import datetime, timezone
+
+from aiogram import Bot
+from aiogram.client.session.base import BaseSession
+from aiogram.types import Message, Update, User
+
+from .. import model_context, session, userctx, vault
+from ..config import TELEGRAM_BOT_TOKEN
+from .generation import Experiment
+from .settings import DEFAULT_MODEL
+
+
+class LocalTransport(BaseSession):
+    async def close(self):
+        pass
+
+    async def stream_content(self, *args, **kwargs):
+        raise RuntimeError("Загрузка внешних файлов отключена")
+        yield
+
+    async def make_request(self, bot, method, timeout=None):
+        active = model_context.experiment.get()
+        chat, turn = active.chat, active.turn
+        name = method.__api_method__
+        if name == "getMe":
+            return User(id=bot.id, is_bot=True, first_name="Яблонная", username="yablonnaya_web_bot")
+        if name == "deleteMessage":
+            chat.remove_output(method.message_id)
+            return True
+        if name == "answerCallbackQuery":
+            if method.text:
+                turn["messages"].append({"id": next(chat.ids), "text": method.text})
+                chat.changed(turn)
+            return True
+        if name in {"setMyCommands", "editMessageText"}:
+            return True
+        if name not in {"sendMessage", "sendPhoto"} or method.chat_id != chat.uid:
+            raise ValueError("Этот метод недоступен локальному чату.")
+        number = next(chat.ids)
+        text = method.caption if name == "sendPhoto" else method.text
+        if method.parse_mode == "HTML":
+            text = html.unescape(re.sub(r"</?(?:i|code)>", "", text))
+        message = chat.message(number, text)
+        if getattr(method, "disable_notification", None) is True:
+            return message
+        output = {"id": number, "text": text}
+        if name == "sendPhoto":
+            output["photo"] = "/start-mirror.png"
+        if method.reply_markup:
+            output["buttons"] = [
+                {"label": b.text, "value": b.callback_data}
+                for row in method.reply_markup.inline_keyboard for b in row
+            ]
+            chat.menus[number] = (active.mask, turn["model"])
+        turn["messages"].append(output)
+        turn["preview"] = ""
+        chat.changed(turn)
+        return message
+
+
+class Chat:
+    def __init__(self, uid):
+        self.uid = uid
+        self.title = "Новый чат"
+        self.model = DEFAULT_MODEL
+        self.turns = []
+        self.replays = {}
+        self.on_clear = None
+        self.menus = {}
+        self.ids = itertools.count(1)
+        self.listeners = set()
+        self.tasks = set()
+        self.bot = Bot(TELEGRAM_BOT_TOKEN, session=LocalTransport())
+        userctx.set_user(uid)
+        vault.ensure_layout()
+
+    def info(self):
+        return {"id": str(self.uid), "title": self.title, "model": self.model}
+
+    def message(self, number, text):
+        return Message.model_validate({
+            "message_id": number, "date": datetime.now(timezone.utc),
+            "chat": {"id": self.uid, "type": "private"}, "text": text,
+            "from": {"id": self.uid, "is_bot": False, "first_name": "Владелец"},
+        }).as_(self.bot)
+
+    def emit(self, event, payload):
+        frame = f"event: {event}\ndata: {json.dumps(payload, ensure_ascii=False)}\n\n".encode()
+        for queue in list(self.listeners):
+            if queue.full():
+                # Медленный браузер получает актуальный снимок при переподключении.
+                self.listeners.remove(queue)
+                while not queue.empty():
+                    queue.get_nowait()
+                queue.put_nowait(None)
+            else:
+                queue.put_nowait(frame)
+
+    def changed(self, turn):
+        if any(item is turn for item in self.turns):
+            self.emit("turn", turn)
+
+    def remove_output(self, number):
+        if self.menus.pop(number, None) is not None:
+            for turn in self.turns:
+                for message in turn["messages"]:
+                    if message["id"] == number:
+                        message.pop("buttons", None)
+                        self.changed(turn)
+                        return
+
+    def clear(self, turn):
+        self.turns[:] = [turn]
+        self.replays.clear()
+        if self.on_clear:
+            self.on_clear(str(self.uid))
+        self.menus.clear()
+        self.title = "Новый чат"
+        self.emit("snapshot", {**self.info(), "turns": self.turns})
+
+    def submit(self, dispatcher, drafts, text, model, mask, button=None):
+        number = next(self.ids)
+        message = self.message(number, text)
+        if button:
+            menu, value = button
+            mask, model = self.menus.get(menu, (None, model))
+            update = Update(update_id=number, callback_query={
+                "id": str(number), "from": message.from_user, "chat_instance": str(self.uid),
+                "message": self.message(menu, "Выбери тему:"), "data": value,
+            })
+        else:
+            self.model = model
+            update = Update(update_id=number, message=message)
+        turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
+                "preview": "", "messages": [], "steps": []}
+        self.turns.append(turn)
+        if len(self.turns) == 1:
+            self.title = text[:48]
+        self.changed(turn)
+        command = text.split(maxsplit=1)[0].partition("@")[0].lower()
+        active = Experiment(self, turn, drafts, mask, mirror=command == "/mirror")
+        task = asyncio.create_task(self._dispatch(dispatcher, update, active))
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return turn
+
+    async def _dispatch(self, dispatcher, update, active):
+        turn = active.turn
+        token = model_context.experiment.set(active)
+        userctx.set_user(self.uid)
+        try:
+            await dispatcher.feed_update(self.bot, update)
+            if turn["status"] == "выполняется":
+                turn["status"] = "готово"
+            current = session.get()
+            if current and turn["messages"] and any(s["label"] in {"Вопрос Лизы", "Реакция Лизы"}
+                                                    and s["status"] == "готово" for s in turn["steps"]):
+                turn["voice"] = current.voice_mask
+        except asyncio.CancelledError:
+            turn["status"] = "прервано"
+            raise
+        except Exception:
+            turn["status"] = "ошибка"
+            turn["messages"].append({"id": next(self.ids), "text": "Не удалось обработать сообщение."})
+        finally:
+            if turn["status"] == "готово" and any(s["status"] == "ошибка" for s in turn["steps"]):
+                turn["status"] = "ошибка шага"
+            self.changed(turn)
+            model_context.experiment.reset(token)

@@ -12,9 +12,11 @@ class DevStartupError(Exception):
 
 
 def _expected_username() -> str:
-    for key in ("DEV_BOT_USERNAME", "TELEGRAM_BOT_TOKEN", "OWNER_TELEGRAM_ID", "OPENROUTER_API_KEY"):
+    for key in ("DEV_BOT_USERNAME", "TELEGRAM_BOT_TOKEN", "OWNER_TELEGRAM_ID"):
         if not os.environ.get(key, "").strip():
             raise DevStartupError(f"Заполните {key} в .env.dev.")
+    if not any(os.getenv(key, "").strip() for key in ("OPENROUTER_API_KEY", "AITUNNEL_API_KEY")):
+        raise DevStartupError("Заполните OPENROUTER_API_KEY или AITUNNEL_API_KEY в корневом .env.")
     return os.environ["DEV_BOT_USERNAME"].strip().removeprefix("@").lower()
 
 

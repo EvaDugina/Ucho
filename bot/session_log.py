@@ -167,7 +167,7 @@ def _write_markdown_view(raw_path: Path) -> None:
         "",
     ]
     for row in rows:
-        role = "Пользователь" if row.get("role") == "user" else "Ухо"
+        role = "Пользователь" if row.get("role") == "user" else "Яблонная"
         timestamp = str(row.get("ts") or "")
         kind = str(row.get("kind") or "")
         parts.extend([f"## {timestamp} · {role}", "", f"*{kind}*", ""])

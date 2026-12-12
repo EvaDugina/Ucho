@@ -23,6 +23,31 @@ def test_env_bool_explicit_false_overrides_default(monkeypatch):
     assert config._env_bool("BOOL_FLAG", True) is False
 
 
+@pytest.mark.parametrize(("router", "tunnel", "expected"), [
+    ("router-test", "tunnel-test", "OpenRouter"),
+    ("router-test", "", "OpenRouter"),
+    (" ", "tunnel-test", "AITunnel"),
+    ("", "", None),
+])
+def test_web_provider_selection(router, tunnel, expected):
+    env = {
+        "UCHO_DEV_WEB": "1", "TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "1",
+        "OPENROUTER_API_KEY": router, "AITUNNEL_API_KEY": tunnel,
+    }
+    output = subprocess.check_output(
+        [sys.executable, "-c", """
+from unittest.mock import patch
+with patch("dotenv.load_dotenv"):
+    from bot import config, llm
+assert not config.DEBUG
+assert bool(config.LLM_API_KEY) == (llm._client is not None)
+if llm._client is not None:
+    print(config.LLM_PROVIDER_NAME)
+"""], env=env, cwd=Path(config.__file__).resolve().parents[1], text=True,
+    )
+    assert (output.strip() or None) == expected
+
+
 @pytest.mark.parametrize(("provider", "prefix"), [("AITunnel", ""), ("OpenRouter", "google/")])
 @pytest.mark.parametrize("override_ask", [False, True])
 def test_llm_routes_for_provider(provider, prefix, override_ask):

@@ -25,6 +25,7 @@ from .handlers import router
 from .logging_setup import configure_logging
 from .scheduler import start_scheduler
 from .services import waiting_messages
+from .voice_config import published
 
 log = logging.getLogger("ucho.main")
 
@@ -53,6 +54,7 @@ async def main() -> None:
 
 async def run_bot(bot: Bot) -> None:
     configure_logging(LOG_LEVEL)
+    published()
     # Контекст владельца + структура его данных (на случай свежего вольта).
     userctx.set_user(OWNER_TELEGRAM_ID)
     vault.ensure_layout()

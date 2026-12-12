@@ -1,4 +1,4 @@
-"""Telegram-команды и raw-first диалог Уха.
+"""Telegram-команды и диалог бота «Яблонная» с записью текста до анализа.
 
 Здесь намеренно нет графа, доменных профилей и legacy-команд. Любой принятый
 пользовательский текст проходит единый путь: session-log → mood → personality.
@@ -23,6 +23,7 @@ from aiogram.types import (
 
 from . import (
     diary,
+    model_context,
     request_runtime,
     session,
     session_log,
@@ -59,12 +60,16 @@ PENDING_ANALYSIS_MESSAGE = (
 )
 
 
-async def _answer_llm_failure(message: Message, exc: LLMError) -> None:
+async def _answer_llm_failure(message: Message, exc: LLMError, *, pending=False) -> None:
+    if active := model_context.experiment.get():
+        active.failed()
     await request_runtime.finish_waiting()
-    await message.answer(exc.user_message if exc.billing else PENDING_ANALYSIS_MESSAGE)
+    await message.answer(PENDING_ANALYSIS_MESSAGE if pending and not exc.billing and not active else exc.user_message)
 
 
 async def _answer_callback_llm_failure(callback: CallbackQuery, exc: LLMError) -> None:
+    if active := model_context.experiment.get():
+        active.failed()
     await request_runtime.finish_waiting()
     chat_id = callback.message.chat.id if callback.message else callback.from_user.id
     await callback.bot.send_message(chat_id, exc.user_message)
@@ -146,7 +151,7 @@ async def _process_current_text(
             if payload is not None:
                 await _send_payload(message.bot, message.chat.id, payload)
     except LLMError as exc:
-        await _answer_llm_failure(message, exc)
+        await _answer_llm_failure(message, exc, pending=True)
 
 
 async def _ingest_note(message: Message, clean: str) -> None:
@@ -156,7 +161,7 @@ async def _ingest_note(message: Message, clean: str) -> None:
             if payload is not None:
                 await _send_payload(message.bot, message.chat.id, payload)
     except LLMError as exc:
-        await _answer_llm_failure(message, exc)
+        await _answer_llm_failure(message, exc, pending=True)
 
 async def _generate_question(
     bot: Bot,
@@ -230,8 +235,7 @@ async def cmd_manual_reply(message: Message, command: CommandObject) -> None:
             kind="telo" if command.command == "telo" else "margins",
         )
     except LLMError as exc:
-        await request_runtime.finish_waiting()
-        await message.answer(exc.user_message)
+        await _answer_llm_failure(message, exc)
 
 
 @router.message(Command("ask"))
@@ -257,8 +261,7 @@ async def cmd_ask(message: Message, command: CommandObject) -> None:
         await _generate_question(message.bot, message.chat.id, domain=domain, hint=hint)
     except LLMError as exc:
         log.warning("ask unavailable")
-        await request_runtime.finish_waiting()
-        await message.answer(exc.user_message)
+        await _answer_llm_failure(message, exc)
 
 
 @router.callback_query(F.data.startswith("ask:"))
@@ -305,8 +308,7 @@ async def cmd_mirror(message: Message) -> None:
                 await message.answer(chunk)
     except LLMError as exc:
         log.warning("mirror unavailable")
-        await request_runtime.finish_waiting()
-        await message.answer(exc.user_message)
+        await _answer_llm_failure(message, exc)
 
 
 @router.message(Command("leta"))
@@ -331,7 +333,11 @@ async def cmd_leta(message: Message, command: CommandObject) -> None:
     except VaultError:
         await message.answer("Проверка безопасности не прошла. Я не удалила данные.")
         return
-    await _delete_chat_messages_after_leta(message, message_ids)
+    experiment = model_context.experiment.get()
+    if experiment:
+        experiment.chat.clear(experiment.turn)
+    else:
+        await _delete_chat_messages_after_leta(message, message_ids)
     await message.answer("Активные личные данные удалены. Старые снимки остаются до ротации.")
 
 

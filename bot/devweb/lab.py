@@ -1,0 +1,291 @@
+"""Повторы, сравнения и прогоны. Временный контекст живёт только в web."""
+from __future__ import annotations
+
+import asyncio
+import copy
+import itertools
+import secrets
+import shutil
+import zlib
+from collections import Counter
+from contextlib import asynccontextmanager
+
+from .. import llm, model_context, session, session_log, userctx, vault
+from ..services import conversation_service, session_messages
+from ..services.answer_service import apply_processed
+from ..voice_config import TRAITS, Edition
+from .chat import Chat
+from .generation import Experiment, Prepared
+from .scenarios import CASES
+from .settings import MODELS
+
+
+def choice(drafts, item):
+    if not isinstance(item, dict) or item.get("model") not in MODELS:
+        raise ValueError("Выберите модель.")
+    snap = drafts.snapshot(item.get("revision"))
+    mask = item.get("mask")
+    if mask not in snap.edition.available():
+        raise ValueError("Маска недоступна в выбранной версии.")
+    temp = item.get("temperature")
+    if temp is not None and (type(temp) not in (int, float) or not 0 <= temp <= 2):
+        raise ValueError("Температура должна быть от 0 до 2.")
+    if item.get("traits"):
+        data = snap.edition.model_dump()
+        data["traits"] = {key: item["traits"].get(key) for key in TRAITS}
+        snap.edition = Edition.model_validate(data)
+    return snap, {"model": item["model"], "revision": snap.revision, "mask": mask,
+                  "voiceName": snap.edition.masks[mask].name, "temperature": temp,
+                  "traits": snap.edition.traits}
+
+
+@asynccontextmanager
+async def isolated():
+    uid = secrets.randbits(48) + 1
+    while userctx.root_for(uid).exists():
+        uid = secrets.randbits(48) + 1
+    chat = Chat(uid)
+    try:
+        yield chat
+    finally:
+        userctx.set_user(uid)
+        session.clear()
+        await chat.bot.session.close()
+        # Только созданная для этого опыта директория в tmpfs.
+        shutil.rmtree(userctx.root_for(uid), ignore_errors=True)
+
+
+def blank(item, number=1):
+    return {**item, "id": number, "steps": [], "preview": "", "messages": [], "status": "выполняется"}
+
+
+async def prepare(case, selection, steps):
+    """Один raw и один анализ до разветвления. Последний запрос выполняют только варианты."""
+    snap, item = selection
+    async with isolated() as chat:
+        turn = blank(item)
+        turn.update(input=case["input"], steps=steps)
+        engine = Experiment(chat, turn, snap, item["mask"])
+        engine.prepare_only = True
+        token = model_context.experiment.set(engine)
+        try:
+            session.start(domain="everyday")
+            if case["task"] == "ask":
+                hint = case["input"]
+                if case.get("context"):
+                    hint = case["context"] + "\n" + hint
+                await llm.ask_next(hint=hint, mask=item["mask"])
+            else:
+                await conversation_service.process_probe_answer(
+                    case["input"], question="(свободная заметка)", event_kind="note",
+                    session_context_snapshot=case.get("context") or None, message_id=1,
+                )
+        except Prepared:
+            return chat.replays[1]
+        finally:
+            model_context.experiment.reset(token)
+    raise ValueError("Не удалось подготовить контекст.")
+
+
+async def generate(snapshot, selection, turn, notify):
+    snap, item = selection
+    async with isolated() as chat:
+        chat.changed = lambda *_: notify()
+        chat.emit = lambda *_: notify()
+        engine = Experiment(chat, turn, snap, item["mask"])
+        engine.replay = True
+        engine.override = item["temperature"]
+        engine.domain = snapshot["domain"]
+        token = model_context.experiment.set(engine)
+        try:
+            task = snapshot["task"]
+            messages = [{"role": "system", "content": llm._system(task, item["mask"])}, *snapshot["messages"]]
+            data = await engine.generate(llm._client, task, messages, .8 if task == "ask" else .5)
+            if task == "ask":
+                parsed = llm.validated_question(data, snapshot["domain"])
+                turn.update(answer=parsed["question"], domain=parsed["domain"])
+            else:
+                turn.update(answer=llm.validated_reaction(data), domain=snapshot["domain"] or "everyday")
+            turn.update(status="готово", preview="")
+        finally:
+            model_context.experiment.reset(token)
+
+
+async def fork(snapshot, selection, answer, chat):
+    """Продолжить только выбранную ветку с её журналом, профилем и номером вопроса."""
+    snap, item = selection
+    root = userctx.set_user(chat.uid)
+    for path, content in snapshot["files"].items():
+        target = root / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(zlib.decompress(content))
+    number = snapshot["number"]
+    chat.ids = itertools.count(number + 1)
+    chat.title = snapshot["text"][:48]
+    chat.model = item["model"]
+    turn = copy.deepcopy(answer)
+    turn.update(input=snapshot["text"], id=number, messages=[])
+    chat.turns = [*copy.deepcopy(snapshot["history"]), turn]
+    chat.replays[number] = snapshot
+    token = model_context.experiment.set(Experiment(chat, turn, snap, item["mask"]))
+    try:
+        ask = snapshot["task"] == "ask"
+        if ask:
+            current = session.start(domain=answer["domain"])
+        else:
+            restored = session.restore_all(only_uid=chat.uid)
+            if not restored:
+                raise ValueError("Не удалось восстановить контекст ответа.")
+            current = session.get()
+            event = session_log.find_event(current.pending_answer_event_id)
+            apply_processed({"personality_delta": snapshot["deltas"]}, raw_event_id=event["event_id"],
+                            original_answer=event["text"], at=event["ts"])
+        voice = {"mask": item["mask"], "reason": "manual",
+                 "replies": current.voice_replies + 1 if current.voice_mask == item["mask"] else 1}
+        await session_messages.send_question(
+            chat.bot, chat.uid, q_num=vault.next_q_num(), domain=answer["domain"],
+            text=answer["answer"], plain=not ask, metadata={"voice": voice, **({"source": "ask"} if ask else {})},
+            reply_to_message_id=None if ask else number,
+        )
+        if ask:
+            current.main_question = answer["answer"]
+        current.pending_answer = current.pending_answer_event_id = None
+        session.persist_required()
+    finally:
+        model_context.experiment.reset(token)
+
+
+class Job:
+    def __init__(self, studio, payload, report=False):
+        self.studio = studio
+        self.id = secrets.token_hex(10)
+        self.listeners = set()
+        self.snapshot = None
+        self.source = payload.get("source")
+        self.cases = []
+        self.shared = []
+        self.vote = None
+        variants = payload.get("variants")
+        if not isinstance(variants, list) or len(variants) not in ({1} if report else {1, 2, 3}):
+            raise ValueError("Проверьте количество вариантов.")
+        self.choices = [choice(studio.drafts, v) for v in variants]
+        if report:
+            cases = [*CASES, *studio.drafts.records("case")]
+            self.cases = [c for c in cases if c["id"] in payload.get("cases", [])]
+            if not self.cases:
+                raise ValueError("Выберите сценарии.")
+            self.case = {}
+        elif self.source:
+            chat = studio.chats.get(self.source["chat"])
+            if not chat or self.source["turn"] not in chat.replays:
+                raise ValueError("Контекст сообщения уже недоступен.")
+            self.snapshot = chat.replays[self.source["turn"]]
+            source = next(t for t in chat.turns if t["id"] == self.source["turn"])
+            self.shared = source["steps"][:-1]
+            self.case = {"input": self.snapshot["text"], "task": self.snapshot["task"]}
+        else:
+            self.case = scenario(payload)
+        self.state = {"id": self.id, "status": "выполняется", "case": self.case,
+                      "steps": self.shared, "variants": [blank(v, i) for i, (_, v) in enumerate(self.choices)],
+                      "rows": [], "total": len(self.cases)}
+        self.task = asyncio.create_task(self.run())
+        self.task.add_done_callback(self._cancelled_before_start)
+
+    def _cancelled_before_start(self, task):
+        if task.cancelled():
+            self.state["status"] = "остановлено"
+            self.notify()
+
+    def notify(self):
+        for listener in self.listeners:
+            listener.set()
+
+    def cancel(self):
+        self.task.cancel()
+        if not self.cases:
+            self.state["status"] = "остановлено"
+        self.notify()
+
+    async def variant(self, index):
+        turn = self.state["variants"][index]
+        try:
+            await generate(self.snapshot, self.choices[index], turn, self.notify)
+        except Exception:
+            turn.update(status="ошибка", preview="")
+        self.notify()
+
+    async def run(self, retry=None):
+        try:
+            if self.cases:
+                await self.test()
+            elif retry is not None:
+                await self.variant(retry)
+            else:
+                if not self.snapshot:
+                    self.snapshot = await prepare(self.case, self.choices[0], self.state["steps"])
+                await asyncio.gather(*(self.variant(i) for i in range(len(self.choices))))
+            self.state["status"] = "готово"
+        except asyncio.CancelledError:
+            self.state["status"] = "остановлено"
+        except Exception:
+            self.state["status"] = "ошибка подготовки"
+        finally:
+            if self.cases:
+                self.save_report()
+            self.notify()
+
+    def retry(self, index):
+        if self.vote is not None or self.cases or not self.task.done() or not self.snapshot:
+            raise ValueError("Повтор сейчас недоступен.")
+        if type(index) is not int or not 0 <= index < len(self.choices):
+            raise ValueError("Вариант не найден.")
+        self.state["variants"][index] = blank(self.choices[index][1], index)
+        self.state["status"] = "выполняется"
+        self.task = asyncio.create_task(self.run(index))
+
+    def score(self, vote):
+        if self.vote is not None or self.cases or not self.task.done() or len(self.choices) < 2:
+            raise ValueError("Голосование недоступно.")
+        if self.state["status"] != "готово" or any("answer" not in t for t in self.state["variants"]):
+            raise ValueError("Сначала получите все ответы.")
+        if vote not in ("tie", "bad") and (type(vote) is not int or not 0 <= vote < len(self.choices)):
+            raise ValueError("Проверьте выбор.")
+        self.studio.drafts.record("vote", {"winner": vote, "variants": [v for _, v in self.choices]})
+        self.vote = self.state["vote"] = vote
+
+    async def test(self):
+        selection = self.choices[0]
+        for case in self.cases:
+            turn = blank(selection[1])
+            row = {"case": case, "answer": "", "issues": [], "words": 0}
+            try:
+                snapshot = await prepare(case, selection, [])
+                await generate(snapshot, selection, turn, lambda: None)
+                row.update(turn["checks"], answer=turn["answer"])
+                for word in case.get("avoid", "").splitlines():
+                    if word.strip() and word.strip().casefold() in turn["answer"].casefold():
+                        row["issues"].append("Нежелательная фраза — " + word)
+            except Exception:
+                row["issues"].append("Ошибка генерации или формата")
+            self.state["rows"].append(row)
+            self.notify()
+
+    def save_report(self):
+        rows = self.state["rows"]
+        openings = Counter(" ".join(r["answer"].lower().split()[:3]) for r in rows if r["answer"])
+        report = {**self.choices[0][1], "rows": rows, "total": len(self.cases), "status": self.state["status"],
+                  "passed": sum(not r["issues"] for r in rows),
+                  "repeated": sum(n - 1 for n in openings.values())}
+        self.state["report"] = self.studio.drafts.record("report", report)
+
+
+def scenario(payload):
+    text = payload.get("input", "")
+    if not isinstance(text, str) or not text.strip() or len(text) > 4000:
+        raise ValueError("Введите текст до 4000 символов без команды. Для вопроса выберите режим /ask.")
+    if text.strip().startswith("/"):
+        raise ValueError("Введите текст без команды.")
+    if payload.get("task") not in {"ask", "reaction"}:
+        raise ValueError("Неизвестный режим.")
+    return {**{k: str(payload.get(k, ""))[:4000] for k in ("group", "context", "expect", "avoid")},
+            "input": text.strip(), "task": payload["task"]}

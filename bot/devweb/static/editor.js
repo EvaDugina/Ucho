@@ -1,0 +1,124 @@
+import {api, notice} from "./app.js";
+
+import {ui, edition, update, button, maskText, note, versionDiff, modal, close as dismiss, pre, details} from "./controls.js";
+import {preview} from "./studio.js";
+
+const $ = id => document.getElementById(id);
+
+export function setupEditor(close) {
+  let catalog, group, path, step;
+  let dirty = false, compareButton;
+  const canLeave = () => !dirty || window.confirm("Оставить несохранённые изменения?");
+  function showFile() {
+    path = $("file").value;
+    const hasFile = Boolean(path);
+    $("file-field").hidden = $("edit-fields").hidden = !hasFile;
+    $("fixed").hidden = hasFile;
+    $("save-status").textContent = "";
+    dirty = false;
+    if (!hasFile) return;
+    step = Object.keys(catalog.steps).find(key => catalog.steps[key][1] === path);
+    $("file-name").textContent = path;
+    compareButton.hidden = !["Запись","/ask"].includes(group) || (step && !["reaction","ask"].includes(step));
+    $("placeholder-hint").hidden = path !== "analysis/mood.md";
+    $("published-diff").replaceChildren();
+    const old = catalog.published.prompts[path];
+    if (old !== catalog.prompts[path]) $("published-diff").append(versionDiff("- " + old + "\n+ " + catalog.prompts[path]));
+    const related = Object.keys(catalog.groups).filter(name => catalog.shared[name]?.includes(path) || catalog.groups[name].includes(step));
+    $("affected").textContent = related.join(" · ");
+    $("prompt-text").value = catalog.prompts[path] ?? catalog.base[path];
+    $("temp-field").hidden = !step;
+    if (step) $("temperature").value = catalog.temperatures[step] ?? catalog.steps[step][2];
+  }
+  function showGroup() {
+    group = $("group").value;
+    const files = [...catalog.groups[group].map(key => catalog.steps[key][1]), ...(catalog.shared[group] || [])];
+    $("file").replaceChildren(...files.map(name => new Option(catalog.labels[name], name)));
+    showFile();
+  }
+  function showDiff() {
+    $("diff").textContent = catalog.diff || "Тексты совпадают с версией проекта.";
+    $("diff-panel").querySelector("a").hidden = !catalog.diff;
+  }
+  async function open(target) {
+    catalog = await api("settings");
+    update(catalog);
+    $("group").replaceChildren(...Object.keys(catalog.groups).map(name => new Option(name, name)));
+    if (target) {
+      const name = Object.keys(catalog.groups).find(k => catalog.shared[k]?.includes(target)
+        || catalog.groups[k].some(step => catalog.steps[step][1] === target));
+      if (name) $("group").value = name;
+    }
+    showGroup();
+    if (target && [...$("file").options].some(n => n.value === target)) {
+      $("file").value = target;
+      showFile();
+    }
+    showDiff();
+  }
+  const hint = note("Обязательная подстановка  {qualities}");
+  hint.id = "placeholder-hint";
+  const diff = document.createElement("div");
+  diff.id = "published-diff";
+  $("prompt-text").after(hint, diff);
+  $("save").after(button("Предпросмотр", async () => {
+    const data = edition(catalog);
+    data.prompts[path] = $("prompt-text").value;
+    const key = Object.keys(data.masks).find(k => path === "masks/lisa-" + k + ".md");
+    if (key) maskText(data, key, $("prompt-text").value);
+    if (["Запись", "/ask"].includes(group) && (!step || ["ask", "reaction"].includes(step))) {
+      await preview(data, key || "lunar", group === "/ask" ? "ask" : "reaction");
+    } else {
+      modal("Промпт шага", pre(data.prompts[path]));
+    }
+  }), compareButton = button("Сравнить", async () => {
+    if (dirty) {
+      if (step && (!$("temperature").value || !$("temperature").reportValidity())) return;
+      await persist();
+    }
+    const mask = Object.keys(catalog.masks).find(k => path === "masks/lisa-" + k + ".md");
+    await ui.go("arena", {mode:"versions",mask,task:group === "/ask" ? "ask" : "reaction"});
+  }), button("История промпта", async () => {
+    const versions = await api("prompt-history?path=" + encodeURIComponent(path));
+    modal("История промпта", note(catalog.labels[path]), ...versions.map(v =>
+      details("v" + v.id + " · " + v.created + " UTC", pre(v.text),
+        button("Подставить в редактор", () => {
+          $("prompt-text").value = v.text;
+          if (step) $("temperature").value = v.temperature ?? catalog.steps[step][2];
+          dirty = true; $("save-status").textContent = "Есть изменения"; dismiss();
+        }))));
+  }));
+  $("group").onchange = () => { if (canLeave()) showGroup(); else $("group").value = group; };
+  $("file").onchange = () => { if (canLeave()) showFile(); else $("file").value = path; };
+  $("prompt-text").oninput = $("temperature").oninput = () => {
+    dirty = true;
+    $("save-status").textContent = "Есть изменения";
+  };
+  $("restore").onclick = () => {
+    $("prompt-text").value = catalog.base[path];
+    if (step) $("temperature").value = catalog.steps[step][2];
+    dirty = true;
+    $("save-status").textContent = "Исходные значения готовы к сохранению";
+  };
+  async function persist() {
+    if (step && (!$("temperature").value || !$("temperature").reportValidity())) return;
+    const payload = {path, text: $("prompt-text").value, revision: catalog.revision};
+    if (step) payload.temperature = Number($("temperature").value);
+    $("save").disabled = true;
+    try {
+      catalog = await api("settings", "PUT", payload);
+      update(catalog);
+      showFile();
+      showDiff();
+      dirty = false;
+      $("save-status").textContent = "Черновик сохранён";
+    } finally { $("save").disabled = false; }
+  }
+  $("save").onclick = () => persist().catch(err=>notice(err.message));
+  $("editor-close").onclick = () => { if (canLeave()) { dirty = false; close(); } };
+  return {open, canLeave() {
+    if (!canLeave()) return false;
+    dirty = false;
+    return true;
+  }};
+}

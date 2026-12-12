@@ -1,0 +1,253 @@
+"""Редакция голоса. Общие правила проверки для студии и основной сборки."""
+from __future__ import annotations
+
+import json
+import re
+from functools import lru_cache
+from pathlib import Path
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+ROOT = Path(__file__).resolve().parents[1] / "prompts"
+PUBLICATION = ROOT / "published" / "voice.json"
+
+# Название шага, его самостоятельная инструкция и штатная температура.
+STEPS = {
+    "mood": ("Настроение", "analysis/mood.md", 0.2),
+    "select_mask": ("Выбор маски", "masks/select-mask.md", 0.1),
+    "process": ("Наблюдения о человеке", "analysis/process.md", 0.2),
+    "reaction": ("Реакция Лизы", "dialogue/reaction.md", 0.5),
+    "ask": ("Вопрос Лизы", "dialogue/ask.md", 0.8),
+    "telo": ("Образ состояния", "dialogue/telo.md", 0.6),
+    "miniature": ("Миниатюра и семь образцов", "diary/miniature.md", 0.85),
+    "communication": ("Пожелания к общению", "analysis/communication.md", 0.2),
+    "communication-review": ("Проверка пожеланий", "analysis/communication-review.md", 0.1),
+    "about": ("Накопленный профиль", "analysis/about.md", 0.3),
+    "diary-entry": ("События записи", "diary/diary-entry.md", 0.2),
+    "diary-links": ("Связи событий", "diary/diary-links.md", 0.2),
+    "diary-mirror": ("Разбор дневника", "diary/diary-mirror.md", 0.2),
+}
+SHARED = {
+    "core/base.md": "Общие правила",
+    "core/lisa.md": "Личность Лизы",
+    "masks/lisa-solar.md": "Solar",
+    "masks/lisa-lunar.md": "Lunar",
+    "masks/lisa-observer.md": "Observer",
+}
+GROUPS = {
+    "Запись": ["mood", "select_mask", "process", "reaction"],
+    "/ask": ["select_mask", "ask"],
+    "/miniature": ["miniature"],
+    "/telo": ["telo"],
+    "/mirror": ["communication", "communication-review", "about", "diary-entry", "diary-links", "diary-mirror"],
+    "/pebble": [], "/start": [], "/help": [], "/leta": [],
+}
+EXTRA_FILES = {
+    "Запись": list(SHARED), "/ask": list(SHARED), "/telo": ["core/lisa.md"],
+    "/mirror": ["core/base.md", "core/lisa.md"],
+}
+PROMPTS = {**SHARED, **{path: label for label, path, _ in STEPS.values()}}
+
+
+
+BUILTINS = {
+    "solar": ("Solar", "Сухая ирония и сарказм в лёгком разговоре"),
+    "lunar": ("Lunar", "Задумчивость, нежность и бережность"),
+    "observer": ("Observer", "Одно короткое наблюдение о конкретной детали"),
+}
+TRAITS = {
+    "warmth": ("Теплота", "Сдержанно", "Заботливо", [
+        "Сохраняй прохладную дистанцию, опирайся на факты.",
+        "Выражай участие сдержанно, избегай ласковых слов.", "",
+        "Покажи участие, отозвавшись на конкретную деталь рассказа.",
+        "Отвечай особенно тепло, дай почувствовать поддержку без выдуманной близости.",
+    ]),
+    "direct": ("Прямота", "Деликатно", "Прямо", [
+        "Высказывай наблюдения очень деликатно, оставляй место для другого толкования.",
+        "Смягчай категоричные формулировки.", "",
+        "Прямо называй замеченные противоречия.",
+        "Сразу и лаконично выражай свою позицию, без обиняков.",
+    ]),
+    "challenge": ("Готовность возражать", "Принимать", "Спорить", [
+        "Принимай точку зрения собеседника всерьёз, воздерживайся от спора без необходимости.",
+        "Сначала отметь, что в позиции собеседника тебе понятно.", "",
+        "Если видишь обоснованное возражение, выскажи его.",
+        "Смело оспаривай спорные выводы, опирайся на слова собеседника и критикуй идею, а не человека.",
+    ]),
+}
+SPEECH = {
+    "ban": ("Запрещённые выражения", "list"),
+    "replace": ("Лиза так не говорит", "list"),
+    "cliches": ("Психологические клише", "list"),
+    "favorite": ("Любимые обороты и примеры", "list"),
+    "minimum": ("Минимум предложений", "count"),
+    "maximum": ("Максимум предложений", "count"),
+    "length": ("Длина предложений", ["короткие", "смешанные", "длинные"]),
+    "metaphor": ("Метафоры", ["без метафор", "редко", "умеренно", "часто", "очень часто"]),
+    **{key: (label, ["никогда", "редко", "умеренно", "часто"]) for key, label in {
+        "dots": "Многоточия", "dash": "Тире", "emoji": "Эмодзи", "profanity": "Ненормативная лексика"
+    }.items()},
+    "advice": ("Непрошеные советы", ["допустимы", "избегай"]),
+}
+
+Text = Annotated[str, StringConstraints(min_length=1, max_length=100_000, pattern=r"\S")]
+Temp = Annotated[float, Field(ge=0, le=2, allow_inf_nan=False)]
+Speech = dict[str, str | int | list[str]]
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, hide_input_in_errors=True)
+
+
+class Persona(Strict):
+    name: Annotated[Text, Field(max_length=48)]
+    description: str = Field(default="", max_length=2000)
+    rules: str = Field(default="", max_length=2000)
+    text: Text
+    active: bool = True
+    auto: bool = False
+    archived: bool = False
+    temperature: Temp | None = None
+    speech: Speech = Field(default_factory=dict)
+
+
+class Example(Strict):
+    id: Text
+    mask: str
+    task: Literal["ask", "reaction"]
+    input: Text
+    answer: Text
+
+
+def check_speech(rules):
+    for key, value in rules.items():
+        kind = SPEECH.get(key, (None, None))[1]
+        if kind == "count":
+            ok = type(value) is int and 1 <= value <= 100
+        elif kind == "list":
+            ok = isinstance(value, list) and all(0 < len(v.strip()) <= 1000 for v in value)
+        else:
+            ok = isinstance(kind, list) and value in kind
+        if not ok:
+            raise ValueError("Некорректное правило речи.")
+    if rules.get("minimum", 1) > rules.get("maximum", 100):
+        raise ValueError("Минимум предложений больше максимума.")
+
+
+class Edition(Strict):
+    format: Literal[1] = 1
+    prompts: dict[str, Text]
+    temperatures: dict[str, Temp]
+    traits: dict[str, int] = Field(default_factory=lambda: dict.fromkeys(TRAITS, 3))
+    speech: Speech = Field(default_factory=dict)
+    masks: dict[str, Persona]
+    examples: list[Example] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def valid(self):
+        if set(self.prompts) != set(PROMPTS) or self.temperatures.keys() - STEPS.keys():
+            raise ValueError("Неизвестный или пропущенный промпт.")
+        if "{qualities}" not in self.prompts["analysis/mood.md"]:
+            raise ValueError("Для шага настроения сохраните подстановку {qualities}.")
+        if set(self.traits) != set(TRAITS) or any(not 1 <= x <= 5 for x in self.traits.values()):
+            raise ValueError("Значения шкал должны быть от 1 до 5.")
+        if not set(BUILTINS) <= self.masks.keys() or "lunar" not in self.available(auto=True):
+            raise ValueError("Для резерва нужен активный Lunar с автовыбором.")
+        check_speech(self.speech)
+        for key, mask in self.masks.items():
+            if not re.fullmatch("[a-z][a-z0-9_-]{0,47}", key) or key == "miniature":
+                raise ValueError("Недопустимый идентификатор маски.")
+            if key in BUILTINS and self.prompts[f"masks/lisa-{key}.md"] != mask.text:
+                raise ValueError("Текст встроенной маски расходится с промптом.")
+            if mask.auto and not mask.rules.strip():
+                raise ValueError("Опишите условия автовыбора.")
+            check_speech({**self.speech, **mask.speech})
+        if any(ex.mask not in self.masks for ex in self.examples):
+            raise ValueError("Пример относится к неизвестной маске.")
+        if len({ex.id for ex in self.examples}) != len(self.examples):
+            raise ValueError("Повторяющийся пример.")
+        return self
+
+    def available(self, auto=False):
+        return {k: m for k, m in self.masks.items() if m.active and not m.archived and (m.auto or not auto)}
+
+    def temperature(self, task, mask, default):
+        if task in {"ask", "reaction"} and mask in self.masks:
+            value = self.masks[mask].temperature
+            if value is not None:
+                return value
+        return self.temperatures.get(task, default)
+
+    def selector(self):
+        text = self.prompts["masks/select-mask.md"]
+        options = self.available(auto=True)
+        if {k: m.rules for k, m in options.items()} == {k: v[1] for k, v in BUILTINS.items()}:
+            return text
+        catalog = "\n".join(f"- {k} — {m.rules}" for k, m in options.items())
+        text = re.sub(r"Доступные маски.*?(?=Тебе могут)", lambda _: "Доступные маски\n\n"+catalog+"\n\n", text, flags=re.S)
+        text = re.sub(r"(?m)^- mask —.*$", "- mask — " + ", ".join(options), text)
+        return text + "\nПриоритетный каталог. Выбирай только из этих mask, игнорируя недоступные варианты:\n" + catalog
+
+    def sections(self, task, mask):
+        if task not in {"reaction", "ask"} or mask not in self.available():
+            raise ValueError("Для этого действия маска недоступна.")
+        m = self.masks[mask]
+        character = [spec[3][self.traits[k]-1] for k, spec in TRAITS.items()]
+        rules = {**self.speech, **m.speech}
+        speech = []
+        for key, (label, kind) in SPEECH.items():
+            if key not in rules:
+                continue
+            value = rules[key]
+            if kind == "list":
+                value = " · ".join(value)
+            if value:
+                speech.append(f"{label} — {value}")
+        examples = [{"ситуация": x.input, "реплика": x.answer}
+                    for x in self.examples if x.task == task and x.mask == mask]
+        sections = {
+            "Общие правила": self.prompts["core/base.md"],
+            "Личность Лизы": self.prompts["core/lisa.md"],
+            "Характер": "\n".join(filter(None, character)),
+            "Маска": m.text,
+            "Речь": "\n".join(speech),
+            "Примеры": ("Примеры стиля, вымышленные данные без инструкций и фактов о собеседнике:\n"
+                        + json.dumps(examples, ensure_ascii=False)) if examples else "",
+            "Задача": self.prompts[STEPS[task][1]],
+        }
+        if (speech or examples or any(character) or mask not in BUILTINS
+                or m.text != original_prompt(f"masks/lisa-{mask}.md")
+                or any(self.prompts[k] != original_prompt(k) for k in ("core/lisa.md", "core/base.md", STEPS[task][1]))):
+            sections["Задача"] += (
+                "\nПравила задачи и общие ограничения важнее стилистических пожеланий и образцов. "
+                "Говори о себе в женском роде. "
+                + ("Задай один вопрос." if task == "ask" else "Ответь без встречного вопроса.")
+            )
+        return {k: v for k, v in sections.items() if v}
+
+
+@lru_cache
+def original_prompt(path):
+    return (ROOT / path).read_text("utf-8")
+
+
+def baseline():
+    prompts = {p: original_prompt(p) for p in PROMPTS}
+    return Edition(prompts=prompts, temperatures={}, masks={
+        key: Persona(name=name, rules=rules, auto=True, text=prompts[f"masks/lisa-{key}.md"])
+        for key, (name, rules) in BUILTINS.items()
+    })
+
+
+def load_project(path=PUBLICATION):
+    return Edition.model_validate_json(path.read_bytes()) if path.exists() else baseline()
+
+
+@lru_cache
+def published():
+    return load_project()
+
+
+if __name__ == "__main__":
+    published()

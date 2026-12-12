@@ -14,8 +14,9 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 
 from .. import diary, llm, request_runtime, session, telegram_ids, userctx, vault
 from ..atomic import atomic_write_json
-from ..config import OWNER_TELEGRAM_ID, PROMPTS_DIR
+from ..config import OWNER_TELEGRAM_ID
 from ..errors import LLMError
+from ..model_context import read_prompt
 from ..validation import authored_text
 
 _completed_snapshot: tuple | None = None
@@ -27,7 +28,7 @@ def next_margin(day: date) -> str:
 
 
 async def margin(recent: list[str]) -> str:
-    examples = (PROMPTS_DIR / "diary" / "miniature.md").read_text("utf-8").split("\n\n")[1:]
+    examples = read_prompt("diary/miniature.md").split("\n\n")[1:]
     guard = diary.QuoteCheck([*recent, *examples])
     for _ in range(2):
         data = await llm.diary_json("miniature", {"recent": recent[-7:]}, route="margins")

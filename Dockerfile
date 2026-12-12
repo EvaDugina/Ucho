@@ -22,6 +22,7 @@ RUN pip install --no-cache-dir -r requirements-dev.txt
 
 COPY bot/ ./bot/
 COPY prompts/ ./prompts/
+RUN python -m bot.voice_config
 COPY deploy/ ./deploy/
 # Windows checkout может отдать shell-файлы с CRLF; runtime и deploy-тесты
 # выполняются в Linux-контейнере и должны получать исполняемый LF-текст.

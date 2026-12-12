@@ -97,7 +97,8 @@ _USE_OPENROUTER = bool(OPENROUTER_API_KEY)
 
 AITUNNEL_BASE_URL = _aitunnel_base_url(None if _USE_OPENROUTER else os.getenv("AITUNNEL_BASE_URL"))
 OPENROUTER_BASE_URL = _openrouter_base_url(os.getenv("OPENROUTER_BASE_URL"))
-AITUNNEL_API_KEY = _aitunnel_api_key(required=not _USE_OPENROUTER)
+# Веб-редактор и локальные команды можно открыть до подключения модели.
+AITUNNEL_API_KEY = _aitunnel_api_key(required=not _USE_OPENROUTER and os.getenv("UCHO_DEV_WEB") != "1")
 
 LLM_PROVIDER_NAME = "OpenRouter" if _USE_OPENROUTER else "AITunnel"
 LLM_BASE_URL = OPENROUTER_BASE_URL if _USE_OPENROUTER else AITUNNEL_BASE_URL

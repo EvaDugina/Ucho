@@ -21,10 +21,13 @@ def test_markdown_view_rebuilds_from_jsonl(as_user):
     assert raw.exists()
     assert event["event_id"] == f"{session_id}:000001"
     assert "Первая строка" in view.read_text(encoding="utf-8")
+    session_log.append_required(session_id=session_id, role="bot", kind="reaction", text="Слышу.", at=at)
 
     view.write_text("ручная правка", encoding="utf-8")
     assert session_log.rebuild_views() == 1
     rebuilt = view.read_text(encoding="utf-8")
+    assert " · Пользователь\n" in rebuilt
+    assert " · Яблонная\n" in rebuilt
     assert "Первая строка" in rebuilt
     assert "ручная правка" not in rebuilt
 

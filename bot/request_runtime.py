@@ -9,7 +9,7 @@ from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from . import userctx
+from . import model_context, userctx
 from .atomic import atomic_write_json
 
 log = logging.getLogger(__name__)
@@ -118,6 +118,9 @@ async def _execute(request: Request, work: Callable[[], Awaitable], gate: asynci
             and active_session.pending_answer_event_id == request.raw_event_id
         ) else "completed"
     except asyncio.CancelledError:
+        active = model_context.experiment.get()
+        if active:
+            active.interrupt()
         raise
     except Exception:
         status = "failed"

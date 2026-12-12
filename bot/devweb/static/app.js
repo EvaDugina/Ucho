@@ -1,0 +1,370 @@
+import {ui, update, modal, close, note, button, row} from "./controls.js";
+import {page} from "./studio.js";
+import {actions, forgetArena} from "./lab.js";
+import {setupEditor} from "./editor.js";
+
+const $ = id => document.getElementById(id);
+export function element(tag, cls, value) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (value !== undefined) node.textContent = value;
+  return node;
+}
+export async function api(path, method = "GET", data) {
+  const options = {method};
+  if (method !== "GET") {
+    options.headers = {"Content-Type": "application/json"};
+    options.body = JSON.stringify(data ?? {});
+  }
+  const response = await fetch("/api/" + path, options);
+  if (!response.ok) {
+    const error = new Error((await response.text()) || "Стенд недоступен.");
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+let timer;
+export function notice(text) {
+  ($("dialog").open ? $("dialog") : $("main")).append($("notice"));
+  $("notice").textContent = text;
+  $("notice").hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => $("notice").hidden = true, 6000);
+}
+const studio = {chats: [], current: null, models: {}, source: null};
+let sending = false;
+let draftMask = "";
+let editor;
+let thread;
+function setPanel(name) {
+  for (const panel of ["login", "workspace", "editor", "page"]) $(panel).hidden = panel !== name;
+  document.querySelectorAll("[data-panel]").forEach(n => n.classList.toggle("active", n.dataset.panel === ui.panel));
+  $("breadcrumb").textContent = name === "editor" ? "Редактор промптов" : "Чат с Лизой";
+  document.body.classList.remove("drawer-open");
+}
+function historyList() {
+  if (ui.panel === "history") page("history");
+}
+function canLeave() {
+  if (ui.dirty && !window.confirm("Закрыть без сохранения?")) return false;
+  ui.dirty = false;
+  return editor.canLeave();
+}
+async function navigate(name, options = {}) {
+  if (!canLeave()) return;
+  ui.panel = name;
+  if (name === "workspace") {
+    setPanel(name);
+    return;
+  }
+  setPanel(name === "editor" ? "editor" : "page");
+  if (name === "editor") {
+    await editor.open(options.path);
+    return;
+  }
+  const header = document.querySelector('[data-panel="' + name + '"]');
+  $("breadcrumb").textContent = header.textContent;
+  $("page").scrollTop = 0;
+  await page(name, options);
+}
+function updateChat(info) {
+  const chat = studio.chats.find(c => c.id === info.id);
+  if (chat) Object.assign(chat, {model: info.model, title: info.title});
+  historyList();
+}
+function inputs() {
+  const cmd = $("input").value.trim().split(/\s+/)[0].split("@")[0].toLowerCase();
+  const fixed = cmd.startsWith("/") && cmd !== "/ask";
+  const mask = $("mask");
+  let option = mask.querySelector("[data-fixed]");
+  if (fixed) {
+    if (!option) {
+      option = new Option("", "fixed");
+      option.dataset.fixed = "1";
+      mask.add(option);
+    }
+    option.textContent = cmd === "/miniature" ? "Миниатюра" : "Без маски";
+    mask.value = "fixed";
+  } else if (option) {
+    option.remove();
+    mask.value = draftMask;
+  }
+  mask.disabled = fixed;
+  $("send").disabled = sending || !$("input").value.trim();
+}
+function fresh() {
+  if (!canLeave()) return;
+  selectChat(null);
+}
+function selectChat(chat) {
+  ui.panel = "workspace";
+  studio.source?.close();
+  studio.current = chat;
+  sessionStorage.setItem("ucho-chat", chat?.id || "");
+  setPanel("workspace");
+  $("input").value = "";
+  draftMask = $("mask").value = "";
+  $("model").value = chat?.model || Object.keys(studio.models)[0];
+  $("commands").hidden = true;
+  inputs();
+  thread = element("div", "thread");
+  $("timeline").replaceChildren(thread);
+  $("workspace").classList.add("empty");
+  historyList();
+  if (!chat) return;
+  const source = new EventSource("/api/chats/" + chat.id + "/events");
+  studio.source = source;
+  function on(name, fn) {
+    source.addEventListener(name, event => {
+      if (studio.current?.id === chat.id) fn(JSON.parse(event.data));
+    });
+  }
+  on("snapshot", state => {
+    if (state.turns.length === 1 && state.turns[0].input.startsWith("/leta ")) forgetArena();
+    thread.replaceChildren(...state.turns.map(turn => renderTurn(turn)));
+    updateChat(state);
+    $("workspace").classList.toggle("empty", !state.turns.length);
+    scrollEnd();
+  });
+  on("turn", turn => {
+    const follow = nearEnd();
+    const previous = $("turn-" + turn.id);
+    const next = renderTurn(turn, previous);
+    if (previous) previous.replaceWith(next);
+    else thread.append(next);
+    $("workspace").classList.remove("empty");
+    if (follow || !previous) scrollEnd();
+  });
+  on("preview", patch => {
+    const box = $("preview-" + patch.id);
+    if (box) {
+      const follow = nearEnd();
+      box.textContent = patch.text;
+      if (follow) scrollEnd();
+    }
+  });
+  source.onerror = () => {
+    if (studio.source === source && ui.panel === "workspace") $("breadcrumb").textContent = "Восстанавливаем соединение…";
+  };
+  source.onopen = () => { if (!$("workspace").hidden) $("breadcrumb").textContent = "Чат с Лизой"; };
+}
+function nearEnd() {
+  const list = $("timeline");
+  return list.scrollHeight - list.scrollTop - list.clientHeight < 90;
+}
+function scrollEnd() {
+  const list = $("timeline");
+  list.scrollTop = list.scrollHeight;
+}
+function renderTurn(turn) {
+  const node = element("article", "turn");
+  node.id = "turn-" + turn.id;
+  node.append(element("div", "user-text", turn.input));
+  const speaker = element("div", "speaker");
+  speaker.append(element("b", "", "Лиза"));
+  if (turn.steps.length) {
+    const voice = turn.voice || turn.mask;
+    const meta = [studio.models[turn.model], turn.voiceName || (voice && voice[0].toUpperCase() + voice.slice(1))].filter(Boolean);
+    speaker.append(element("small", "", meta.join(" · ")));
+  }
+  node.append(speaker);
+  if (turn.partial) {
+    node.append(element("div", "preview", turn.partial), element("small", "status", "Ответ прерван"));
+  }
+  for (const message of turn.messages) {
+    const answer = element("div", "answer");
+    if (message.photo) {
+      const photo = element("img");
+      photo.src = message.photo;
+      photo.alt = "Зеркальце Лизы";
+      answer.append(photo);
+    }
+    answer.append(document.createTextNode(message.text));
+    node.append(answer);
+    if (message.buttons) {
+      const menu = element("div", "menu-buttons");
+      for (const item of message.buttons) {
+        const button = element("button", "", item.label);
+        button.onclick = () => submit({menu: message.id, value: item.value});
+        menu.append(button);
+      }
+      node.append(menu);
+    }
+  }
+  const preview = element("div", "preview", turn.preview);
+  preview.id = "preview-" + turn.id;
+  node.append(preview);
+  if (turn.status !== "готово") {
+    const label = turn.status === "выполняется" ? (turn.steps.at(-1)?.label || "Обработка") + "…" : turn.status;
+    node.append(element("small", "status", label));
+  }
+  if (turn.steps.length) node.append(actions(turn, {chat: studio.current.id, turn: turn.id}));
+  return node;
+}
+async function submit(button) {
+  if (sending || (!button && !$("input").value.trim())) return;
+  const model = $("model").value;
+  const mask = $("mask").disabled ? null : $("mask").value || null;
+  const text = $("input").value.trim();
+  sending = true;
+  inputs();
+  try {
+    let chat = studio.current;
+    if (!chat) {
+      chat = await api("chats", "POST");
+      studio.chats.unshift(chat);
+      selectChat(chat);
+      $("model").value = model;
+    }
+    const result = await api("chats/" + chat.id + "/messages", "POST", {model, mask, ...(button || {text})});
+    updateChat(result.chat);
+    if (studio.current === chat && !button) {
+      $("input").value = "";
+      draftMask = $("mask").value = "";
+      $("input").focus();
+    }
+  } catch (err) {
+    if (!button && !$("input").value) $("input").value = text;
+    notice(err.message);
+  } finally { sending = false; inputs(); }
+}
+function pickCommand(cmd, send) {
+  $("input").value = cmd;
+  $("commands").hidden = true;
+  $("command-toggle").setAttribute("aria-expanded", "false");
+  inputs();
+  $("input").focus();
+  if (send) submit();
+}
+function drawer() {
+  if (matchMedia("(max-width:760px)").matches) document.body.classList.toggle("drawer-open");
+  else document.body.classList.toggle("collapsed");
+}
+async function boot() {
+  Object.assign(ui, {api, notice, inputs, studio, go: navigate, chat: selectChat, canLeave});
+  editor = setupEditor(() => navigate("workspace"));
+  try {
+    const params = new URLSearchParams(location.hash.slice(1));
+    const key = params.get("key"), pair = params.get("pair");
+    if (key || pair) {
+      history.replaceState(null, "", location.pathname);
+      await api("login", "POST", {key, pair});
+    }
+    const data = await api("catalog");
+    $("provider-status").hidden = data.llm_ready;
+    $("devices").hidden = false;
+    $("connect").hidden = data.mobile || !data.wifi;
+    studio.chats = data.chats;
+    studio.models = data.models;
+    update(await api("settings"));
+    $("navigation").hidden = $("publication").hidden = false;
+    for (const [id, label] of Object.entries(data.models)) $("model").add(new Option(label, id));
+    for (const [command, desc] of Object.entries(data.commands)) {
+      const button = element("button");
+      button.type = "button";
+      button.append(element("code", "", "/" + command), element("small", "", desc));
+      button.onclick = () => pickCommand("/" + command, false);
+      $("commands").append(button);
+    }
+    selectChat(studio.chats.find(chat => chat.id === sessionStorage.getItem("ucho-chat")) || null);
+  } catch (err) {
+    setPanel("login");
+    $("new-chat").disabled = $("open-editor").disabled = true;
+    const mobile = location.port === "8081";
+    $("phone-login").hidden = !mobile;
+    $("desktop-login").hidden = mobile;
+    if (err.status !== 401 || err.message !== "В этом браузере нужно войти на стенд.") {
+      $("login-error").textContent = err.message;
+    }
+  }
+}
+$("phone-login").onsubmit = async event => {
+  event.preventDefault();
+  try {
+    await api("login","POST",{pair:$("phone-code").value.trim()});
+    location.replace("/");
+  } catch (err) { $("login-error").textContent = err.message; }
+};
+$("logout").onclick = async () => {
+  if (!canLeave()) return;
+  try { await api("logout","POST"); location.replace("/"); }
+  catch (err) { notice(err.message); }
+};
+let countdown;
+async function connectPhone() {
+  const invitation = await api("pair","POST");
+  const image = element("img","phone-qr");
+  image.alt = "Одноразовый QR-код для телефона";
+  image.src = invitation.png;
+  const status = note("");
+  const pin = element("p","phone-pin",invitation.code);
+  const end = Date.now() + invitation.expires * 1000;
+  const tick = () => {
+    const left = Math.max(0,Math.ceil((end - Date.now())/1000));
+    status.textContent = left ? "Код для одного входа · " + Math.floor(left / 60) + ":" + String(left % 60).padStart(2,"0") :
+      "Срок действия кода истёк.";
+    if (!left) { image.hidden = pin.hidden = true; clearInterval(countdown); }
+  };
+  clearInterval(countdown);
+  tick();
+  countdown = setInterval(tick,1000);
+  modal("Подключить телефон",note("Подключи телефон к той же сети Wi-Fi и наведи камеру на QR-код."),
+    image,note("Или открой в браузере телефона"),element("code","",invitation.url),
+    note("и введи код"),pin,status,
+    row(button("Новый код",connectPhone),button("Отключить телефоны",async () => {
+      await api("pair","DELETE"); close(); notice("Все телефоны отключены, выданный код отменён.");
+    })),
+    note("Доступ к студии действует до 8 часов или до перезапуска. Соединение по HTTP. Используй только доверенную сеть."));
+}
+$("connect").onclick = () => connectPhone().catch(err=>notice(err.message));
+$("new-chat").onclick = fresh;
+$("expand").onclick = $("collapse").onclick = $("backdrop").onclick = drawer;
+document.querySelectorAll("[data-panel]").forEach(btn => {
+  btn.onclick = () => navigate(btn.dataset.panel).catch(err => notice(err.message));
+});
+$("dialog").onclose = () => {clearInterval(countdown); $("main").append($("notice")); $("inside").replaceChildren();};
+$("copy-login").onclick = async () => {
+  try { await navigator.clipboard.writeText($("login-command").textContent); notice("Команда скопирована"); }
+  catch { notice("Выдели команду и скопируй её."); }
+};
+$("input").oninput = inputs;
+$("mask").onchange = () => { draftMask = $("mask").value; };
+$("model").onchange = async () => {
+  const chat = studio.current;
+  if (!chat) return;
+  try {
+    updateChat(await api("chats/" + chat.id + "/model", "PUT", {model: $("model").value}));
+  } catch (err) { notice(err.message); }
+};
+$("composer").onsubmit = event => { event.preventDefault(); submit(); };
+$("input").onkeydown = event => {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
+    event.preventDefault();
+    submit();
+  }
+};
+$("command-toggle").onclick = () => {
+  $("commands").hidden = !$("commands").hidden;
+  $("command-toggle").setAttribute("aria-expanded", String(!$("commands").hidden));
+};
+document.addEventListener("click", event => {
+  if (!event.target.closest(".commands-wrap")) {
+    $("commands").hidden = true;
+    $("command-toggle").setAttribute("aria-expanded", "false");
+  }
+});
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    $("commands").hidden = true;
+    $("command-toggle").setAttribute("aria-expanded", "false");
+    document.body.classList.remove("drawer-open");
+  }
+});
+document.querySelectorAll("[data-command]").forEach(button => button.onclick = () => pickCommand(button.dataset.command, true));
+// Повторное открытие ссылки в той же вкладке меняет только фрагмент.
+window.addEventListener("hashchange", () => {
+  if (/^#(pair|key)=/.test(location.hash)) location.reload();
+});
+if (location.hostname === "localhost") location.replace("http://127.0.0.1:8080/" + location.hash);
+else boot();
