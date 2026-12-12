@@ -1,6 +1,6 @@
 import {setupGuide} from "./guide.js";
 import {info} from "./help.js";
-import {ui, update, modal, close, note, button, row, manualMask} from "./controls.js";
+import {ui, update, modal, close, note, button, row, manualMask, manualReaction} from "./controls.js";
 import {page} from "./studio.js";
 import {actions, forgetArena} from "./lab.js";
 import {setupEditor} from "./editor.js";
@@ -131,6 +131,9 @@ function inputs() {
   const sticky = !cmd.startsWith("/") && ui.data?.reaction_options?.auto_mask === false;
   const auto = mask.querySelector('option[value=""]');
   if (auto) auto.hidden = auto.disabled = sticky;
+  for (const option of mask.options) {
+    if (option.value && manualReaction(option.value)) option.hidden = option.disabled = cmd === "/ask";
+  }
   mask.closest("label").title = sticky ? "Маска реакций этого чата" : "Маска на одну отправку";
   mask.setAttribute("aria-label",mask.closest("label").title);
   let option = mask.querySelector("[data-fixed]");
@@ -148,7 +151,8 @@ function inputs() {
   }
   mask.disabled = fixed;
   if (!fixed) {
-    mask.value = sticky ? manualMask(ui.data,draftMask || studio.current?.reactionMask) : draftMask;
+    if (sticky) mask.value = manualMask(ui.data,draftMask || studio.current?.reactionMask);
+    else mask.value = cmd === "/ask" && manualReaction(draftMask) ? "" : draftMask;
     if (mask.selectedIndex < 0) mask.value = "";
   }
   $("send").disabled = sending || !$("input").value.trim();

@@ -278,6 +278,11 @@ class Job:
             self.case = {"input": self.snapshot["text"], "task": self.snapshot["task"]}
         else:
             self.case = scenario(payload)
+        # У повтора задачу определяет снимок, у прогона — каждый отмеченный сценарий.
+        if any(case["task"] == "ask" for case in self.cases or [self.case]):
+            for snap, item in self.choices:
+                if item["mask"] not in snap.edition.available(task="ask"):
+                    raise ValueError("Для этой маски выберите только сценарии реакций.")
         self.state = {"id": self.id, "status": "выполняется", "case": self.case, "source": self.source,
                       "steps": self.shared, "variants": [blank(v, i) for i, (_, v) in enumerate(self.choices)],
                       "rows": [], "total": len(self.cases)}

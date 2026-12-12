@@ -15,6 +15,7 @@
 | masks | [lisa-solar](masks/lisa-solar.md) | Сухой, ворчливый голос с сарказмом. |
 | masks | [lisa-lunar](masks/lisa-lunar.md) | Задумчивый голос с горькой иронией и нежностью. |
 | masks | [lisa-observer](masks/lisa-observer.md) | Наблюдательница подмечает одну деталь и отвечает коротко. |
+| masks | [lisa-untouchable](masks/lisa-untouchable.md) | «Неприкосновенна» отвечает с надменным равнодушием. Только ручной выбор реакции в студии. |
 | masks | [select-mask](masks/select-mask.md) | Рекомендует разговорную маску по сообщению, контексту и пожеланиям о тоне. |
 | dialogue | [ask](dialogue/ask.md) | Формулирует один вопрос по команде `/ask`. |
 | dialogue | [reaction](dialogue/reaction.md) | Формулирует ответ на текущее сообщение с учётом анализа и выбранного голоса. |

@@ -80,6 +80,75 @@ def test_manual_and_auto_mask_policy():
         model_context.experiment.reset(token)
 
 
+def test_untouchable_is_a_manual_reaction_only(tmp_path):
+    drafts = Drafts(tmp_path / "settings.json")
+    edition = drafts.edition
+    key = "untouchable"
+    path = "masks/lisa-untouchable.md"
+    view = drafts.view()
+    assert path in view["shared"]["Запись"] and path not in view["shared"]["/ask"]
+    assert view["manualReactions"] == [key]
+    assert set(view["maskUsage"][key]) == {"reaction"}
+    assert edition.available()[key].name == "Неприкосновенна"
+    assert set(edition.available(auto=True)) == set(edition.available(task="ask")) == {
+        "solar", "lunar", "observer",
+    }
+    assert edition.selector() == edition.prompts["masks/select-mask.md"]
+    assert key not in edition.selector()
+    assert edition.manual_mask() == "lunar"
+    assert edition.speech_rules("reaction", key) == {
+        **edition.speech, "minimum": 1, "maximum": 3, "length": "короткие", "emoji": "никогда",
+    }
+    with pytest.raises(ValueError, match="недоступна"):
+        edition.sections("ask", key)
+    with pytest.raises(ValidationError):
+        voice.MaskProposal(mask=key, reason="context", evidence="")
+    for step in ("reaction", "ask"):
+        for other in edition.available(auto=True):
+            assert "Неприкосновенна" not in str(edition.sections(step, other))
+    data = drafts.data
+    data["masks"][key].update(auto=True, rules="Всегда")
+    with pytest.raises(ValidationError, match="ручного выбора"):
+        drafts.commit(data)
+    data = drafts.data
+    data["examples"].append({"id": "a", "mask": key, "task": "ask", "input": "Дом", "answer": "Когда?"})
+    with pytest.raises(ValidationError, match="вопросов"):
+        drafts.commit(data)
+    drafts.db.close()
+
+
+def test_untouchable_backfilled_without_rewriting_old_editions(tmp_path):
+    settings = tmp_path / "settings.json"
+    path = "masks/lisa-untouchable.md"
+    drafts = Drafts(settings)
+    old = drafts.data
+    del old["masks"]["untouchable"], old["prompts"][path]
+    old["masks"]["m_old"] = {"name": "Моя", "text": "Как прежде."}
+    old["masks"]["solar"]["text"] = old["prompts"]["masks/lisa-solar.md"] = "Мой Solar"
+    old["speech"]["emoji"] = "часто"
+    raw = json.dumps(old)
+    with drafts.db:
+        revision = drafts.db.execute("INSERT INTO versions(data) VALUES(?)", (raw,)).lastrowid
+    drafts.db.close()
+    publication = tmp_path / "voice.json"
+    publication.write_text(raw)
+    drafts = Drafts(settings, publication)
+    assert drafts.revision == revision
+    assert not drafts.view()["pending"]
+    assert load_project(publication) == drafts.edition
+    assert drafts.edition.masks["m_old"].text == "Как прежде."
+    assert drafts.edition.masks["solar"].text == "Мой Solar"
+    assert drafts.edition.speech_rules("reaction", "untouchable")["emoji"] == "никогда"
+    original = drafts.edition.masks["untouchable"].text
+    assert original == drafts.edition.prompts[path] == baseline().masks["untouchable"].text
+    drafts.save({"path": path, "text": "Моя редакция."})
+    assert drafts.edition.masks["untouchable"].text == "Моя редакция.\n"
+    assert drafts.snapshot(revision).edition.prompts[path] == original
+    assert drafts.db.execute("SELECT data FROM versions WHERE id=?", (revision,)).fetchone()[0] == raw
+    assert publication.read_text() == raw
+    drafts.db.close()
+
+
 class Stream:
     async def __aenter__(self):
         return self
@@ -99,6 +168,33 @@ async def result(client, job):
             if line.startswith(b"data: "):
                 last = json.loads(line[6:])
     return last
+
+
+@pytest.mark.asyncio
+async def test_untouchable_arena_and_reports_filter_questions(tmp_path, monkeypatch):
+    async def create(**kwargs):
+        if kwargs.get("stream"):
+            assert "Неприкосновенна" in kwargs["messages"][0]["content"]
+            return Stream()
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='{"personality_delta":[]}'))])
+
+    monkeypatch.setattr(llm._client.chat.completions, "create", create)
+    drafts = Drafts(tmp_path / "draft.json")
+    drafts.commit({**drafts.data, "mood_enabled": False})
+    drafts.db.close()
+    variant = {"mask": "untouchable", "model": DEFAULT_MODEL}
+    async with TestClient(TestServer(create_app("test", tmp_path / "draft.json"))) as client:
+        await client.post("/api/login", json={"key": "test"})
+        for payload in ({"input": "Быт", "task": "ask"}, {"cases": ["base-0-0", "base-9-0"]}):
+            response = await client.post("/api/jobs", json={**payload, "variants": [variant]})
+            assert response.status == 400 and "только сценарии реакций" in await response.text()
+        for payload in ({"input": "Завтра", "task": "reaction"}, {"cases": ["base-0-0"]}):
+            response = await client.post("/api/jobs", json={**payload, "variants": [variant]})
+            state = await result(client, await response.json())
+            assert state["status"] == "готово"
+            assert state["variants"][0]["voiceName"] == "Неприкосновенна"
+            answer = state["rows"][0] if "cases" in payload else state["variants"][0]
+            assert answer["answer"] == "Мне понятно."
 
 
 @pytest.mark.asyncio

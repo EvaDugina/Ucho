@@ -1,5 +1,5 @@
 import {ui, el, group, title, row, grid, note, details, pre, button, field, input, select, checkbox, advanced, validate,
-  modal, close, edition, masks, versions, save, scales} from "./controls.js";
+  modal, close, edition, masks, manualReaction, fillMasks, versions, save, scales} from "./controls.js";
 
 const modes = {reaction:"Реакция",ask:"Вопрос /ask"};
 const labels = ["В характере", "Слишком ИИ", "Банально", "Многословно", "Слишком грубо", "Исправить"];
@@ -159,7 +159,8 @@ export function actions(turn,source,shared=[]) {
 function configBox(opts, index=0, testing=false) {
   const version = select(versions(),opts.revision ?? ui.data.revision);
   const modelName = select(ui.studio.models,opts.model);
-  const mask = select(masks(), opts.mask || "lunar");
+  let task = opts.task || "reaction", current = ui.data;
+  const mask = select(masks(current,task), opts.mask || "lunar");
   const temp = input(opts.temperature,"По настройкам","number");
   temp.min=0; temp.max=2; temp.step=.01;
   let traits, active, calls;
@@ -175,15 +176,13 @@ function configBox(opts, index=0, testing=false) {
     const id = Number(version.value);
     const data = id === ui.data.revision ? ui.data : (await ui.api("versions/" + id)).edition;
     if (id !== Number(version.value)) return;
-    const previous = specific?.mask || mask.value;
-    const choices = masks(data);
-    mask.replaceChildren(...Object.entries(choices).map(([k,v])=>new Option(v,k)));
-    mask.value = Object.hasOwn(choices,previous) ? previous : "lunar";
+    current = data;
+    fillMasks(mask,data,task,specific?.mask);
     const showTemperature=()=>{
       const persona=data.masks[mask.value];
       const get=t=>data.temperatures[t]??ui.data.steps[t][2];
       temp.placeholder=persona?.temperature!=null ? "Маска · "+persona.temperature :
-        "Реакция "+get("reaction")+" · /ask "+get("ask");
+        "Реакция "+get("reaction")+(manualReaction(mask.value) ? "" : " · /ask "+get("ask"));
       temp.dataset.origin=temp.value!==""?"Изменено вручную":"Унаследовано";
     };
     mask.onchange=temp.oninput=showTemperature;
@@ -197,11 +196,18 @@ function configBox(opts, index=0, testing=false) {
   }
   version.onchange = () => refresh().catch(err=>ui.notice(err.message));
   const ready = refresh(opts);
-  return {content,ready, reactionCalls:() => calls, value:() => {
-    validate(content);
-    if (active !== Number(version.value)) throw Error("Дождись загрузки версии.");
-    return {mask:mask.value,model:modelName.value,revision:active,temperature:temp.value === "" ? null : Number(temp.value),traits};
-  }};
+  return {content,ready, reactionCalls:() => calls, onlyReaction:()=>manualReaction(mask.value),
+    setTask(value) {
+      task = value;
+      fillMasks(mask,current,task);
+      mask.onchange?.();
+    },
+    value() {
+      validate(content);
+      if (active !== Number(version.value)) throw Error("Дождись загрузки версии.");
+      return {mask:mask.value,model:modelName.value,revision:active,temperature:temp.value === "" ? null : Number(temp.value),traits};
+    }
+  };
 }
 
 function listen(id, render) {
@@ -229,12 +235,12 @@ export async function arena(body, opts={}) {
   const boxes = group("variants"), result = group("");
   const setup = () => {
     configs = Array.from({length:opts.single ? 1 : Number(count.value)},(_,i) => {
-      const data = {...opts};
+      const data = {...opts,task:task.value};
       if (preset.value === "models") {
         const keys = Object.keys(ui.studio.models);
         data.model = keys[(Math.max(0,keys.indexOf(opts.model)) + i)%keys.length];
       } else if (preset.value === "masks") {
-        const keys = Object.keys(masks());
+        const keys = Object.keys(masks(ui.data,task.value));
         data.mask = keys[(Math.max(0,keys.indexOf(opts.mask)) + i)%keys.length];
       } else if (preset.value === "versions") {
         data.revision = ui.data.versions[i]?.id || ui.data.revision;
@@ -248,6 +254,7 @@ export async function arena(body, opts={}) {
     boxes.replaceChildren(...configs.map(c=>c.content));
   };
   preset.onchange = count.onchange = setup;
+  task.onchange = () => configs.forEach(box=>box.setTask(task.value));
   setup();
   const form = el("fieldset");
   if (!opts.single) form.append(grid(field("Сравнить",preset),field("Количество",count)));
@@ -408,11 +415,15 @@ export async function tests(body) {
   const box = configBox({},0,true);
   const selected = [], checklist = group("case-list"), count = note(""), form = el("fieldset");
   const summary = () => {
-    const chosen = selected.filter(s=>s.control.checked);
+    const onlyReaction = box.onlyReaction();
+    for (const {data,control} of selected) control.disabled = onlyReaction && data.task==="ask";
+    const available = selected.filter(s=>!s.control.disabled);
+    const chosen = available.filter(s=>s.control.checked);
     const calls = chosen.reduce((n,item)=>n+(item.data.task==="ask" ? 1 : box.reactionCalls()),0);
-    count.textContent = "Выбрано " + chosen.length + " из " + selected.length + " · Запросов к API без повторов — " + calls;
+    count.textContent = (onlyReaction ? "Только реакции · " : "") + "Выбрано " + chosen.length + " из " + available.length + " · Запросов к API без повторов — " + calls;
   };
   box.content.addEventListener("versionchange",summary);
+  box.content.addEventListener("change",summary);
   for (const category of new Set(cases.map(c=>c.group))) {
     const items = cases.filter(c=>c.group===category).map(c=>{
       const [label,control] = checkbox((c.task==="ask" ? "/ask · " : "") + c.input,true);
@@ -421,7 +432,7 @@ export async function tests(body) {
     });
     checklist.append(details(category+" · "+items.length,...items));
   }
-  const toggle = value => {selected.forEach(item=>item.control.checked=value);summary();};
+  const toggle = value => {selected.forEach(({control})=>{if(!control.disabled) control.checked=value;});summary();};
   summary();
   const status = group(""), reports = group("");
   status.setAttribute("role","status");
@@ -493,7 +504,7 @@ export async function tests(body) {
   form.append(box.content,row(button("Выбрать все",()=>toggle(true),"link"),button("Снять выбор",()=>toggle(false),"link"),
     button("+ Свой сценарий",()=>saveCase(null,()=>ui.go("tests")),"link")),checklist,
     row(button("Запустить тесты",async ()=>{
-      const ids = selected.filter(s=>s.control.checked).map(s=>s.data.id);
+      const ids = selected.filter(s=>!s.control.disabled && s.control.checked).map(s=>s.data.id);
       if (!ids.length) throw Error("Выберите сценарии.");
       await box.ready;
       follow(await post("jobs",{variants:[box.value()],cases:ids}));

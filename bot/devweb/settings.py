@@ -13,6 +13,7 @@ from ..voice_config import (
     BUILTINS,
     EXTRA_FILES,
     GROUPS,
+    MANUAL_REACTIONS,
     PROMPTS,
     PUBLICATION,
     RETIRED_STEPS,
@@ -161,7 +162,9 @@ class Drafts:
             "revision": self.revision, "groups": GROUPS, "shared": EXTRA_FILES,
             "steps": STEPS, "labels": PROMPTS, "base": self.base,
             "scales": TRAITS, "fields": SPEECH, "versions": versions,
-            "maskUsage": {key: {task: self._mask_usage(key, task) for task in ("reaction", "ask")}
+            "manualReactions": list(MANUAL_REACTIONS),
+            "maskUsage": {key: {task: self._mask_usage(key, task) for task in ("reaction", "ask")
+                                if task == "reaction" or key not in MANUAL_REACTIONS}
                           for key in self.edition.available()},
             "defaultMasks": initial["masks"], "defaultSpeech": initial["speech"], "sources": initial["sources"],
             "reactionDefaults": ReactionOptions().model_dump(),

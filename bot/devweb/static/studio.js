@@ -1,5 +1,5 @@
 import {ui, $, el, group, title, row, grid, note, details, pre, button, field, input, select,
-  checkbox, advanced, validate, modal, close, edition, masks, versions, update, save, scales, maskText, versionDiff} from "./controls.js";
+  checkbox, advanced, validate, modal, close, edition, masks, manualReaction, fillMasks, versions, update, save, scales, maskText, versionDiff} from "./controls.js";
 import {info} from "./help.js";
 import {promptMap} from "./prompt-map.js";
 import {historyPage} from "./history.js";
@@ -78,10 +78,13 @@ export async function page(name, opts = {}) {
 
 export async function preview(data, key="lunar", task="reaction") {
   if(!$("page").hidden) validate($("content"));
-  const mask = select(masks(data), key), mode = select({reaction:"Реакция", ask:"/ask"}, task);
+  const mask = select(masks(data,task), key), mode = select({reaction:"Реакция", ask:"/ask"}, task);
   const output = group("");
+  let request = 0;
   const render = async () => {
+    const id = ++request;
     const sections = await ui.api("sections", "POST", {edition:data, task:mode.value, mask:mask.value});
+    if (id !== request) return;
     output.replaceChildren();
     for (const [name, text] of Object.entries(sections)) {
       const part = details(name, pre(text));
@@ -90,7 +93,11 @@ export async function preview(data, key="lunar", task="reaction") {
     }
     output.append(details("Весь промпт", pre(Object.values(sections).join("\n\n"))));
   };
-  mask.onchange = mode.onchange = () => render().catch(e => ui.notice(e.message));
+  mask.onchange = () => render().catch(e => ui.notice(e.message));
+  mode.onchange = () => {
+    fillMasks(mask,data,mode.value);
+    mask.onchange();
+  };
   await render();
   modal("Собранный промпт", grid(field("Маска", mask),field("Режим", mode)), output);
 }
@@ -151,12 +158,13 @@ function maskEditor(body, config, key="solar") {
   }
   tabs.append(button("+ Создать", () => {if (ui.canLeave()) create(false);}, "link"));
   const m = config.masks[key];
+  const onlyReaction = manualReaction(key);
   const name = input(m.name,"Название"), desc = input(m.description,"Чем отличается эта маска","area"),
     text = input(m.text,"Как Лиза говорит в этой маске","area"), rules = input(m.rules,"Когда выборщику стоит её предложить","area"),
     temp = input(m.temperature,"Из настроек шага","number");
   text.className = "large";
   // Редактируем выразительный абзац самой инструкции, сохраняя единый текст в обоих редакторах.
-  const starts = {solar:"Твой тон", lunar:"Сочетай", observer:"Говори на «ты»"};
+  const starts = {solar:"Твой тон", lunar:"Сочетай", observer:"Говори на «ты»", untouchable:"Говори коротко"};
   const tone=input("", "Коротко опиши тон и ритм ответа","area");
   let section;
   function readTone(){
@@ -186,6 +194,7 @@ function maskEditor(body, config, key="solar") {
   const [activeLabel,active] = checkbox("Активна",m.active);
   const [autoLabel,auto] = checkbox("Автовыбор",m.auto);
   auto.disabled = active.disabled = key === "lunar" || m.archived;
+  if (onlyReaction) auto.disabled = true;
   const sync = () => {
     Object.assign(m,{name:name.value.trim(), description:desc.value, rules:rules.value, active:active.checked, reaction_length_only:scope.checked,
       temperature:temp.value === "" ? null : Number(temp.value), auto:auto.checked});
@@ -209,7 +218,7 @@ function maskEditor(body, config, key="solar") {
   renderExamples();
   const addExample = button("+ Добавить пример", () => {
     const request = input("", "Ситуация", "area"), answer = input("", "Реплика Лизы", "area");
-    const task = select({reaction:"Реакция",ask:"Вопрос /ask"});
+    const task = select(onlyReaction ? {reaction:"Реакция"} : {reaction:"Реакция",ask:"Вопрос /ask"});
     modal("Пример речи",field("Режим",task,{article:"preferences"}),field("Запрос",request),field("Ответ",answer),
       button("Добавить в маску", () => {
         if (!request.value.trim() || !answer.value.trim()) throw Error("Заполните обе реплики.");
@@ -238,7 +247,7 @@ function maskEditor(body, config, key="solar") {
   },"link"));
   for (const node of [name,desc,text,rules,temp,active,auto,scope]) node.addEventListener("input",sync);
   const inherited=["reaction","ask"].map(t=>ui.data.temperatures[t]??ui.data.steps[t][2]);
-  temp.placeholder="Реакция "+inherited[0]+" · /ask "+inherited[1];
+  temp.placeholder="Реакция "+inherited[0]+(onlyReaction ? "" : " · /ask "+inherited[1]);
   desc.maxLength=rules.maxLength=2000; text.maxLength=100000;
   text.required=name.required=true;
   rules.required=m.auto;
@@ -246,12 +255,12 @@ function maskEditor(body, config, key="solar") {
   const descSource=ui.data.defaultMasks[key]?.description===m.description?"Из промпта":"Изменено вручную";
   editor.append(field("Название",name),field("Описание",desc,{origin:m.description?descSource:null}),
     field("Манера речи",tone),
-    row(activeLabel),
-    advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),autoLabel),
-      field("Условия автовыбора",rules),field("Промпт маски",text),
+    row(activeLabel, onlyReaction ? note("Только для реакций. Выбирается вручную в студии.") : null),
+    advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),onlyReaction ? null : autoLabel),
+      ...(onlyReaction ? [] : [field("Условия автовыбора",rules)]),field("Промпт маски",text),
       title("Свои речевые привычки"),
       ...(config.speech_enabled ? [] : [note("Речевые привычки выключены в разделе «Состав запроса».")]),
-      scopeLabel,speechEditor(m.speech,key),
+      ...(onlyReaction ? [] : [scopeLabel]),speechEditor(m.speech,key),
       details("Эталонные примеры",examples,addExample)),tools);
   body.replaceChildren(tabs,editor);
 }

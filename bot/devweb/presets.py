@@ -1,7 +1,7 @@
 """Разовый перенос правил из известных формулировок. Произвольный текст не переписываем."""
 from __future__ import annotations
 
-from ..voice_config import BUILTINS, baseline
+from ..voice_config import MANUAL_REACTIONS, baseline
 
 COMMON = {
     "ban": ["как языковая модель", "как искусственный интеллект"],
@@ -48,7 +48,7 @@ RULES = {
 def transfer(data):
     origins = {}
     shared = data["speech"]
-    for key in BUILTINS:
+    for key in RULES:
         m = data["masks"][key]
         local = m["speech"]
         if not m["description"]:
@@ -77,4 +77,6 @@ def transfer(data):
 def defaults():
     data = baseline().model_dump()
     sources = transfer(data)
+    for key in MANUAL_REACTIONS:
+        sources.update({f"{key}.{rule}": "Из маски" for rule in data["masks"][key]["speech"]})
     return {"masks": data["masks"], "speech": data["speech"], "sources": sources}

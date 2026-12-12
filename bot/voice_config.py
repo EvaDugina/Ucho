@@ -26,13 +26,19 @@ STEPS = {
     "diary-links": ("Связи событий", "diary/diary-links.md", 0.2),
     "diary-mirror": ("Разбор дневника", "diary/diary-mirror.md", 0.2),
 }
+AUTO_BUILTINS = {
+    "solar": ("Solar", "Сухая ирония и сарказм в лёгком разговоре"),
+    "lunar": ("Lunar", "Задумчивость, нежность и бережность"),
+    "observer": ("Observer", "Одно короткое наблюдение о конкретной детали"),
+}
+MANUAL_REACTIONS = {"untouchable": "Неприкосновенна"}
+BUILTINS = {**AUTO_BUILTINS, **{key: (name, "") for key, name in MANUAL_REACTIONS.items()}}
 SHARED = {
     "core/base.md": "Общие правила",
     "core/lisa.md": "Личность Лизы",
-    "masks/lisa-solar.md": "Solar",
-    "masks/lisa-lunar.md": "Lunar",
-    "masks/lisa-observer.md": "Observer",
+    **{f"masks/lisa-{key}.md": name for key, (name, _) in AUTO_BUILTINS.items()},
 }
+REACTION_FILES = {f"masks/lisa-{key}.md": name for key, name in MANUAL_REACTIONS.items()}
 GROUPS = {
     "Запись": ["mood", "select_mask", "process", "reaction"],
     "/ask": ["select_mask", "ask"],
@@ -42,21 +48,16 @@ GROUPS = {
     "/pebble": [], "/start": [], "/help": [], "/leta": [],
 }
 EXTRA_FILES = {
-    "Запись": list(SHARED), "/ask": list(SHARED),
+    "Запись": [*SHARED, *REACTION_FILES], "/ask": list(SHARED),
     "/mirror": ["core/base.md", "core/lisa.md"],
 }
-PROMPTS = {**SHARED, **{path: label for label, path, _ in STEPS.values()}}
+PROMPTS = {**SHARED, **REACTION_FILES, **{path: label for label, path, _ in STEPS.values()}}
 RETIRED_STEPS = {
     "communication-review": "analysis/communication-review.md",
     "telo": "dialogue/telo.md",
 }
 
 
-BUILTINS = {
-    "solar": ("Solar", "Сухая ирония и сарказм в лёгком разговоре"),
-    "lunar": ("Lunar", "Задумчивость, нежность и бережность"),
-    "observer": ("Observer", "Одно короткое наблюдение о конкретной детали"),
-}
 TRAITS = {
     "warmth": ("Теплота", "Сдержанно", "Заботливо", [
         "Сохраняй прохладную дистанцию, опирайся на факты.",
@@ -175,6 +176,15 @@ class Edition(Strict):
             for field, keys in (("prompts", RETIRED_STEPS.values()), ("temperatures", RETIRED_STEPS)):
                 if isinstance(data.get(field), dict):
                     data[field] = {k: v for k, v in data[field].items() if k not in keys}
+            # Старые черновики и публикации не знали эту пару. Уже отредактированную
+            # маску оставляем как есть, расхождение с её промптом проверяем ниже.
+            if isinstance(data.get("masks"), dict) and isinstance(data.get("prompts"), dict):
+                for key in MANUAL_REACTIONS:
+                    path = f"masks/lisa-{key}.md"
+                    if path not in data["prompts"] and key not in data["masks"]:
+                        mask = builtin(key)
+                        data["prompts"][path] = mask.text
+                        data["masks"] = {**data["masks"], key: mask.model_dump()}
         return data
 
     @model_validator(mode="after")
@@ -193,18 +203,24 @@ class Edition(Strict):
                 raise ValueError("Недопустимый идентификатор маски.")
             if key in BUILTINS and self.prompts[f"masks/lisa-{key}.md"] != mask.text:
                 raise ValueError("Текст встроенной маски расходится с промптом.")
+            if key in MANUAL_REACTIONS and mask.auto:
+                raise ValueError("Эта маска доступна только для ручного выбора реакции.")
             if mask.auto and not mask.rules.strip():
                 raise ValueError("Опишите условия автовыбора.")
             check_speech(self._configured_speech("reaction", key))
             check_speech(self._configured_speech("ask", key))
         if any(ex.mask not in self.masks for ex in self.examples):
             raise ValueError("Пример относится к неизвестной маске.")
+        if any(ex.task == "ask" and ex.mask in MANUAL_REACTIONS for ex in self.examples):
+            raise ValueError("Эта маска не поддерживает примеры вопросов.")
         if len({ex.id for ex in self.examples}) != len(self.examples):
             raise ValueError("Повторяющийся пример.")
         return self
 
-    def available(self, auto=False):
-        return {k: m for k, m in self.masks.items() if m.active and not m.archived and (m.auto or not auto)}
+    def available(self, auto=False, *, task="reaction"):
+        return {k: m for k, m in self.masks.items()
+                if m.active and not m.archived and (m.auto or not auto)
+                and (k not in MANUAL_REACTIONS or (task == "reaction" and not auto))}
 
     @property
     def reaction(self) -> ReactionOptions:
@@ -230,7 +246,7 @@ class Edition(Strict):
     def selector(self):
         text = self.prompts["masks/select-mask.md"]
         options = self.available(auto=True)
-        if {k: m.rules for k, m in options.items()} == {k: v[1] for k, v in BUILTINS.items()}:
+        if {k: m.rules for k, m in options.items()} == {k: v[1] for k, v in AUTO_BUILTINS.items()}:
             return text
         catalog = "\n".join(f"- {k} — {m.rules}" for k, m in options.items())
         text = re.sub(r"Доступные маски.*?(?=Тебе могут)", lambda _: "Доступные маски\n\n"+catalog+"\n\n", text, flags=re.S)
@@ -254,7 +270,7 @@ class Edition(Strict):
         return local
 
     def sections(self, task, mask):
-        if task not in {"reaction", "ask"} or mask not in self.available():
+        if task not in {"reaction", "ask"} or mask not in self.available(task=task):
             raise ValueError("Для этого действия маска недоступна.")
         m = self.masks[mask]
         options = self.reaction if task == "reaction" else ReactionOptions()
@@ -305,12 +321,21 @@ def original_prompt(path):
     return (ROOT / path).read_text("utf-8")
 
 
+def builtin(key):
+    text = original_prompt(f"masks/lisa-{key}.md")
+    if key in AUTO_BUILTINS:
+        name, rules = AUTO_BUILTINS[key]
+        return Persona(name=name, rules=rules, auto=True, text=text)
+    return Persona(
+        name=MANUAL_REACTIONS[key], text=text,
+        description="Пресыщенная, гордая Лиза. Равнодушие и взыскательность без смягчения после колкости.",
+        speech={"minimum": 1, "maximum": 3, "length": "короткие", "emoji": "никогда"},
+    )
+
+
 def baseline():
-    prompts = {p: original_prompt(p) for p in PROMPTS}
-    return Edition(prompts=prompts, temperatures={}, masks={
-        key: Persona(name=name, rules=rules, auto=True, text=prompts[f"masks/lisa-{key}.md"])
-        for key, (name, rules) in BUILTINS.items()
-    })
+    return Edition(prompts={p: original_prompt(p) for p in PROMPTS}, temperatures={},
+                   masks={key: builtin(key) for key in BUILTINS})
 
 
 def load_project(path=PUBLICATION):

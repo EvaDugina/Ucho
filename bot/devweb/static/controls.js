@@ -86,8 +86,15 @@ export function close() { $("dialog").close(); }
 export const edition = (s = ui.data) => structuredClone(Object.fromEntries(
   ["format", "mood_enabled", "speech_enabled", "reaction_options", "prompts", "temperatures", "traits", "speech", "masks", "examples"]
     .map(k => [k, s[k]])));
-export const masks = (data = ui.data) => Object.fromEntries(Object.entries(data.masks)
-  .filter(([, m]) => m.active && !m.archived).map(([k, m]) => [k, m.name]));
+export const manualReaction = key => ui.data.manualReactions.includes(key);
+export const masks = (data = ui.data, task = "reaction") => Object.fromEntries(Object.entries(data.masks)
+  .filter(([key, m]) => m.active && !m.archived && (task !== "ask" || !manualReaction(key)))
+  .map(([k, m]) => [k, m.name]));
+export function fillMasks(select, data, task, previous=select.value) {
+  const choices = masks(data,task);
+  select.replaceChildren(...Object.entries(choices).map(([k,v])=>new Option(v,k)));
+  select.value = Object.hasOwn(choices,previous) ? previous : "lunar";
+}
 export function manualMask(data, selected) {
   const choices = masks(data);
   if (Object.hasOwn(choices,selected)) return selected;

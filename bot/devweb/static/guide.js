@@ -1,4 +1,4 @@
-import {ui, $, el, group, note, title, button, details, pre} from "./controls.js";
+import {ui, $, el, group, note, title, button, details, pre, manualReaction} from "./controls.js";
 import {chapters} from "./articles.js";
 import {parameters} from "./parameters.js";
 
@@ -8,6 +8,7 @@ const exampleReplies = [
   ["Solar","Потрясающе. Завтра уже пора нанимать помощника, столько на него свалилось."],
   ["Lunar","Иногда мне кажется, что в завтрашнем дне мы оставляем себе чуть больше надежды, чем нашли сегодня."],
   ["Observer","Ты уже назвал это привычкой словом «опять»."],
+  ["Неприкосновенна","Ничего другого я и не ожидала."],
 ];
 const paragraph = text=>el("p","",text);
 const line = (key,value)=>group("guide-line",el("b","",key),paragraph(value));
@@ -44,7 +45,9 @@ function usageTable(label, rows) {
 
 const tasks = ["reaction","ask"];
 function speechValue(mask,task,rule) {
-  const d = ui.data, origin = d.maskUsage[mask][task].speech[rule];
+  const d = ui.data;
+  if (!d.maskUsage[mask][task]) return "Недоступно";
+  const origin = d.maskUsage[mask][task].speech[rule];
   if (!origin) return "Без правила";
   return origin === "mask" ? display(d.masks[mask].speech[rule])+" · маска" : display(d.speech[rule])+" · общее";
 }
@@ -53,15 +56,16 @@ function maskUsage(key, m) {
   const d = ui.data, usage = d.maskUsage[key];
   if (!usage) return note("Маска недоступна для ответа. Сохранённые настройки вернутся при включении.");
   const maskFields = parameters("masks",d), rules = parameters("speech",d);
+  const values = render => tasks.map(task=>usage[task] ? render(task) : "Недоступно");
   const rows = [
-    ["Температура", ...tasks.map(task=>usage[task].temperature + (m.temperature == null ? " · шаг" : " · маска")),
+    ["Температура", ...values(task=>usage[task].temperature + (m.temperature == null ? " · шаг" : " · маска")),
       maskFields["Температура"]],
-    ["Число примеров", ...tasks.map(task=>task==="reaction" && d.reaction_options?.examples===false ? "Выключены" :
+    ["Число примеров", ...values(task=>task==="reaction" && d.reaction_options?.examples===false ? "Выключены" :
       d.examples.filter(x=>x.mask===key && x.task===task).length),
       maskFields["Эталонные примеры"]],
   ];
   for (const [k,[label]] of Object.entries(d.fields)) {
-    if (tasks.some(task=>usage[task].speech[k])) rows.push([label, ...tasks.map(task=>speechValue(key,task,k)),rules[label]]);
+    if (tasks.some(task=>usage[task]?.speech[k])) rows.push([label, ...values(task=>speechValue(key,task,k)),rules[label]]);
   }
   return group("", note("Нажми на название параметра, чтобы увидеть пояснение и пример."),
     usageTable(m.name,rows), d.speech_enabled ? null :
@@ -116,7 +120,7 @@ function live(id) {
     for (const [key,m] of Object.entries(d.masks)) {
       const status = m.archived ? "в архиве" : !m.active ? "выключена" : m.auto ? "автовыбор" : "вручную";
       box.append(details(m.name+" · "+status,paragraph(m.description),
-        line("Условия автовыбора",m.rules||"Не заданы"),maskUsage(key,m),
+        manualReaction(key) ? note("Только для реакций, выбор вручную.") : line("Условия автовыбора",m.rules||"Не заданы"),maskUsage(key,m),
         details("Промпт маски",pre(m.text))));
     }
     box.append(title("Пример · «Я опять отложил всё на завтра»"),note("Иллюстрация стиля. Эти примеры не входят в промпт."));

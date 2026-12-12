@@ -170,6 +170,7 @@ class Chat:
     def submit(self, dispatcher, drafts, text, model, mask, button=None):
         number = self.allocate()
         message = self.message(number, text)
+        command = text.split(maxsplit=1)[0].partition("@")[0].lower()
         if button:
             menu, value = button
             mask, model = self.menus.get(menu, (None, model))
@@ -183,6 +184,10 @@ class Chat:
                 mask = drafts.edition.manual_mask(mask or self.reaction_mask)
                 self.reaction_mask = mask
             update = Update(update_id=number, message=message)
+        # В черновике браузера и открытом меню может остаться голос только для записей.
+        # Вопрос тогда получает штатный автовыбор, закреплённую маску чата сохраняем.
+        if (button or command == "/ask") and mask not in drafts.edition.available(task="ask"):
+            mask = None
         turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
                 "preview": "", "messages": [], "steps": []}
         if self.cleared:
@@ -199,7 +204,6 @@ class Chat:
         if len(self.turns) == 1 and not self.renamed:
             self.title = text[:48]
         self.last_at = now_ms()
-        command = text.split(maxsplit=1)[0].partition("@")[0].lower()
         active = Experiment(self, turn, drafts, mask, mirror=command == "/mirror")
         self.save(*([previous, turn] if previous else [turn]))
         self.changed(turn)

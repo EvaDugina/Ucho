@@ -123,7 +123,8 @@ async def test_reaction_options_one_at_a_time(field, as_user, tmp_path, monkeypa
 
 
 @pytest.mark.asyncio
-async def test_manual_chat_mask_persists_and_ask_keeps_auto(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mask,name", [("observer", "Observer"), ("untouchable", "Неприкосновенна")])
+async def test_manual_chat_mask_persists_and_ask_keeps_auto(tmp_path, monkeypatch, mask, name):
     studio = archived(tmp_path)
     minimal(studio.drafts)
     chat, other = studio.new_chat(), studio.new_chat()
@@ -135,21 +136,60 @@ async def test_manual_chat_mask_persists_and_ask_keeps_auto(tmp_path, monkeypatc
         Fragments(['{"question":"Что важно?", "domain":"work"}']),
     ])
     monkeypatch.setattr(llm._client.chat.completions, "create", calls)
-    chat.submit(studio.dispatcher, studio.drafts, "Первая", DEFAULT_MODEL, "observer")
+    chat.submit(studio.dispatcher, studio.drafts, "Первая", DEFAULT_MODEL, mask)
     await settle(chat)
     assert other.reaction_mask == "m_test"
     await other.bot.session.close()
     await reboot(studio, chat.uid)
     studio = archived(tmp_path)
     chat = studio.chats[str(chat.uid)]
-    assert chat.info()["reactionMask"] == "observer"
-    for text, name in [("Вторая", "Observer"), ("/ask Работа", "Lunar")]:
+    assert chat.info()["reactionMask"] == mask
+    for text, expected in [("Вторая", name), ("/ask Работа", "Lunar")]:
         turn = chat.submit(studio.dispatcher, studio.drafts, text, DEFAULT_MODEL, None)
         await settle(chat)
-        assert turn["voiceName"] == name
-    assert chat.reaction_mask == "observer"
+        assert turn["voiceName"] == expected
+    assert chat.reaction_mask == mask
     assert "Общие правила" in turn["steps"][-1]["sections"]
     assert "Речь" in turn["steps"][-1]["sections"]
+    await studio.shutdown(None)
+
+
+@pytest.mark.asyncio
+async def test_untouchable_examples_survive_minimal_mode_and_ask_menu(tmp_path, monkeypatch):
+    studio = archived(tmp_path)
+    minimal(studio.drafts)
+    chat = studio.new_chat()
+    studio.register(chat)
+    calls = AsyncMock(side_effect=[
+        Fragments(['{"reaction":"Скучно."}']),
+        Fragments(['{"question":"Что важно?", "domain":"work"}']),
+        Fragments(['{"question":"Что важно?", "domain":"work"}']),
+        Fragments(['{"reaction":"Допускаю."}']),
+    ])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+
+    async def send(text, mask="untouchable", button=None):
+        turn = chat.submit(studio.dispatcher, studio.drafts, text, DEFAULT_MODEL, mask, button)
+        await settle(chat)
+        assert turn["status"] == "готово"
+        return turn
+
+    first = await send("Сегодня был удивительный день.")
+    assert first["messages"][0]["text"] == "Скучно."
+    sections = first["steps"][-1]["sections"]
+    assert set(sections) == {"Личность Лизы", "Маска", "Формат ответа"}
+    assert sections["Маска"].count("# Маска ") == 1
+    for example in ("Ты легко удивляешься.", "Очередная редакция.", "Завидная выносливость.", "Сочувствую дню."):
+        assert example in sections["Маска"]
+    question = await send("/ask Работа")
+    assert question["voice"] == "lunar"
+    menu = (await send("/ask"))["messages"][0]["id"]
+    assert chat.menus[menu][0] is None
+    by_button = await send("Труд", button=(menu, "ask:work"))
+    assert by_button["voice"] == "lunar"
+    assert "Неприкосновенна" not in by_button["steps"][-1]["system"]
+    assert (await send("Ответ", None))["voice"] == "untouchable"
+    assert calls.await_count == 4
     await studio.shutdown(None)
 
 
