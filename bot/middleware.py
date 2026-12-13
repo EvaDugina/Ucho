@@ -35,6 +35,9 @@ class AccessMiddleware(BaseMiddleware):
             return
         userctx.set_user(uid)
         if isinstance(event, Message):
+            if model_context.minimal() and event.content_type == ContentType.LOCATION:
+                await event.answer("Я принимаю только текст.")
+                return
             # У venue тоже есть location. Принимаем только отдельную статическую точку.
             if (experiment is None and event.content_type == ContentType.LOCATION
                     and event.venue is None and event.caption is None and event.location.live_period is None):

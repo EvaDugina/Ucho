@@ -3,6 +3,7 @@ import {ui, $, el, group, title, row, grid, note, details, pre, button, field, i
 import {info} from "./help.js";
 import {promptMap} from "./prompt-map.js";
 import {historyPage} from "./history.js";
+import {diaryEditor} from "./books.js";
 import {arena, preferences, tests} from "./lab.js";
 
 // На HTTP-адресе локальной сети randomUUID доступен не во всех браузерах.
@@ -10,7 +11,7 @@ function identifier() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), x=>x.toString(16).padStart(2,"0")).join("");
 }
 const names = {
-  composition:"Состав запроса",
+  composition:"Состав запроса", diary:"Дневник Лизы",
   history:"История", character:"Характер", masks:"Маски", speech:"Речевые привычки",
   preferences:"Предпочтения", versions:"Версии", publish:"Публикация", arena:"Сравнение", tests:"Тестирование"
 };
@@ -36,7 +37,8 @@ export async function page(name, opts = {}) {
     return;
   }
   body.oninput = () => { ui.dirty = true; };
-  if (name === "masks") return maskEditor(body, config, opts.key);
+  if (name === "diary") return diaryEditor(body,config,facetControls);
+  if (name === "masks") return maskEditor(body, config, opts.key, opts.task);
   if (name === "speech") {
     body.append(row(note(config.speech_enabled ? "Речевые привычки включены." : "Правила сохранены и выключены."),
       button("Изменить в разделе «Состав запроса»", () => ui.go("composition"), "link")));
@@ -136,11 +138,11 @@ function speechEditor(rules, maskKey=null) {
   return group("speech",basic,local?null:advanced("Дополнительные правила речи",extra));
 }
 
-function untouchableFacets(mask) {
-  const box = group("mask-facets", title("Черты Неприкосновенной"),
-    note("Каждая черта добавляет в маску свой текст и пример. Нажми «i», чтобы их прочитать."));
+function facetControls(mask, catalog, article="masks") {
+  const box = group("mask-facets", title(article==="diary" ? "Черты дневника" : "Черты маски"),
+    note("Каждая черта добавляет в промпт свой текст и пример. Нажми «i», чтобы их прочитать."));
   const flags = {};
-  for (const [key, facet] of Object.entries(ui.data.untouchableFacets)) {
+  for (const [key, facet] of Object.entries(catalog)) {
     const control = input("", "", "checkbox");
     flags[key] = control.checked = Boolean(mask.facets[key]);
     control.oninput = () => {
@@ -149,16 +151,16 @@ function untouchableFacets(mask) {
     };
     const label = el("label","check");
     label.append(control, document.createTextNode(facet.name));
-    box.append(group("check-pair",label,info(facet.name,control,{article:"masks"})));
+    box.append(group("check-pair",label,info(facet.name,control,{article})));
   }
   return box;
 }
 
-function maskEditor(body, config, key="solar") {
-  const tabs = row(), editor = group("");
+function maskEditor(body, config, key="solar", task="reaction") {
+  const tabs = row(), editor = group("mask-editor");
   function open(id) {
     if (!ui.canLeave()) return;
-    page("masks",{key:id});
+    page("masks",{key:id,task});
   }
   function create(copy) {
     const fresh = "m_" + identifier().slice(0, 12);
@@ -178,12 +180,14 @@ function maskEditor(body, config, key="solar") {
   tabs.append(button("+ Создать", () => {if (ui.canLeave()) create(false);}, "link"));
   const m = config.masks[key];
   const onlyReaction = manualReaction(key);
+  if (onlyReaction) task="reaction";
   const name = input(m.name,"Название"), desc = input(m.description,"Чем отличается эта маска","area"),
     text = input(m.text,"Как Лиза говорит в этой маске","area"), rules = input(m.rules,"Когда выборщику стоит её предложить","area"),
     temp = input(m.temperature,"Из настроек шага","number");
   text.className = "large";
   // Редактируем выразительный абзац самой инструкции, сохраняя единый текст в обоих редакторах.
-  const starts = {solar:"Твой тон", lunar:"Сочетай", observer:"Говори на «ты»", untouchable:"Говори коротко"};
+  const starts = {solar:"Твой тон", lunar:"Сочетай", observer:"Говори на «ты»", untouchable:"Говори коротко",
+    envy:"Говори от себя",collector:"Говори коротко"};
   const tone=input("", "Коротко опиши тон и ритм ответа","area");
   let section;
   function readTone(){
@@ -212,8 +216,7 @@ function maskEditor(body, config, key="solar") {
   const [scopeLabel,scope]=checkbox("Только для обычной реакции",m.reaction_length_only);
   const [activeLabel,active] = checkbox("Активна",m.active);
   const [autoLabel,auto] = checkbox("Автовыбор",m.auto);
-  auto.disabled = active.disabled = key === "lunar" || m.archived;
-  if (onlyReaction) auto.disabled = true;
+  active.disabled = key === "lunar" || m.archived;
   const sync = () => {
     Object.assign(m,{name:name.value.trim(), description:desc.value, rules:rules.value, active:active.checked, reaction_length_only:scope.checked,
       temperature:temp.value === "" ? null : Number(temp.value), auto:auto.checked});
@@ -222,66 +225,115 @@ function maskEditor(body, config, key="solar") {
   const persist = async () => {
     sync();
     await save(config,"Маска · " + m.name);
-    await page("masks",{key});
+    await page("masks",{key,task});
   };
   const examples = group("");
   const renderExamples = () => {
     examples.replaceChildren();
-    for (const ex of config.examples.filter(x => x.mask === key)) {
-      examples.append(group("entry", note((ex.task === "ask" ? "/ask · " : "") + ex.input), el("p","",ex.answer),
-        button("Убрать из промпта", () => {
-          config.examples = config.examples.filter(x=>x.id !== ex.id); ui.dirty = true; renderExamples();
-        }, "link")));
+    for (const ex of config.examples.filter(x => x.mask === key && x.task === task)) {
+      const remove = button("Убрать из промпта", () => {
+        config.examples = config.examples.filter(x=>x.id !== ex.id); ui.dirty = true; renderExamples();
+      }, "link");
+      remove.disabled=addExample.disabled;
+      examples.append(group("entry",note(ex.input),el("p","",ex.answer),remove));
     }
   };
-  renderExamples();
   const addExample = button("+ Добавить пример", () => {
     const request = input("", "Ситуация", "area"), answer = input("", "Реплика Лизы", "area");
-    const task = select(onlyReaction ? {reaction:"Реакция"} : {reaction:"Реакция",ask:"Вопрос /ask"});
-    modal("Пример речи",field("Режим",task,{article:"preferences"}),field("Запрос",request),field("Ответ",answer),
+    modal(task==="ask" ? "Пример вопроса /ask" : "Пример реакции",field("Запрос",request),field("Ответ",answer),
       button("Добавить в маску", () => {
         if (!request.value.trim() || !answer.value.trim()) throw Error("Заполните обе реплики.");
-        config.examples.push({id:identifier(),task:task.value,mask:key,input:request.value,answer:answer.value});
+        config.examples.push({id:identifier(),task,mask:key,input:request.value,answer:answer.value});
         ui.dirty = true; renderExamples(); close();
       }, "primary"));
   });
-  const tools = row(button("Сохранить", persist, "primary"),
-    button("Предпросмотр", () => {sync(); return preview(config,key);}),
-    button("В чат с маской",async () => {
-      if (ui.dirty) await persist();
-      if (!m.active || m.archived) throw Error("Сначала активируйте маску.");
-      ui.chat(null); $("mask").value = key; $("mask").dispatchEvent(new Event("change")); $("input").focus();
-    }),
-    button("Сравнить",async () => {
-      if (ui.dirty) await persist();
-      await ui.go("arena",{mask:key,mode:"masks"});
-    }),
+  const showPreview = button("Предпросмотр", () => {sync(); return preview(config,key,task);});
+  const chat = button("В чат с маской",async () => {
+    if (ui.dirty) await persist();
+    ui.chat(null);
+    $("mask").value = key;
+    $("mask").dispatchEvent(new Event("change"));
+    $("input").focus();
+  });
+  const compare = button("Сравнить",async () => {
+    if (ui.dirty) await persist();
+    await ui.go("arena",{mask:key,mode:"masks",task});
+  });
+  const tools = row(button("Сохранить", persist, "primary"),showPreview,chat,compare,
     button("Дублировать", () => { sync(); create(true); }, "link"));
   if (key !== "lunar") tools.append(button(m.archived ? "Вернуть из архива" : "В архив", async () => {
     m.archived = !m.archived; active.checked = !m.archived; auto.checked = rules.required = false; await persist();
   }, "link"));
   if (ui.data.defaultMasks[key]) tools.append(button("Исходная маска", () => {
     config.masks[key] = structuredClone(ui.data.defaultMasks[key]);
-    ui.dirty = true; maskEditor(body,config,key);
+    ui.dirty = true; maskEditor(body,config,key,task);
   },"link"));
   for (const node of [name,desc,text,rules,temp,active,auto,scope]) node.addEventListener("input",sync);
-  const inherited=["reaction","ask"].map(t=>ui.data.temperatures[t]??ui.data.steps[t][2]);
-  temp.placeholder="Реакция "+inherited[0]+(onlyReaction ? "" : " · /ask "+inherited[1]);
   desc.maxLength=rules.maxLength=2000; text.maxLength=100000;
   text.required=name.required=true;
-  rules.required=m.auto;
-  auto.addEventListener("input",()=>rules.required=auto.checked);
-  const descSource=ui.data.defaultMasks[key]?.description===m.description?"Из промпта":"Изменено вручную";
-  editor.append(field("Название",name),field("Описание",desc,{origin:m.description?descSource:null}),
-    field("Манера речи",tone),
-    row(activeLabel, onlyReaction ? note("Только для реакций. Выбирается вручную в студии.") : null));
-  if (key === "untouchable") editor.append(untouchableFacets(m));
+  const mode = group("mask-mode");
+  mode.setAttribute("role","group");
+  mode.setAttribute("aria-label","Настройки маски для выбранного действия");
+  for (const [value,caption] of [["reaction","Реакция"],["ask","/ask"]]) {
+    const tab=el("button","",caption);
+    tab.type="button";
+    tab.value=value;
+    tab.onclick=()=>{ task=value; refresh(); };
+    mode.append(tab);
+  }
+  const status=note("");
+  status.setAttribute("aria-live","polite");
+  const composition=button("Изменить состав запроса",()=>ui.go("composition"),"link");
+  const facets=ui.data.maskFacets[key] ? facetControls(m,ui.data.maskFacets[key]) : null;
+  const speech=speechEditor(m.speech,key), speechTitle=title("Свои речевые привычки");
+  const limitNote=note(""), exampleBox=details("Эталонные примеры",examples,addExample);
+  const autoNote=note("");
+  // Переключение действия меняет доступность полей, сохраняя их значения и несохранённые правки.
+  function refresh() {
+    const ask=task==="ask", off=m.archived || !active.checked;
+    const options=ask ? null : config.reaction_options;
+    const automatic=!onlyReaction && options?.auto_mask!==false;
+    const speechOn=config.speech_enabled && options?.speech!==false;
+    const examplesOn=options?.examples!==false;
+    for (const tab of mode.children) tab.setAttribute("aria-pressed",String(tab.value===task));
+    const disabled=[];
+    if (!onlyReaction && !automatic) disabled.push("автовыбор");
+    if (!speechOn) disabled.push("речевые привычки");
+    if (!examplesOn) disabled.push("эталонные примеры");
+    status.textContent=m.archived ? "Маска в архиве. Верни её из архива, чтобы изменить настройки." :
+      off ? "Маска выключена. Включи «Активна», чтобы изменить настройки." :
+      disabled.length ? "Отключено · "+disabled.join(", ") : "";
+    composition.hidden=off || !disabled.length;
+    for (const n of [name,desc,tone,text,temp,showPreview,chat,compare]) n.disabled=off;
+    for (const n of facets?.querySelectorAll("input") || []) n.disabled=off;
+    temp.placeholder="По умолчанию · "+(config.temperatures[task]??ui.data.steps[task][2]);
+    auto.disabled=off || !automatic || key==="lunar";
+    rules.disabled=off || !automatic || !auto.checked;
+    rules.required=auto.checked;
+    autoNote.textContent=off ? "" : !automatic ? "Автовыбор реакций выключен в составе запроса." :
+      !auto.checked ? "Чтобы задать условия, включи «Автовыбор»." : "";
+    scope.disabled=off || !speechOn;
+    const limited=ask && scope.checked;
+    limitNote.textContent=limited && !scope.disabled ? "Для /ask действуют общие границы числа предложений." : "";
+    speechTitle.textContent="Свои речевые привычки"+(scope.disabled ? " · выключены" : "");
+    for (const n of speech.querySelectorAll("[name]")) {
+      n.disabled=scope.disabled || (limited && ["minimum","maximum"].includes(n.name));
+    }
+    addExample.disabled=off || !examplesOn;
+    exampleBox.querySelector("summary").textContent="Эталонные примеры"+(addExample.disabled ? " · выключены" : "");
+    renderExamples();
+  }
+  for (const n of [active,auto,scope]) n.addEventListener("input",refresh);
+  refresh();
+  editor.append(group("mask-state",group("spread",onlyReaction ? note("Только для реакций · ручной выбор") : mode,activeLabel),
+    ...(key==="lunar" ? [note("Lunar служит резервной маской. Она всегда активна и доступна для автовыбора.")] : []),
+    group("mask-hint",status,composition)),
+    field("Название",name),field("Описание",desc),note("Название и описание видны в студии. В промпт маски они не входят."),
+    field("Манера речи",tone));
+  if (facets) editor.append(facets);
   editor.append(advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),onlyReaction ? null : autoLabel),
-      ...(onlyReaction ? [] : [field("Условия автовыбора",rules)]),field("Промпт маски",text),
-      title("Свои речевые привычки"),
-      ...(config.speech_enabled ? [] : [note("Речевые привычки выключены в разделе «Состав запроса».")]),
-      ...(onlyReaction ? [] : [scopeLabel]),speechEditor(m.speech,key),
-      details("Эталонные примеры",examples,addExample)),tools);
+      ...(onlyReaction ? [] : [field("Условия автовыбора",rules),autoNote]),field("Промпт маски",text),
+      speechTitle,...(onlyReaction ? [] : [scopeLabel,limitNote]),speech,exampleBox),tools);
   body.replaceChildren(tabs,editor);
 }
 
@@ -310,14 +362,19 @@ async function history(body) {
   const reload = () => page("versions");
   const restore = async id => {
     const result = await ui.api("versions/" + id);
-    const path = select({"":"Вся конфигурация", ...ui.data.labels});
+    const path = select({"":"Вся конфигурация", lisa_diary:"Дневник Лизы", ...ui.data.labels});
     modal("Восстановить v" + id, field("Компонент",path),note("Будет создана новая версия. История сохранится."),
       button("Восстановить",async () => {
-        if (path.value === "masks/lisa-untouchable.md") {
+        const game = ui.data.manualReactions.find(key=>path.value==="masks/lisa-"+key+".md");
+        if (path.value==="lisa_diary") {
           const data = edition();
-          maskText(data,"untouchable",result.edition.prompts[path.value]);
-          data.masks.untouchable.facets = result.edition.masks.untouchable.facets;
-          await save(data,"Неприкосновенна из v" + id);
+          data.lisa_diary = result.edition.lisa_diary;
+          await save(data,"Дневник Лизы из v" + id);
+        } else if (game) {
+          const data = edition();
+          maskText(data,game,result.edition.prompts[path.value]);
+          data.masks[game].facets = result.edition.masks[game].facets;
+          await save(data,data.masks[game].name+" из v" + id);
         } else if (path.value) {
           const step = Object.keys(ui.data.steps).find(k=>ui.data.steps[k][1] === path.value);
           const temp = step ? result.edition.temperatures[step] ?? ui.data.steps[step][2] : null;

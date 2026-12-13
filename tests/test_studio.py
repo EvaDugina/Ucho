@@ -61,6 +61,27 @@ def test_retired_steps_ignored_in_drafts_snapshots_and_publication(tmp_path):
     assert drafts.snapshot(version).edition == drafts.edition
 
 
+def test_retired_masks_keep_historical_version(tmp_path):
+    path = tmp_path / "settings.json"
+    drafts = Drafts(path)
+    old = drafts.data
+    for key in ["contraband", "m_advocate"]:
+        old["masks"][key] = {"name": key, "text": "Архив"}
+        old["examples"].append(dict(id=key, mask=key, task="reaction", input="А", answer="Б"))
+    old["prompts"]["masks/lisa-contraband.md"] = "Архив"
+    raw = json.dumps(old)
+    with drafts.db:
+        previous = drafts.db.execute("INSERT INTO versions(data) VALUES(?)", (raw,)).lastrowid
+    drafts.db.close()
+    drafts = Drafts(path)
+    assert drafts.revision == previous + 1
+    assert drafts.db.execute("SELECT data FROM versions WHERE id=?", (previous,)).fetchone()[0] == raw
+    assert drafts.snapshot(previous).edition == drafts.edition
+    assert "solar" in drafts.edition.available()
+    assert {"contraband", "m_advocate"}.isdisjoint(drafts.edition.masks)
+    assert Drafts(path).revision == drafts.revision
+
+
 def test_manual_and_auto_mask_policy():
     data = baseline().model_dump()
     data["masks"]["new"] = dict(name="Новая", text="Шепчи.", rules="Тишина")
@@ -88,7 +109,7 @@ def test_untouchable_is_a_manual_reaction_only(tmp_path):
     path = "masks/lisa-untouchable.md"
     view = drafts.view()
     assert path in view["shared"]["Запись"] and path not in view["shared"]["/ask"]
-    assert view["manualReactions"] == [key]
+    assert view["manualReactions"] == [key, "envy", "collector"]
     assert set(view["maskUsage"][key]) == {"reaction"}
     assert edition.available()[key].name == "Неприкосновенна"
     assert set(edition.available(auto=True)) == set(edition.available(task="ask")) == {
@@ -118,10 +139,41 @@ def test_untouchable_is_a_manual_reaction_only(tmp_path):
     drafts.db.close()
 
 
+@pytest.mark.parametrize("name", ["envy", "collector", "diary"])
+def test_game_facets_and_legacy_versions(tmp_path, name):
+    drafts = Drafts(tmp_path / "settings.json")
+    old = drafts.data
+    del old["lisa_diary"]
+    for key in ("envy", "collector"):
+        del old["masks"][key], old["prompts"][f"masks/lisa-{key}.md"]
+    data = Edition.model_validate(old).model_dump()
+    assert data == drafts.data and "lisa_diary" not in drafts.publishable()
+    data["reaction_options"] = dict(base=False, task=False, traits=False, speech=False, examples=False)
+    diary = name == "diary"
+    catalog = drafts.view()["diaryFacets"] if diary else drafts.view()["maskFacets"][name]
+    mask = data["lisa_diary"] if diary else data["masks"][name]
+    assert list(mask["facets"].values()) == ([True]*5 + [False]*2 if diary else [True]*4 + [False])
+    for values in product((False, True), repeat=len(catalog)):
+        mask["facets"] = dict(zip(catalog, values, strict=True))
+        edition = Edition.model_validate(data)
+        prompt = edition.lisa_diary.prompt() if diary else edition.sections("reaction", name)["Маска"]
+        for key, facet in catalog.items():
+            for part in ("## " + facet["name"], facet["text"], facet["example"]):
+                assert prompt.count(part) == int(mask["facets"][key])
+    previous = drafts.revision
+    data["lisa_diary"].update(memory=0, temperature=1.2, text="Мой голос.", maximum=2)
+    drafts.commit(data)
+    assert drafts.snapshot(previous).edition.lisa_diary.memory == 7
+    assert drafts.snapshot().edition.lisa_diary.memory == 0
+    drafts.commit(drafts.snapshot(previous).edition.model_dump())
+    assert drafts.edition == Edition.model_validate(old)
+    drafts.db.close()
+
+
 def test_untouchable_facets_are_independent_in_minimal_mode(tmp_path):
     drafts = Drafts(tmp_path / "settings.json")
     data = drafts.data
-    catalog = drafts.view()["untouchableFacets"]
+    catalog = drafts.view()["maskFacets"]["untouchable"]
     mask = data["masks"]["untouchable"]
     assert mask["facets"] == {
         "skepticism": True, "delicacy": True, "smile": True, "generosity": True, "tenderness": False,
@@ -140,11 +192,11 @@ def test_untouchable_facets_are_independent_in_minimal_mode(tmp_path):
                 assert prompt.count(part) == int(mask["facets"][key])
                 assert part not in edition.sections("reaction", "lunar")["Маска"]
     data["masks"]["solar"]["facets"] = mask["facets"]
-    with pytest.raises(ValidationError, match="Неприкосновенна"):
+    with pytest.raises(ValidationError, match="Набор черт"):
         drafts.commit(data)
     data["masks"]["solar"]["facets"] = {}
     mask["facets"]["unknown"] = True
-    with pytest.raises(ValidationError, match="Неприкосновенна"):
+    with pytest.raises(ValidationError, match="Набор черт"):
         drafts.commit(data)
     drafts.db.close()
 
@@ -320,7 +372,8 @@ async def test_arena_raw_once_votes_fork_and_report(tmp_path, monkeypatch, task)
         events = session_log.iter_events()
         assert len(events) == (2 if task == "reaction" else 1)
         assert events[-1]["role"] == "assistant"
-        assert len(await (await client.get("/api/library/case")).json()) == 30
+        cases = await (await client.get("/api/library/case")).json()
+        assert len(cases) == 50 and sum(c["game"] for c in cases) == 20
         report = await result(client, await (await client.post("/api/jobs", json={
             "cases": ["base-0-0", "base-9-0"], "variants": [{"mask": "solar", "model": DEFAULT_MODEL}]})).json())
         assert report["status"] == "готово" and len(report["rows"]) == 2

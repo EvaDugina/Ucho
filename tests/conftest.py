@@ -17,6 +17,8 @@ import tempfile
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
+# Существующий контракт полного режима. Сокращённое меню проверяется в тестах Telegram отдельно.
+os.environ["TELEGRAM_MINIMAL"] = "0"
 os.environ["TELEGRAM_BOT_TOKEN"] = "1:offline"
 os.environ.setdefault("OWNER_TELEGRAM_ID", "1")
 os.environ["AITUNNEL_BASE_URL"] = "https://api.aitunnel.ru/v1"

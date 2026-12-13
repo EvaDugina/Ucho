@@ -14,11 +14,12 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from .. import handlers, llm, request_runtime, userctx
-from ..commands import BOT_COMMANDS
+from ..commands import STUDIO_COMMANDS
 from ..config import DOMAINS, LLM_API_KEY, LLM_PROVIDER_NAME
 from ..services.session_messages import DOMAIN_LABELS
 from ..voice_config import Edition
-from .chat import RETENTION_MS, Chat, now_ms
+from . import books
+from .chat import DIARY_COMMAND, RETENTION_MS, Chat, now_ms
 from .devices import Devices
 from .history import History
 from .lab import Job, fork, scenario
@@ -117,7 +118,7 @@ class Studio:
             "chats": self.list_chats(),
             "masks": {k: m.name for k, m in self.drafts.edition.available().items()},
             "provider": LLM_PROVIDER_NAME, "models": MODELS, "llm_ready": bool(LLM_API_KEY),
-            "commands": {item.command: item.description for item in BOT_COMMANDS},
+            "commands": {item.command: item.description for item in STUDIO_COMMANDS} | {"dnevnik": DIARY_COMMAND},
         })
 
     def list_chats(self, query=""):
@@ -226,8 +227,34 @@ class Studio:
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("Введите текст сообщения.")
             text = text.strip()
+            if text.split(maxsplit=1)[0].lower() == "/dnevnik":
+                if text.lower() != "/dnevnik":
+                    raise ValueError("Отправь /dnevnik отдельным сообщением без добавлений.")
+                status = await books.diary(chat, self.drafts, model)
+                return web.json_response({"diary": status, "chat": chat.info()})
         turn = chat.submit(self.dispatcher, self.drafts, text, model, mask, button)
         return web.json_response({"turn": turn["id"], "chat": chat.info()}, status=202)
+
+    async def diary(self, request):
+        chat = self.chat(request)
+        if request.method == "PUT":
+            enabled = (await body(request)).get("enabled")
+            if type(enabled) is not bool:
+                raise ValueError("Выбери состояние дневника.")
+            chat.diary_enabled = enabled
+            chat.save()
+            chat.emit("info", chat.info())
+        return web.json_response({"enabled": chat.diary_enabled, "pages": self.history.pages(chat.uid)})
+
+    async def page_trace(self, request):
+        chat = self.chat(request)
+        return web.json_response(self.history.page_trace(chat.uid, int(request.match_info["number"])))
+
+    async def collection(self, request):
+        chat = self.chat(request)
+        if request.method == "POST":
+            return web.json_response(await books.tour(chat, self.drafts))
+        return web.json_response(books.collection(chat))
 
     async def select_model(self, request):
         model = (await body(request)).get("model")
@@ -305,6 +332,9 @@ class Studio:
     async def sections(self, request):
         data = await body(request)
         edition = Edition.model_validate(data["edition"])
+        if data["task"] == "lisa-diary":
+            return web.json_response({"Личность Лизы": edition.prompts["core/lisa.md"],
+                                      "Дневник Лизы": edition.lisa_diary.prompt()})
         return web.json_response(edition.sections(data["task"], data["mask"]))
 
     async def publication(self, request):
@@ -457,7 +487,7 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None)
     app.on_response_prepare.append(headers)
     for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js",
                  "controls.js", "guide.js", "articles.js", "help.js", "parameters.js", "studio.css", "guide.css",
-                 "prompt-map.js", "prompt-map.css", "start-mirror.png", "icons.svg"):
+                 "prompt-map.js", "prompt-map.css", "books.js", "books.css", "start-mirror.png", "icons.svg"):
         app.router.add_get("/" + name, asset)
     app.add_routes([
         web.get("/api/provider", studio.provider),
@@ -467,6 +497,10 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None)
         web.patch("/api/chats/{cid}", studio.manage_chat), web.delete("/api/chats/{cid}", studio.manage_chat),
         web.put("/api/chats/{cid}/model", studio.select_model),
         web.put("/api/chats/{cid}/reaction-mask", studio.select_reaction_mask),
+        web.get("/api/chats/{cid}/diary", studio.diary), web.put("/api/chats/{cid}/diary", studio.diary),
+        web.get("/api/chats/{cid}/diary/{number}/trace", studio.page_trace),
+        web.get("/api/chats/{cid}/collection", studio.collection),
+        web.post("/api/chats/{cid}/collection/tour", studio.collection),
         web.post("/api/chats/{cid}/messages", studio.submit), web.get("/api/chats/{cid}/events", studio.events),
         web.get("/api/settings", studio.settings), web.put("/api/settings", studio.settings),
         web.get("/api/prompts.diff", studio.diff),

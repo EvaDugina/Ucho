@@ -4,10 +4,11 @@ from __future__ import annotations
 import html
 
 from aiogram import Bot
-from aiogram.types import Message
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
-from .. import request_runtime, session, session_log
+from .. import model_context, request_runtime, session, session_log
 from ..validation import safe_chat_html
+from ..voice_config import TELEGRAM_VOICES
 
 DOMAIN_LABELS = {
     "ethics": "Этика",
@@ -22,6 +23,12 @@ DOMAIN_LABELS = {
     "work": "Труд",
 }
 TG_MSG_LIMIT = 4000
+
+
+def voice_buttons(mask: str) -> InlineKeyboardMarkup:
+    buttons = [InlineKeyboardButton(text=name, callback_data="voice:" + key)
+               for key, name in TELEGRAM_VOICES.items() if key != mask]
+    return InlineKeyboardMarkup(inline_keyboard=[buttons[i:i + 2] for i in range(0, len(buttons), 2)])
 
 
 def format_q(q_num: int, domain: str = "", question_text: str = "") -> str:
@@ -78,6 +85,8 @@ async def send_question(
     parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=True)
     current = session.get()
     delivered: list[Message] = []
+    details = dict(metadata or {})
+    selectable = plain and model_context.minimal() and details.get("answer_to")
     try:
         for i, part in enumerate(parts):
             if plain:
@@ -89,15 +98,19 @@ async def send_question(
             if i == len(parts) - 1:
                 body += suffix
             request_runtime.check()
-            delivered.append(await bot.send_message(chat_id, body, parse_mode="HTML"))
+            kwargs = {}
+            if selectable and i == len(parts) - 1:
+                mask = details.get("variant") or details["voice"]["mask"]
+                kwargs["reply_markup"] = voice_buttons(mask)
+            delivered.append(await bot.send_message(chat_id, body, parse_mode="HTML", **kwargs))
     finally:
         # Отмена и обрыв между частями не должны скрыть уже отправленные сообщения.
         if current is not None and delivered:
             complete = len(delivered) == len(parts)
             delivered_text = text if complete else "".join(parts[:len(delivered)])
-            details = dict(metadata or {})
             if not complete:
                 details.pop("voice", None)
+                details.pop("exhibit", None)
                 details["partial"] = True
             session_log.append_required(
                 session_id=current.id,
@@ -112,5 +125,6 @@ async def send_question(
             )
             if complete:
                 session.voice_sent(details)
-            session.set_question(delivered_text, domain, q_num=q_num, metadata=details)
+            if complete or not selectable:
+                session.set_question(delivered_text, domain, q_num=q_num, metadata=details)
     return delivered[0]

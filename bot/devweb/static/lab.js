@@ -43,7 +43,7 @@ function inspect(turn, source, shared=[]) {
   modal("Инспектор",...parts);
 }
 
-function inspectorStep(step) {
+export function inspectorStep(step) {
   const section = details(step.label + " · " + step.status);
   section.className = "inspector-step";
   section.open = true;
@@ -426,7 +426,7 @@ export async function tests(body) {
   box.content.addEventListener("change",summary);
   for (const category of new Set(cases.map(c=>c.group))) {
     const items = cases.filter(c=>c.group===category).map(c=>{
-      const [label,control] = checkbox((c.task==="ask" ? "/ask · " : "") + c.input,true);
+      const [label,control] = checkbox((c.task==="ask" ? "/ask · " : "") + c.input,!c.game);
       selected.push({control,data:c}); control.onchange = summary;
       return label;
     });
@@ -502,6 +502,10 @@ export async function tests(body) {
     });
   }
   form.append(box.content,row(button("Выбрать все",()=>toggle(true),"link"),button("Снять выбор",()=>toggle(false),"link"),
+    button("Только игровые маски",()=>{
+      for (const {control,data} of selected) control.checked=Boolean(data.game);
+      summary();
+    },"link"),
     button("+ Свой сценарий",()=>saveCase(null,()=>ui.go("tests")),"link")),checklist,
     row(button("Запустить тесты",async ()=>{
       const ids = selected.filter(s=>!s.control.disabled && s.control.checked).map(s=>s.data.id);

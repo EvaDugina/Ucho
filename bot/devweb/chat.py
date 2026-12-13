@@ -21,6 +21,7 @@ from .generation import Experiment
 from .settings import DEFAULT_MODEL
 
 RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+DIARY_COMMAND = "Написать страницу дневника Лизы · только в студии"
 
 
 def now_ms():
@@ -57,6 +58,8 @@ class LocalTransport(BaseSession):
         text = method.caption if name == "sendPhoto" else method.text
         if method.parse_mode == "HTML":
             text = html.unescape(re.sub(r"</?(?:i|code)>", "", text))
+        if turn["input"].split(maxsplit=1)[0].split("@")[0].lower() == "/help" and "/ask" in text:
+            text += "\n\n/dnevnik — " + DIARY_COMMAND
         message = chat.message(number, text)
         if getattr(method, "disable_notification", None) is True:
             return message
@@ -94,6 +97,8 @@ class Chat:
         self.cleared = False
         self.listeners = set()
         self.tasks = set()
+        self.book_lock = asyncio.Lock()
+        self.diary_enabled = False
         self.bot = Bot(TELEGRAM_BOT_TOKEN, session=LocalTransport())
         userctx.set_user(uid)
         vault.ensure_layout()
@@ -117,6 +122,7 @@ class Chat:
                       if turn.get("status") == "готово" and turn.get("voiceName")), None)
         return {"id": str(self.uid), "title": self.title, "model": self.model, "voiceName": voice,
                 "reactionMask": self.reaction_mask,
+                "diaryEnabled": self.diary_enabled,
                 "lastAt": self.last_at, "expiresAt": self.last_at + RETENTION_MS}
 
     def message(self, number, text):
@@ -154,6 +160,7 @@ class Chat:
 
     def clear(self, turn):
         self.cleared = True
+        self.diary_enabled = False
         self.reaction_mask = None
         self.renamed = False
         if self.history:
@@ -267,6 +274,9 @@ class Chat:
                 turn["status"] = "ошибка шага"
             model_context.experiment.reset(token)
             if any(item is turn for item in self.turns):
+                if turn["status"] == "готово" and turn["messages"] and active.exhibit:
+                    # Только принятая и отправленная реакция становится приобретением.
+                    turn["exhibit"] = {**active.exhibit, "created": now_ms()}
                 try:
                     self.save(turn, checkpoint=True)
                 except (OSError, sqlite3.Error):

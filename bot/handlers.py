@@ -32,7 +32,7 @@ from . import (
     userctx,
     vault,
 )
-from .commands import BOT_COMMANDS, set_owner_commands
+from .commands import STUDIO_COMMANDS, set_owner_commands
 from .config import DOMAINS
 from .errors import LLMError, LLMFormatError, VaultError
 from .llm import ask_next
@@ -45,6 +45,8 @@ from .services import (
     louvre,
     note_service,
     session_messages,
+    telegram_books,
+    telegram_voices,
     voice_service,
 )
 from .validation import MAX_USER_TEXT, safe_user_text
@@ -129,15 +131,19 @@ async def prepare_text_request(message: Message, clean: str) -> dict:
     current = await session.for_reply(reply_id)
     async with session.lock_for(userctx.current_uid()):
         is_note = current is None or not current.last_question
-        if is_note:
+        old_button = telegram_voices.button_id() if model_context.minimal() else None
+        if is_note and (not model_context.minimal() or current is None):
             current = session.start(domain="everyday")
-        return conversation_service.prepare_probe_answer(
+        prepared = conversation_service.prepare_probe_answer(
             clean, message_id=message.message_id, at=message.date,
             reply_to_message_id=reply_id,
             question="(свободная заметка)" if is_note else current.last_question,
             event_kind="note" if is_note else "answer",
             metadata={"source": "plain_text"} if is_note else None,
         )
+        if old_button:
+            await telegram_voices.remove_buttons(message.bot, message.chat.id, old_button)
+        return prepared
 
 
 async def _process_current_text(
@@ -222,7 +228,7 @@ async def cmd_start(message: Message) -> None:
 
 @router.message(Command("help"))
 async def cmd_help(message: Message) -> None:
-    commands = "\n".join(f"/{item.command} — {item.description}" for item in BOT_COMMANDS)
+    commands = "\n".join(f"/{item.command} — {item.description}" for item in STUDIO_COMMANDS)
     await message.answer(
         f"Для записи в дневнике просто пришли текст.\n\n{commands}\n\n"
         "Погода для миниатюр — https://open-meteo.com/ (CC BY 4.0, "
@@ -395,6 +401,36 @@ async def _delete_chat_messages_after_leta(
             log.debug("telegram chat purge skipped message_id=%s", message_id)
         if delay > 0:
             await asyncio.sleep(delay)
+
+
+async def _minimal_telegram(_):
+    return model_context.minimal()
+
+
+@router.message(Command("cleancontext"), _minimal_telegram)
+async def cmd_cleancontext(message: Message) -> None:
+    await message.answer("Начнём сначала.")
+
+
+@router.message(Command("dnevnik", "collection"), _minimal_telegram)
+async def cmd_book(message: Message, command: CommandObject) -> None:
+    try:
+        await telegram_books.open_book(message, command.command)
+    except LLMError as exc:
+        await _answer_llm_failure(message, exc)
+
+
+@router.callback_query(F.data.startswith("book:"), _minimal_telegram)
+async def cb_book(callback: CallbackQuery) -> None:
+    await telegram_books.navigate(callback)
+
+
+@router.callback_query(F.data.startswith("voice:"), _minimal_telegram)
+async def cb_voice(callback: CallbackQuery) -> None:
+    try:
+        await telegram_voices.regenerate(callback)
+    except LLMError as exc:
+        await _answer_callback_llm_failure(callback, exc)
 
 
 @router.message(F.text.startswith("/"))

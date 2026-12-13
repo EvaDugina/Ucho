@@ -5,10 +5,12 @@ import {parameters} from "./parameters.js";
 const all = chapters.flatMap(([,list])=>list);
 const storageKey="yablonnaya-guide";
 const exampleReplies = [
-  ["Solar","Потрясающе. Завтра уже пора нанимать помощника, столько на него свалилось."],
-  ["Lunar","Иногда мне кажется, что в завтрашнем дне мы оставляем себе чуть больше надежды, чем нашли сегодня."],
+  ["Solar","Я бы на месте «завтра» уволилась."],
+  ["Lunar","Мне жаль твоего сегодняшнего вечера."],
   ["Observer","Ты уже назвал это привычкой словом «опять»."],
   ["Неприкосновенна","Ничего другого я и не ожидала."],
+  ["Завистница","Подумаешь, дела. Меня интересует, куда ты дел целое сегодня."],
+  ["Коллекционерша","У меня таких «завтра» три зала. Проходи."],
 ];
 const paragraph = text=>el("p","",text);
 const line = (key,value)=>group("guide-line",el("b","",key),paragraph(value));
@@ -121,7 +123,7 @@ function live(id) {
       const status = m.archived ? "в архиве" : !m.active ? "выключена" : m.auto ? "автовыбор" : "вручную";
       box.append(details(m.name+" · "+status,paragraph(m.description),
         manualReaction(key) ? note("Только для реакций, выбор вручную.") : line("Условия автовыбора",m.rules||"Не заданы"),maskUsage(key,m),
-        details("Промпт маски",pre(m.text), ...Object.entries(d.untouchableFacets)
+        details("Промпт маски",pre(m.text), ...Object.entries(d.maskFacets[key] || {})
           .filter(([id])=>m.facets[id]).map(([,f])=>line(f.name,f.text+"\n\n"+f.example)))));
     }
     box.append(title("Пример · «Я опять отложил всё на завтра»"),note("Иллюстрация стиля. Эти примеры не входят в промпт."));

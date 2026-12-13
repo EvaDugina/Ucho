@@ -211,6 +211,7 @@ async def fork(snapshot, selection, answer, chat, source=None):
             for message in original["messages"]:
                 message.pop("buttons", None)
             original.pop("retryable", None)
+            original.pop("exhibit", None)
             chat.turns.append(original)
             if original["id"] in source.replays:
                 chat.replays[original["id"]] = source.replay(original["id"])

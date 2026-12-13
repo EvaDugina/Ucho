@@ -5,9 +5,9 @@ from __future__ import annotations
 from aiogram import Bot
 from aiogram.types import BotCommand, BotCommandScopeChat
 
-from .config import OWNER_TELEGRAM_ID
+from .config import OWNER_TELEGRAM_ID, TELEGRAM_MINIMAL
 
-BOT_COMMANDS = [
+STUDIO_COMMANDS = [
     BotCommand(command="pebble", description="Бросить камень"),
     BotCommand(command="telo", description="Получить миниатюру Лизы"),
     BotCommand(command="mylouvre", description="Выбрать место для сада Лизы"),
@@ -18,6 +18,14 @@ BOT_COMMANDS = [
     BotCommand(command="help", description="Подсказка по командам"),
     BotCommand(command="start", description="Начать работу с ботом"),
 ]
+
+
+MINIMAL_COMMANDS = [
+    BotCommand(command="cleancontext", description="Начать разговор с чистого листа"),
+    BotCommand(command="dnevnik", description="Прочитать дневник Лизы"),
+    BotCommand(command="collection", description="Посмотреть коллекцию Лизы"),
+]
+BOT_COMMANDS = MINIMAL_COMMANDS if TELEGRAM_MINIMAL else STUDIO_COMMANDS
 
 
 async def set_owner_commands(bot: Bot) -> None:

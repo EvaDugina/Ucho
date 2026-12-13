@@ -244,11 +244,29 @@ def find_event(event_id: str | None) -> dict | None:
     return None
 
 
+def conversation(events: list[dict]) -> list[dict]:
+    """Внутри одного хода видна последняя целиком доставленная реакция."""
+    result = []
+    positions = {}
+    for event in events:
+        details = event.get("metadata") or {}
+        source = details.get("answer_to") if event.get("kind") == "reaction" else None
+        if source:
+            if details.get("partial"):
+                continue
+            if source in positions:
+                result[positions[source]] = event
+                continue
+            positions[source] = len(result)
+        result.append(event)
+    return result
+
+
 def transcript(
     session_id: str | None, *, max_chars: int = 24_000, before_answer: str | None = None,
 ) -> str:
     """LLM-friendly transcript из event-log сессии."""
-    events = [e for e in session_events(session_id) if e.get("role") in {"assistant", "user"}]
+    events = [e for e in conversation(session_events(session_id)) if e.get("role") in {"assistant", "user"}]
     if before_answer:
         # В конструкторе реакции сообщение и последняя реплика идут в отдельных полях.
         # Граница по ID сохраняет более ранние повторы того же текста.

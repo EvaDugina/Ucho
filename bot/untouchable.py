@@ -58,17 +58,3 @@ FACETS = {
         "example": "«К вечеру стало чуточку легче». — Мне почему-то запомнилось это твоё «чуточку».",
     },
 }
-
-
-def defaults():
-    return {key: facet["default"] for key, facet in FACETS.items()}
-
-
-def prompt(text, enabled):
-    parts = [
-        f"## {facet['name']}\n\n{facet['text']}\n\n{facet['example']}"
-        for key, facet in FACETS.items() if enabled.get(key)
-    ]
-    if not parts:
-        return text
-    return "\n\n".join([text.rstrip(), *parts]) + "\n"

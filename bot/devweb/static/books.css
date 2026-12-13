@@ -1,0 +1,23 @@
+#books{display:flex;gap:2px;margin-left:auto}
+#books:not([hidden])+#devices{margin-left:0}
+.book-source{outline:2px solid #aaba95;outline-offset:5px;border-radius:7px}
+.diary-scope{display:grid;gap:6px;padding:14px 16px;border-radius:10px;background:var(--pale);margin-bottom:12px}
+.notebook>details button{display:block;text-align:left}
+.book-pager{margin:20px 0 10px}
+.book-pager button:disabled{opacity:.35;text-decoration:none}
+.book-leaf,.empty-book{padding:26px clamp(17px,4vw,34px);background:#faf8f2;border:1px solid #eee9dc;border-radius:3px 10px 10px 3px;box-shadow:inset 4px 0 #f3efe4}
+.book-leaf time{display:block;color:var(--accent);font:italic 16px/1.5 var(--serif);margin-bottom:18px}
+.book-text,.empty-book,.exhibit blockquote{font:19px/1.65 var(--serif);white-space:pre-wrap;overflow-wrap:anywhere}
+.studio .empty-book{margin:22px 0;color:var(--muted);font-style:italic}
+.exhibit{padding:22px 0;border-bottom:1px solid var(--line)}
+.studio .exhibit h3{font:500 23px/1.2 var(--serif);overflow-wrap:anywhere}
+.studio .exhibit h3+.muted{margin-top:6px}
+.exhibit blockquote{margin:17px 0 10px;padding-left:16px;border-left:2px solid #aaba95}
+.studio .exhibit .line{margin:10px 0 0}
+.book-comment{color:var(--muted);white-space:pre-wrap}
+.tour:not(:empty){margin-top:15px;padding:18px;background:var(--pale);border-radius:9px}
+@media(max-width:600px){
+  .topbar:has(#books:not([hidden])) #breadcrumb{display:none}
+  .topbar:has(#books:not([hidden])){gap:5px}
+  #books .icon-btn{width:32px}
+}

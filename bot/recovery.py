@@ -78,7 +78,8 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
     q_num = None if is_note else int(
         event.get("q_num") or current.current_q_num or vault.next_q_num()
     )
-    transcript = current.render_transcript()
+    transcript = (session_log.transcript(current.id, before_answer=raw_event_id)
+                  if model_context.minimal() else current.render_transcript())
     classified: dict | None = None
     if model_context.edition().mood_enabled:
         try:
@@ -138,7 +139,7 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
 
     reaction = result["reaction"]
     reaction_q_num = vault.next_q_num()
-    metadata = {"voice": decision}
+    metadata = conversation_service.reaction_details(event, decision, result)
     try:
         await request_runtime.finish_waiting()
         await session_messages.send_question(

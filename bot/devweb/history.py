@@ -76,7 +76,7 @@ def _restore(uid, data):
 
 def _metadata(chat):
     state = {"title": chat.title, "model": chat.model, "next": chat.next_id,
-             "reactionMask": chat.reaction_mask,
+             "reactionMask": chat.reaction_mask, "diaryEnabled": chat.diary_enabled,
              "menus": chat.menus, "renamed": chat.renamed}
     if chat.last_failure:
         update, experiment = chat.last_failure
@@ -111,7 +111,26 @@ class History:
                 uid INTEGER NOT NULL REFERENCES chats(uid) ON DELETE CASCADE,
                 number INTEGER NOT NULL, data BLOB NOT NULL, replay BLOB,
                 PRIMARY KEY(uid, number));
+            CREATE TABLE IF NOT EXISTS lisa_pages(
+                uid INTEGER NOT NULL REFERENCES chats(uid) ON DELETE CASCADE,
+                last_turn INTEGER NOT NULL, page BLOB NOT NULL, trace BLOB NOT NULL,
+                PRIMARY KEY(uid, last_turn));
         """)
+
+    def pages(self, uid):
+        return [_unpack(row[0]) for row in self.db.execute(
+            "SELECT page FROM lisa_pages WHERE uid=? ORDER BY last_turn", (uid,))]
+
+    def page_trace(self, uid, number):
+        row = self.db.execute("SELECT trace FROM lisa_pages WHERE uid=? AND last_turn=?", (uid, number)).fetchone()
+        if not row:
+            raise ValueError("Страница не найдена.")
+        return _unpack(row[0])
+
+    def add_page(self, uid, page, trace):
+        with self.db:
+            self.db.execute("INSERT INTO lisa_pages VALUES(?,?,?,?)",
+                            (uid, page["turn"], _pack(page), _pack(trace)))
 
     def save(self, chat, turns=(), *, checkpoint=False):
         # SSE-превью не пишутся по токенам. У каждой реплики свой снимок для повтора.
@@ -160,6 +179,7 @@ class History:
             state = _unpack(state)
             chat.title, chat.model = state["title"], state["model"]
             chat.reaction_mask = state.get("reactionMask")
+            chat.diary_enabled = state.get("diaryEnabled", False)
             chat.last_at, chat.next_id, chat.renamed = last_at, state["next"], state["renamed"]
             chat.menus = {int(k): tuple(v) for k, v in state["menus"].items()}
             if vault_data:
@@ -174,8 +194,14 @@ class History:
                     chat.reaction_mask = turn["mask"]
                 if replay:
                     chat.replays[number] = None
+            if chat.reaction_mask and chat.reaction_mask not in drafts.edition.available():
+                chat.reaction_mask = None
             if retry := state.get("retry"):
                 turn = chat.turns[-1]
+                if turn.get("mask") in {"contraband", "m_advocate"}:
+                    turn.pop("retryable", None)
+                    yield chat
+                    continue
                 update = Update.model_validate(retry["update"], context={"bot": chat.bot})
                 # Том настроек могут восстановить отдельно от архива чатов.
                 try:

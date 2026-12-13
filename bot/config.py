@@ -169,7 +169,8 @@ OWNER_TELEGRAM_ID = int(os.environ["OWNER_TELEGRAM_ID"])
 # Dev/prod режим. DEBUG=true оставляет ручной Telegram-путь рабочим, но по
 # умолчанию выключает фоновые задачи и startup recovery.
 DEBUG = _env_bool("DEBUG", False)
-BACKGROUND_JOBS_ENABLED = _env_bool("BACKGROUND_JOBS_ENABLED", not DEBUG)
+TELEGRAM_MINIMAL = _env_bool("TELEGRAM_MINIMAL", True) and not _env_bool("UCHO_DEV_WEB")
+BACKGROUND_JOBS_ENABLED = _env_bool("BACKGROUND_JOBS_ENABLED", not DEBUG) and not TELEGRAM_MINIMAL
 STARTUP_RECOVERY_ENABLED = _env_bool("STARTUP_RECOVERY_ENABLED", not DEBUG)
 
 # Уровень логирования (stderr/docker logs). Из env, чтобы поднять до DEBUG без

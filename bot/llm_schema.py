@@ -44,6 +44,16 @@ class Reaction(Reply):
     reaction: Text
 
 
+class Exhibit(Reply):
+    title: Text
+    fragment: Text
+    comment: str | None = None
+
+
+class CollectorReaction(Reaction):
+    exhibit: Exhibit | None
+
+
 class Guidance(Reply):
     rules: list[Text]
 
@@ -127,6 +137,7 @@ class Week(Reply):
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
     "ask": Question, "reaction": Reaction, "miniature": PublicText,
+    "collector": CollectorReaction, "lisa-diary": PublicText, "collection-tour": PublicText,
     "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,
     "mood": Mood | InsufficientData, "about": AboutProfile, "diary-entry": Entry,
     "diary-links": Links, "diary-mirror": PublicText, "diary-week": Week,

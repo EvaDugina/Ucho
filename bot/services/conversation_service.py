@@ -179,7 +179,7 @@ async def process_probe_answer(
 
     reaction = result["reaction"]
     new_q_num = vault.next_q_num()
-    reaction_metadata = {"voice": decision}
+    reaction_metadata = reaction_details(event, decision, result)
     return ReactionPayload(
         q_num=new_q_num,
         domain=active_domain,
@@ -188,3 +188,12 @@ async def process_probe_answer(
         metadata=reaction_metadata,
         raw_event_id=event["event_id"],
     )
+
+
+def reaction_details(event: dict, decision: dict, result: dict) -> dict:
+    details = {"voice": decision}
+    if model_context.minimal():
+        details["answer_to"] = event["event_id"]
+        if result.get("exhibit"):
+            details["exhibit"] = result["exhibit"]
+    return details

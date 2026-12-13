@@ -159,7 +159,8 @@ async def _execute(request: Request, work: Callable[[], Awaitable], gate: asynci
 async def run(
     bot, uid: int, request_id: str, work: Callable[[], Awaitable],
     *, prepare: Callable[[], Awaitable[dict]] | None = None, resume: bool = False,
-) -> None:
+    guard: Callable[[], bool] | None = None,
+) -> bool:
     """Приём сериализован отдельно от генерации; каждый принятый текст успевает в raw."""
     from . import session
 
@@ -168,11 +169,14 @@ async def run(
         state = load_state()
         record = bot_state(state, bot.id)
         if not resume and request_id in record["seen"]:
-            return
+            return False
         previous = _active.get(key)
+        # Проверка и захват права на вариант атомарны относительно приёма нового текста.
+        if guard is not None and (previous is not None or not guard()):
+            return False
         if resume:
             if previous is not None and previous.task is not None and not previous.task.done():
-                return
+                return False
         else:
             # Устойчивая замена записывается до отмены: kill здесь не воскресит старый raw.
             record["seen"].append(request_id)
@@ -207,7 +211,7 @@ async def run(
         finally:
             _current.reset(token)
     if _deferred.get() is not None:
-        return
+        return True
     try:
         await asyncio.shield(request.task)
     except asyncio.CancelledError:
@@ -216,6 +220,7 @@ async def run(
             with suppress(asyncio.CancelledError):
                 await request.task
             raise
+    return True
 
 
 @contextmanager

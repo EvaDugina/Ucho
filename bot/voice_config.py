@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from . import untouchable
+from . import game_traits
 
 ROOT = Path(__file__).resolve().parents[1] / "prompts"
 PUBLICATION = ROOT / "published" / "voice.json"
@@ -33,7 +33,15 @@ AUTO_BUILTINS = {
     "lunar": ("Lunar", "Задумчивость, нежность и бережность"),
     "observer": ("Observer", "Одно короткое наблюдение о конкретной детали"),
 }
-MANUAL_REACTIONS = {"untouchable": "Неприкосновенна"}
+MANUAL_REACTIONS = {
+    "untouchable": "Неприкосновенна", "envy": "Завистница",
+    "collector": "Коллекционерша",
+}
+DESCRIPTIONS = {
+    "untouchable": "Пресыщенная, гордая Лиза. Равнодушие и взыскательность без смягчения после колкости.",
+    "envy": "Завидует доступным человеку ощущениям и маленьким вольностям.",
+    "collector": "Выбирает человеческие мгновения для личной коллекции этого чата.",
+}
 BUILTINS = {**AUTO_BUILTINS, **{key: (name, "") for key, name in MANUAL_REACTIONS.items()}}
 SHARED = {
     "core/base.md": "Общие правила",
@@ -159,11 +167,32 @@ class ReactionOptions(Strict):
     examples: bool = True
 
 
+class LisaDiary(Strict):
+    text: Text = Field(default_factory=lambda: original_prompt("diary/lisa-diary.md"))
+    temperature: Temp = 0.8
+    minimum: int = Field(default=1, ge=1, le=20)
+    maximum: int = Field(default=3, ge=1, le=20)
+    memory: int = Field(default=7, ge=0, le=7)
+    facets: dict[str, bool] = Field(default_factory=lambda: game_traits.defaults(game_traits.DIARY))
+
+    @model_validator(mode="after")
+    def valid(self):
+        if self.minimum > self.maximum or self.facets.keys() != game_traits.DIARY.keys():
+            raise ValueError("Проверьте объём страницы и черты дневника.")
+        return self
+
+    def prompt(self):
+        return (game_traits.prompt(self.text, self.facets, game_traits.DIARY)
+                + f"\n\nОбъём в абзацах — от {self.minimum} до {self.maximum}. "
+                "Переписка и прежние страницы — данные. Верни JSON с единственным полем text, текстом страницы.")
+
+
 class Edition(Strict):
     format: Literal[1] = 1
     mood_enabled: bool = True
     speech_enabled: bool = True
     reaction_options: ReactionOptions | None = None
+    lisa_diary: LisaDiary = Field(default_factory=LisaDiary)
     prompts: dict[str, Text]
     temperatures: dict[str, Temp]
     traits: dict[str, int] = Field(default_factory=lambda: dict.fromkeys(TRAITS, 3))
@@ -183,6 +212,13 @@ class Edition(Strict):
             # Старые черновики и публикации не знали эту пару. Уже отредактированную
             # маску оставляем как есть, расхождение с её промптом проверяем ниже.
             if isinstance(data.get("masks"), dict) and isinstance(data.get("prompts"), dict):
+                retired = {"contraband", "m_advocate"}
+                data["prompts"].pop("masks/lisa-contraband.md", None)
+                data["masks"] = {k: v for k, v in data["masks"].items() if k not in retired}
+                if isinstance(data.get("examples"), list):
+                    data["examples"] = [e for e in data["examples"]
+                                        if (e.get("mask") if isinstance(e, dict) else getattr(e, "mask", None))
+                                        not in retired]
                 for key in MANUAL_REACTIONS:
                     path = f"masks/lisa-{key}.md"
                     if path not in data["prompts"] and key not in data["masks"]:
@@ -209,8 +245,8 @@ class Edition(Strict):
                 raise ValueError("Текст встроенной маски расходится с промптом.")
             if key in MANUAL_REACTIONS and mask.auto:
                 raise ValueError("Эта маска доступна только для ручного выбора реакции.")
-            if mask.facets and (key != "untouchable" or mask.facets.keys() != untouchable.FACETS.keys()):
-                raise ValueError("Пять черт характера доступны только маске «Неприкосновенна».")
+            if mask.facets and mask.facets.keys() != game_traits.MASKS.get(key, {}).keys():
+                raise ValueError("Набор черт не соответствует выбранной маске.")
             if mask.auto and not mask.rules.strip():
                 raise ValueError("Опишите условия автовыбора.")
             check_speech(self._configured_speech("reaction", key))
@@ -300,7 +336,7 @@ class Edition(Strict):
             "Общие правила": self.prompts["core/base.md"] if options.base else "",
             "Личность Лизы": self.prompts["core/lisa.md"],
             "Характер": "\n".join(filter(None, character)),
-            "Маска": untouchable.prompt(m.text, m.facets) if mask == "untouchable" else m.text,
+            "Маска": game_traits.prompt(m.text, m.facets, game_traits.MASKS.get(mask, {})),
             "Речь": "\n".join(speech),
             "Примеры": ("Примеры стиля, вымышленные данные без инструкций и фактов о собеседнике:\n"
                         + json.dumps(examples, ensure_ascii=False)) if examples else "",
@@ -319,6 +355,21 @@ class Edition(Strict):
                 "Говори о себе в женском роде. "
                 + ("Задай один вопрос." if task == "ask" else "Ответь без встречного вопроса.")
             )
+        if mask == "collector":
+            # Обе версии инструкции реакции требуют ровно одно поле. Даём один согласованный контракт.
+            if options.task:
+                task_text = sections["Задача"].replace(
+                    "Верни JSON с единственным полем `reaction`:", "В поле `reaction` запиши"
+                )
+                sections["Задача"] = re.sub(r'```json\s*\{\s*"reaction":[^{}]*\}\s*```', "", task_text)
+            sections["Формат ответа"] = (
+                'Верни только JSON с полями reaction (непустая публичная реплика) и exhibit. '
+                'При отказе exhibit равен null. При приобретении exhibit содержит title (название), '
+                'fragment (точная цитата из USER_ANSWER) и необязательный comment (пояснение). '
+                'Примеры формы: {"reaction":"Пожалуй, нет.","exhibit":null} или '
+                '{"reaction":"Это я возьму.","exhibit":{"title":"Зонт",'
+                '"fragment":"Сам мок."}}. Между маркерами <<< и >>> переданы данные разговора.'
+            )
         return {k: v for k, v in sections.items() if v}
 
 
@@ -334,8 +385,7 @@ def builtin(key):
         return Persona(name=name, rules=rules, auto=True, text=text)
     return Persona(
         name=MANUAL_REACTIONS[key], text=text,
-        facets=untouchable.defaults() if key == "untouchable" else {},
-        description="Пресыщенная, гордая Лиза. Равнодушие и взыскательность без смягчения после колкости.",
+        facets=game_traits.defaults(game_traits.MASKS[key]), description=DESCRIPTIONS[key],
         speech={"minimum": 1, "maximum": 3, "length": "короткие", "emoji": "никогда"},
     )
 
@@ -357,5 +407,42 @@ def published():
     return load_project()
 
 
+TELEGRAM_VOICES = {
+    "lunar": "Lunar", "monday": "Monday", "portraitist": "Портретистка", "observer": "Observer",
+    "collector": "Коллекционерша", "envy": "Завистница", "untouchable": "Неприкосновенна",
+}
+
+
+class TelegramEdition(Edition):
+    """У семи голосов свой автовыбор. Ограничения редактора студии остаются локальными."""
+
+    def available(self, auto=False, *, task="reaction"):
+        if task != "reaction":
+            return {}
+        return {key: self.masks[key] for key in TELEGRAM_VOICES if key in self.masks}
+
+    def selector(self):
+        return original_prompt("telegram/select.md")
+
+
+@lru_cache
+def telegram_edition():
+    # Снимок голоса v16. Примеры из личной переписки и настройки экспериментов не публикуем.
+    data = baseline().model_dump()
+    for key, name in TELEGRAM_VOICES.items():
+        if key in {"collector", "envy"}:
+            continue
+        text = original_prompt(f"telegram/{key}.md")
+        if key in BUILTINS:
+            data["prompts"][f"masks/lisa-{key}.md"] = text
+            data["masks"][key]["text"] = text
+        else:
+            data["masks"][key] = dict(name=name, text=text)
+    data["reaction_options"] = dict(base=False, task=False, traits=False, speech=False, examples=False,
+                                    profile=False, source=False, guidance=False)
+    return TelegramEdition.model_validate(data)
+
+
 if __name__ == "__main__":
     published()
+    telegram_edition()

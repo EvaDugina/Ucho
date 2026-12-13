@@ -26,7 +26,7 @@ async def choose(
         proposal = await select_mask(
             mode=mode, current=current, message=message, transcript=transcript,
             guidance=communication.current_guidance() if not options or options.guidance else "",
-            mood=mood if not options or options.mood else None,
+            mood=mood if not model_context.minimal() and (not options or options.mood) else None,
             task_context=task_context,
         )
     except LLMUnavailable:

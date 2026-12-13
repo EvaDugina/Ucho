@@ -44,6 +44,21 @@ button.link:hover{text-decoration:underline}
 .studio :is(textarea,select,input):disabled,.studio fieldset:disabled{opacity:.7}
 .studio .check{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
 .studio input[type=checkbox]{flex:none;width:16px;height:16px;margin:3px 0}
+.mask-state{margin:0 0 20px;padding:12px 14px;border:1px solid var(--line);border-radius:12px}
+.mask-mode{display:flex;gap:2px;background:var(--pale);border-radius:8px;padding:3px}
+.mask-mode button{padding:6px 13px;color:var(--muted);font-size:13px;border-radius:6px}
+.mask-mode button[aria-pressed=true]{background:#fff;color:var(--ink);box-shadow:0 1px 4px #26262224;font-weight:600}
+.mask-hint{display:flex;align-items:baseline;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;margin-top:9px}
+.mask-hint:has(.muted:empty){display:none}
+.mask-hint button.link{padding:0}
+.studio .mask-editor :is(textarea,select,input:not([type=checkbox])):disabled{
+  color:var(--muted);background:#f2f2ef;border-color:var(--line);opacity:1;cursor:not-allowed
+}
+.mask-editor .check:has(input:disabled){color:var(--muted);cursor:not-allowed}
+.mask-editor .field:has(>:disabled) .source-tag,.mask-editor details:has(>button:disabled)>summary{color:var(--muted)}
+.mask-editor button:disabled,.mask-editor details:has(>button:disabled) .entry{opacity:.5;cursor:not-allowed}
+.mask-editor button:disabled:hover{text-decoration:none}
+.mask-editor .check-pair+.muted:not(:empty){margin-top:6px}
 .mask-facets{margin-bottom:18px;border-top:1px solid var(--line);padding-top:16px}
 .mask-facets .check-pair{width:min(100%,330px);margin-top:8px}
 .studio .mask-facets h3+.muted{margin-top:4px}

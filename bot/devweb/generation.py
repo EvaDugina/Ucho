@@ -17,6 +17,8 @@ from ..voice_config import STEPS
 from .diagnostics import check
 from .provider import failure
 
+PRIVATE_STEPS = {"lisa-diary": "Дневник Лизы", "collection-tour": "Экскурсия"}
+
 
 def preview(task, raw):
     # Декодер отдаёт только опознанное поле JSON, включая незавершённую строку.
@@ -76,6 +78,7 @@ class Experiment:
         self.saved_mood = None
         self.before = None
         self.context = None
+        self.exhibit = None
 
     def before_analysis(self, context):
         # Для другого состава запроса возвращаем только изменяемую часть снимка
@@ -114,6 +117,8 @@ class Experiment:
         # Дневник и промежуточные разборы не дублируем в технической трассировке.
         step.update(status="готово", result="Данные дневника скрыты." if self.mirror else data)
         if task in {"ask", "reaction"}:
+            if task == "reaction" and self.voice == "collector" and not self.replay:
+                self.exhibit = data.get("exhibit")
             final = data["question" if task == "ask" else "reaction"]
             step["final"] = final
             rules = self.edition.speech_rules(task, self.voice)
@@ -148,7 +153,8 @@ class Experiment:
                     raise Prepared()
         system = messages[0]["content"]
         step = {
-            "label": STEPS[task][0], "status": "выполняется", "model": self.model,
+            "label": PRIVATE_STEPS[task] if task in PRIVATE_STEPS else STEPS[task][0],
+            "status": "выполняется", "model": self.model,
             "provider": LLM_PROVIDER_NAME if client is not None else None,
             "revision": self.revision, "prompt_hash": hashlib.sha256(system.encode()).hexdigest()[:8],
             "temperature": temperature, "system": system,
@@ -159,7 +165,8 @@ class Experiment:
             step["sections"] = self.edition.sections(task, self.voice)
         self.turn["steps"].append(step)
         # Raw и ожидающее событие должны пережить остановку между вызовами провайдера.
-        self.chat.save(self.turn, checkpoint=True)
+        if task not in PRIVATE_STEPS:
+            self.chat.save(self.turn, checkpoint=True)
         self.chat.changed(self.turn)
         started = time.monotonic()
         try:

@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional
 from zoneinfo import ZoneInfo
 
-from . import session_log, telegram_ids, userctx, voice
+from . import model_context, session_log, telegram_ids, userctx, voice
 from .atomic import atomic_write_json
 from .config import DAILY_TZ, VAULT_PATH
 
@@ -88,7 +88,7 @@ class Session:
         clean = {key: value for key, value in data.items() if key in valid}
         current = cls(**clean)
         if not isinstance(current.voice_mask, str) or current.voice_mask not in voice.edition().available():
-            current.voice_mask = "lunar"
+            current.voice_mask = "" if model_context.minimal() and not current.last_question else "lunar"
         if type(current.voice_replies) is not int or current.voice_replies < 0:
             current.voice_replies = 0
         if not session_log.SESSION_ID_RE.fullmatch(current.id):
@@ -237,7 +237,8 @@ def resume(session_id: str) -> Optional[Session]:
 async def for_reply(message_id: int | None) -> Optional[Session]:
     """Найти контекст ответа владельца как при polling, так и при восстановлении."""
     current = get()
-    if message_id is None:
+    # В коротком режиме старое сообщение остаётся доступным, но не открывает закрытую главу.
+    if message_id is None or model_context.minimal():
         return current
     target = session_log.find_session_by_message_id(message_id)
     if target is None or (current is not None and current.id == target):
@@ -367,6 +368,8 @@ def set_question(
     current.last_domain = domain or ""
     current.domain = domain
     current.question_metadata = dict(metadata or {})
+    if current.question_metadata.get("answer_to"):
+        current.question_metadata = {"voice": current.question_metadata.get("voice")}
     if q_num is not None:
         current.current_q_num = q_num
     _persist()

@@ -39,6 +39,22 @@ def test_initial_voice_version_is_reversible_and_once(tmp_path):
     restored.db.close()
 
 
+def test_solar_lunar_remain_concise_without_speech_rules(tmp_path):
+    drafts = Drafts(tmp_path / "settings.json")
+    for key in ("solar", "lunar"):
+        rules = drafts.edition.speech_rules("reaction", key)
+        assert (rules["minimum"], rules["maximum"], rules["length"]) == (1, 3, "короткие")
+    data = drafts.data
+    data["reaction_options"] = dict(base=False, task=False, traits=False, speech=False, examples=False)
+    drafts.commit(data)
+    for key in ("solar", "lunar"):
+        sections = drafts.edition.sections("reaction", key)
+        assert "Речь" not in sections
+        assert "На дневниковую запись отвечай коротко." in sections["Маска"]
+        assert "Максимум предложений" not in drafts.edition.sections("ask", key)["Речь"]
+    drafts.db.close()
+
+
 def test_guide_uses_effective_settings_for_each_task(tmp_path):
     drafts = Drafts(tmp_path / "settings.json")
     data = drafts.data

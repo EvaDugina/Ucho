@@ -14,8 +14,25 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.methods import DeleteMessage, EditMessageText, SendLocation, SendMessage
 from aiogram.types import Message, ReplyKeyboardRemove, Update
 
-from bot import handlers, recovery, request_runtime, session, session_log, userctx, users
-from bot.services import conversation_service, louvre, waiting_messages
+from bot import (
+    config,
+    handlers,
+    llm,
+    recovery,
+    request_runtime,
+    session,
+    session_log,
+    userctx,
+    users,
+)
+from bot.services import (
+    conversation_service,
+    louvre,
+    telegram_books,
+    telegram_voices,
+    voice_service,
+    waiting_messages,
+)
 
 
 @pytest_asyncio.fixture
@@ -53,7 +70,15 @@ async def rig(as_user, monkeypatch):
     monkeypatch.setattr(conversation_service, "classify_mood", AsyncMock(return_value={
         "sign": "-", "energy": "high", "direction": "auto", "quality": "тревога", "dominance": "low",
     }))
-    yield SimpleNamespace(bot=bot, dp=dp, feed=feed, calls=calls, uid=as_user)
+    async def tap(data, mid, number, sender=as_user):
+        await dp.feed_update(bot, Update.model_validate({"update_id": number, "callback_query": {
+            "id": str(number), "chat_instance": "local", "data": data,
+            "from": {"id": sender, "first_name": "Читатель", "is_bot": False},
+            "message": {"message_id": mid, "date": 10, "text": "Кнопки",
+                        "chat": {"id": as_user, "type": "private"}},
+        }}))
+
+    yield SimpleNamespace(bot=bot, dp=dp, feed=feed, calls=calls, uid=as_user, tap=tap)
     await request_runtime.shutdown()
 
 
@@ -513,3 +538,152 @@ async def test_leta_duplicate_does_not_delete_new_data(rig, monkeypatch):
     await rig.feed(command, 1)
     assert session_log.iter_events() == events
     assert events[0]["text"] == "После очистки"
+
+
+@pytest.fixture
+def minimal(rig, monkeypatch, stub_completion):
+    monkeypatch.setattr(config, "TELEGRAM_MINIMAL", True)
+    monkeypatch.setattr(voice_service, "select_mask", llm.select_mask)
+    rig.requests = []
+
+    async def respond(task, messages, temperature):
+        rig.requests.append((task, messages))
+        if task == "select_mask":
+            return {"mask": "lunar", "reason": "context", "evidence": ""}
+        if task == "process":
+            return {"personality_delta": []}
+        if task == "collector":
+            return {"reaction": "Возьму.", "exhibit": {"title": "Крошки", "fragment": "Батон"}}
+        if task == "lisa-diary":
+            return {"text": "Секретная страница"}
+        assert task == "reaction"
+        return {"reaction": "Вариант " + str(len(rig.requests))}
+
+    stub_completion(respond)
+    return rig
+
+
+@pytest.mark.asyncio
+async def test_minimal_menu_and_old_buttons(minimal):
+    from bot.commands import STUDIO_COMMANDS
+
+    for i, cmd in enumerate(STUDIO_COMMANDS, 10):
+        await minimal.feed("/" + cmd.command, i)
+        assert "/cleancontext" in minimal.calls[-1].text
+    await minimal.tap("ask:any", 45, 22)
+    await minimal.feed("/mask", 23)
+    await minimal.feed("/dnevnik", 24)
+    await minimal.feed("/collection", 25)
+    assert not minimal.requests and not session_log.iter_events()
+
+
+@pytest.mark.asyncio
+async def test_minimal_variants_and_books(minimal):
+    await minimal.feed("Батон")
+    first = telegram_voices.button_id()
+    assert first and len(minimal.calls[-1].reply_markup.inline_keyboard) == 3
+    assert [task for task, _ in minimal.requests] == ["select_mask", "process", "reaction"]
+    assert "CURRENT_MOOD" not in str(minimal.requests[0]) and "current_message_mood" not in str(minimal.requests[0])
+    initial = minimal.requests[-1][1][1]
+    assert "CURRENT_MESSAGE_ANALYSIS" not in str(initial)
+    await minimal.tap("voice:collector", first, 2, sender=minimal.uid + 1)
+    await minimal.tap("voice:lunar", first, 3)
+    assert len(minimal.requests) == 3
+    await minimal.tap("voice:collector", first, 4)
+    second = telegram_voices.button_id()
+    assert second != first and minimal.requests[-1][1][1] == initial
+    await minimal.tap("voice:envy", first, 5)
+    assert len(minimal.requests) == 4
+    await minimal.tap("voice:monday", second, 6)
+    assert minimal.requests[-1][1][1] == initial
+    assert session.get().voice_replies == 1 and session.get().last_question == "Вариант 5"
+    assert [e["text"] for e in session_log.conversation(session_log.iter_events())] == ["Батон", "Вариант 5"]
+    assert len(telegram_books.collection()) == 1
+    await minimal.feed("/collection", 7)
+    assert "Крошки" in minimal.calls[-1].text
+    await minimal.tap("book:source:0:0", 77, 8)
+    assert minimal.calls[-1].text == "Батон" and len(minimal.requests) == 5
+    await minimal.feed("/dnevnik", 9)
+    assert "Секретная страница" in minimal.calls[-1].text
+    diary = json.loads(minimal.requests[-1][1][1]["content"])
+    assert diary["conversation"][0]["mask"] == "Monday"
+    await minimal.feed("/dnevnik", 10)
+    assert len(minimal.requests) == 6
+    session.restore_all(only_uid=minimal.uid)
+    await minimal.feed("Свежий", 11)
+    latest = str(minimal.requests[6:])
+    assert "Вариант 5" in latest and "Возьму." not in latest and "Вариант 3" not in latest
+    assert "Секретная страница" not in latest and "Крошки" not in latest
+    await minimal.feed("/dnevnik", 12)
+    data = json.loads(minimal.requests[-1][1][1]["content"])
+    assert len(data["conversation"]) == 1 and len(data["pages"]) == 1
+    await minimal.tap("book:dnevnik:0:0", 93, 13)
+    assert "1 / 2" in str(minimal.calls[-1].reply_markup)
+    old = telegram_voices.button_id()
+    await minimal.feed("/cleancontext", 14)
+    assert minimal.calls[-1].text == "Начнём сначала."
+    session.restore_all(only_uid=minimal.uid)
+    await minimal.tap("voice:collector", old, 15)
+    assert not telegram_voices.button_id() and len(minimal.requests) == 10
+    await minimal.feed({"text": "Сад", "reply_to_message": {
+        "message_id": old, "date": 10, "chat": {"id": minimal.uid, "type": "private"},
+    }}, 16)
+    await minimal.feed("/dnevnik", 17)
+    data = json.loads(minimal.requests[-1][1][1]["content"])
+    assert not data["pages"] and data["conversation"][0]["author"] == "Сад"
+    assert "Батон" not in str(minimal.requests[10:]) and "Свежий" not in str(minimal.requests[10:])
+    assert len(telegram_books.pages()) == 3 and len(telegram_books.collection()) == 1
+
+
+@pytest.mark.asyncio
+async def test_minimal_busy_and_cancel(minimal, monkeypatch):
+    await minimal.feed("Запись")
+    mid = telegram_voices.button_id()
+    started = asyncio.Event()
+
+    async def blocked(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    generate = AsyncMock(side_effect=blocked)
+    monkeypatch.setattr(llm, "telegram_reaction", generate)
+    pending = asyncio.create_task(minimal.tap("voice:envy", mid, 2))
+    await asyncio.wait_for(started.wait(), 2)
+    await minimal.tap("voice:monday", mid, 3)
+    await minimal.feed("/ask", 4)
+    assert not pending.done() and generate.await_count == 1
+    await minimal.feed("/cleancontext", 5)
+    await pending
+    assert session.get().last_question == "" and not telegram_voices.button_id()
+    assert len(session_log.iter_events()) == 2
+
+
+@pytest.mark.asyncio
+async def test_minimal_retry_and_long_variants(minimal, monkeypatch):
+    from bot.errors import LLMError
+
+    await minimal.feed("Батон")
+    first = telegram_voices.button_id()
+    with monkeypatch.context() as patch:
+        patch.setattr(llm, "generate_json", AsyncMock(side_effect=LLMError("offline")))
+        await minimal.tap("voice:collector", first, 2)
+        await minimal.feed("/dnevnik", 3)
+        assert first == telegram_voices.button_id()
+        assert session.get().last_question == "Вариант 3"
+        assert not telegram_books.pages() and not telegram_books.collection()
+    await minimal.feed("/dnevnik", 4)
+    assert len(telegram_books.pages()) == 1
+    await minimal.tap("voice:collector", first, 5)
+    await minimal.tap("voice:envy", telegram_voices.button_id(), 6)
+    await minimal.tap("voice:collector", telegram_voices.button_id(), 7)
+    assert len(telegram_books.collection()) == 1
+    assert sum("exhibit" in e["metadata"] for e in session_log.iter_events()) == 1
+    monkeypatch.setattr(llm, "telegram_reaction", AsyncMock(return_value={"reaction": "я"*4100}))
+    await minimal.tap("voice:observer", telegram_voices.button_id(), 8)
+    parts = [call for call in minimal.calls if isinstance(call, SendMessage) and set(call.text) == {"я"}]
+    assert len(parts) == 2 and not parts[0].reply_markup and parts[1].reply_markup
+    assert session.get().last_question == "я"*4100
+    session.restore_all(only_uid=minimal.uid)
+    await minimal.feed("/dnevnik", 9)
+    assert len(telegram_books.pages()) == 1
+    assert len(telegram_books.collection()) == 1

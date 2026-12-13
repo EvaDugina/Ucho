@@ -8,7 +8,7 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
-from .. import untouchable
+from .. import game_traits
 from ..atomic import atomic_write_json
 from ..voice_config import (
     BUILTINS,
@@ -76,12 +76,14 @@ class Drafts:
         if row:
             self.edition = Edition.model_validate_json(row["data"])
             self.revision = row["id"]
+            if {"contraband", "m_advocate"} & json.loads(row["data"])["masks"].keys():
+                self.commit(self.data, "Сняты Контрабанда и Заступница")
         else:
             data = self.project()
             if path.exists():
                 old = json.loads(path.read_text("utf-8"))
                 for key, text in old["prompts"].items():
-                    if key not in RETIRED_STEPS.values():
+                    if key not in RETIRED_STEPS.values() and key != "masks/lisa-contraband.md":
                         set_prompt(data, key, text)
                 data["temperatures"].update(old["temperatures"])
             self.commit(data, "Исходная версия")
@@ -93,7 +95,7 @@ class Drafts:
                 transfer(data)
             mask = data["masks"]["untouchable"]
             if not mask["facets"]:
-                mask["facets"] = untouchable.defaults()
+                mask["facets"] = game_traits.defaults(game_traits.MASKS["untouchable"])
             name = "Исходный характер Лизы" if version == 0 else "Неприкосновенна · пять черт характера"
             self.commit(data, name, migration=True)
 
@@ -102,10 +104,10 @@ class Drafts:
         return self.edition.model_dump()
 
     def project(self):
-        return load_project(self.publication).model_dump(exclude={"reaction_options"})
+        return load_project(self.publication).model_dump(exclude={"reaction_options", "lisa_diary"})
 
     def publishable(self):
-        return self.edition.model_dump(exclude={"reaction_options"})
+        return self.edition.model_dump(exclude={"reaction_options", "lisa_diary"})
 
     def snapshot(self, revision=None):
         if revision is None or revision == self.revision:
@@ -170,7 +172,7 @@ class Drafts:
             "steps": STEPS, "labels": PROMPTS, "base": self.base,
             "scales": TRAITS, "fields": SPEECH, "versions": versions,
             "manualReactions": list(MANUAL_REACTIONS),
-            "untouchableFacets": untouchable.FACETS,
+            "maskFacets": game_traits.MASKS, "diaryFacets": game_traits.DIARY,
             "maskUsage": {key: {task: self._mask_usage(key, task) for task in ("reaction", "ask")
                                 if task == "reaction" or key not in MANUAL_REACTIONS}
                           for key in self.edition.available()},

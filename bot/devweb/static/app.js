@@ -4,6 +4,7 @@ import {ui, update, modal, close, note, button, row, manualMask, manualReaction}
 import {page} from "./studio.js";
 import {actions, forgetArena} from "./lab.js";
 import {setupEditor} from "./editor.js";
+import {openDiary,openCollection} from "./books.js";
 
 const $ = id => document.getElementById(id);
 export function element(tag, cls, value) {
@@ -71,6 +72,8 @@ function removeChat(id) {
   sessionStorage.removeItem(draftKey(id));
   studio.chats=studio.chats.filter(c=>c.id!==id);
   if(studio.current?.id===id) {
+    $("books").hidden=true;
+    if ($("dialog").open) close();
     studio.source?.close();
     studio.current=studio.source=null;
     sessionStorage.removeItem("ucho-chat");
@@ -82,6 +85,7 @@ function removeChat(id) {
   historyList();
 }
 function setPanel(name) {
+  $("books").hidden = name !== "workspace" || !studio.current;
   for (const panel of ["login", "workspace", "editor", "page"]) $(panel).hidden = panel !== name;
   document.querySelectorAll("[data-panel]").forEach(n => n.classList.toggle("active", n.dataset.panel === ui.panel));
   $("breadcrumb").textContent = name === "editor" ? "Редактор промптов" : "Чат с Лизой";
@@ -115,7 +119,7 @@ async function navigate(name, options = {}) {
 function updateChat(info) {
   const chat = studio.chats.find(c => c.id === info.id);
   const meta = {model: info.model, title: info.title, voiceName:info.voiceName, reactionMask:info.reactionMask,
-    lastAt:info.lastAt,expiresAt:info.expiresAt};
+    lastAt:info.lastAt,expiresAt:info.expiresAt,diaryEnabled:info.diaryEnabled};
   if (chat) Object.assign(chat, meta);
   if(studio.current?.id===info.id) {
     Object.assign(studio.current,meta);
@@ -163,6 +167,7 @@ function fresh() {
 }
 function selectChat(chat) {
   ui.panel = "workspace";
+  $("diary-status").hidden=true;
   studio.source?.close();
   studio.current = chat;
   sessionStorage.setItem("ucho-chat", chat?.id || "");
@@ -190,6 +195,7 @@ function selectChat(chat) {
   });
   on("snapshot", state => {
     if (state.cleared) {
+      if ($("dialog").open) close();
       forgetArena(chat.id);
       sessionStorage.removeItem(draftKey(chat.id));
       loadDraft(chat.id);
@@ -360,8 +366,17 @@ async function submit(button) {
         loadDraft(null);
       }
     }
+    if (!button && text.toLowerCase()==="/dnevnik" && chat.diaryEnabled) $("diary-status").hidden=false;
     const result = await api("chats/" + chat.id + "/messages", "POST", {model, mask, ...(button || {text})});
     updateChat(result.chat);
+    if (result.diary) {
+      if (studio.current?.id === chat.id && $("input").value === original && result.diary !== "disabled") {
+        $("input").value = "";
+        storeDraft();
+      }
+      await openDiary(chat.id,result.diary);
+      return;
+    }
     if (studio.current?.id === chat.id && !button && $("input").value===original) {
       $("input").value = "";
       draftMask = $("mask").value = "";
@@ -373,7 +388,7 @@ async function submit(button) {
     }
   } catch (err) {
     notice(err.message);
-  } finally { sending = false; inputs(); }
+  } finally { $("diary-status").hidden=true; sending = false; inputs(); }
 }
 function pickCommand(cmd, send) {
   $("input").value = cmd;
@@ -416,7 +431,7 @@ $("connection").onclick=async()=>{
     row(button("Проверить снова",()=>$("connection").onclick()),button("Открыть справку",()=>ui.guide("errors"),"link")));
 };
 async function boot() {
-  Object.assign(ui, {api, notice, inputs, studio, go: navigate, chat: selectChat, canLeave,
+  Object.assign(ui, {api, notice, inputs, studio, go: navigate, chat: selectChat, canLeave, copyText,
     syncChats,updateChat,removeChat});
   editor = setupEditor(() => navigate("workspace"));
   try {
@@ -511,6 +526,8 @@ async function connectPhone() {
     note("Доступ к студии действует до 8 часов или до перезапуска. Соединение по HTTP. Используй только доверенную сеть."));
 }
 $("connect").onclick = () => connectPhone().catch(err=>notice(err.message));
+$("collection-open").onclick = () => openCollection(studio.current.id).catch(e=>notice(e.message));
+$("diary-open").onclick = () => openDiary(studio.current.id).catch(e=>notice(e.message));
 $("new-chat").onclick = fresh;
 $("expand").onclick = $("collapse").onclick = $("backdrop").onclick = drawer;
 document.querySelectorAll("[data-panel]").forEach(btn => {

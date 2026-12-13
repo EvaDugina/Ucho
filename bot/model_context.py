@@ -4,7 +4,8 @@ from __future__ import annotations
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
 
-from .voice_config import original_prompt, published
+from . import config
+from .voice_config import original_prompt, published, telegram_edition
 
 if TYPE_CHECKING:
     from .devweb.generation import Experiment
@@ -12,9 +13,15 @@ if TYPE_CHECKING:
 experiment: ContextVar[Experiment | None] = ContextVar("dev_experiment", default=None)
 
 
+def minimal() -> bool:
+    return config.TELEGRAM_MINIMAL and experiment.get() is None
+
+
 def edition():
     active = experiment.get()
-    return active.edition if active else published()
+    if active:
+        return active.edition
+    return telegram_edition() if minimal() else published()
 
 
 def read_prompt(path: str) -> str:

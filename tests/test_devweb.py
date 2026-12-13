@@ -13,7 +13,7 @@ from openai import AsyncOpenAI
 
 from bot import config, llm, session, session_log, userctx
 from bot.devweb import __main__ as entrypoint
-from bot.devweb import generation, history, provider, server
+from bot.devweb import books, generation, history, provider, server
 from bot.devweb.chat import RETENTION_MS, Chat
 from bot.devweb.generation import preview
 from bot.devweb.lab import Job, fork
@@ -427,7 +427,7 @@ async def test_web_http_access_commands_sse_and_settings(tmp_path):
         assert (await client.post("/api/login", json={"key": "testing"}, headers={"Origin": "http://elsewhere"})).status == 403
         assert (await client.post("/api/login", json={"key": "testing"})).status == 200
         commands = (await (await client.get("/api/catalog")).json())["commands"]
-        assert len(commands) == 9 and "miniature" not in commands
+        assert len(commands) == 10 and "dnevnik" in commands and "miniature" not in commands
         assert {"mylouvre", "whereismylouvre"} <= commands.keys()
         assert commands["telo"] == "Получить миниатюру Лизы"
         chat = await (await client.post("/api/chats", json={})).json()
@@ -597,6 +597,154 @@ async def test_retry_offline_keeps_original_raw_and_avoids_cascade(as_user, tmp_
 
 def archived(path):
     return Studio("key", Drafts(path / "draft.json"), history=history.History(path / "chats.sqlite3"))
+
+
+def acquisition():
+    return Fragments([json.dumps({"reaction": "Беру.", "exhibit": {
+        "title": "Игла", "fragment": "Он оставил иголку.", "comment": "Так он согласился.",
+    }}, ensure_ascii=False)])
+
+
+@pytest.mark.asyncio
+async def test_notebook_and_collection_http(tmp_path, monkeypatch):
+    app = create_app("testing", tmp_path / "settings.json")
+    studio = app.middlewares[0].__self__
+    minimal(studio.drafts, history=True, previous=True)
+    calls = AsyncMock(side_effect=[
+        acquisition(), reply({"text": "Закрытая страница."}), reply({"text": "Здесь висит иголка."}),
+        Fragments(['{"reaction":"Нет.","exhibit":null}']), Fragments(['{"reaction":"Улика."}']),
+        reply({"wrong": 1}), reply({"wrong": 1}), reply({"text": "Новая страница."}),
+    ])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    async with TestClient(TestServer(app), read_bufsize=2**20) as client:
+        await client.post("/api/login", json={"key": "testing"})
+        cid = (await (await client.post("/api/chats", json={})).json())["id"]
+        cid2 = (await (await client.post("/api/chats", json={})).json())["id"]
+        url, other = ("/api/chats/" + i for i in (cid, cid2))
+        chat = studio.chats[cid]
+
+        async def send(text="/dnevnik", mask="collector", expected=200):
+            response = await client.post(url + "/messages", json={"text": text, "mask": mask})
+            assert response.status == expected, await response.text()
+            await settle(chat)
+            if expected == 200:
+                return (await response.json())["diary"]
+
+        assert await send() == "disabled"
+        await send("Он оставил иголку.", expected=202)
+        assert calls.await_count == 1
+        assert (await client.put(url + "/diary", json={"enabled": True})).status == 200
+        assert await (await client.get(other + "/diary")).json() == {"enabled": False, "pages": []}
+        assert sorted(await asyncio.gather(send(), send())) == ["created", "existing"]
+        assert len(chat.turns) == 1 and calls.await_count == 2
+        page, = (await (await client.get(url + "/diary")).json())["pages"]
+        assert page["text"] == "Закрытая страница." and page["turn"] == chat.turns[0]["id"]
+        trace = f"/diary/{page['turn']}/trace"
+        assert (await client.get(other + trace)).status == 400
+        step, = await (await client.get(url + trace)).json()
+        assert step["task"] == "lisa-diary" and step["temperature"] == .8
+        assert step["model"] and step["ms"] >= 0
+        assert step["system"] == calls.await_args.kwargs["messages"][0]["content"]
+        context = json.loads(step["input"][0]["content"])
+        assert context["conversation"][0]["mask"] == "Коллекционерша" and not context["pages"]
+        item, = await (await client.get(url + "/collection")).json()
+        assert item["title"] == "Игла" and item["created"] and item["turn"] == page["turn"]
+        assert await (await client.get(other + "/collection")).json() == []
+        assert (await client.post(other + "/collection/tour", json={})).status == 400
+        assert calls.await_count == 2
+        tour = await (await client.post(url + "/collection/tour", json={})).json()
+        assert tour["text"] == "Здесь висит иголка."
+        assert json.loads(calls.await_args.kwargs["messages"][1]["content"]) == {"exhibits": [books.dated(item)]}
+        await send("Новая работа", expected=202)
+        await send("Шесть шуток", "envy", 202)
+        assert await (await client.get(url + "/collection")).json() == [item]
+        assert calls.await_count == 5
+        for call in calls.await_args_list[3:]:
+            assert "Закрытая страница" not in str(call) and "Здесь висит" not in str(call)
+        assert "Закрытая страница" not in str(chat.turns)
+        await send(expected=502)
+        assert studio.history.pages(chat.uid) == [page]
+        assert await send() == "created" and await send() == "existing"
+        data = json.loads(calls.await_args.kwargs["messages"][1]["content"])
+        assert [t["author"] for t in data["conversation"]] == ["Новая работа", "Шесть шуток"]
+        assert data["pages"] == [books.dated({"created": page["created"], "text": page["text"]})]
+        assert calls.await_count == 8
+        state = await (await client.put(url + "/diary", json={"enabled": False})).json()
+        assert len(state["pages"]) == 2 and await send() == "disabled"
+        assert calls.await_count == 8
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("erase", ["leta", "delete", "expiry"])
+async def test_books_survive_restart_until_chat_erased(tmp_path, monkeypatch, erase):
+    studio = archived(tmp_path)
+    minimal(studio.drafts)
+    chat = studio.new_chat()
+    studio.register(chat)
+    chat.diary_enabled = True
+    calls = AsyncMock(side_effect=[acquisition(), reply({"text": "Личная запись."})])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    chat.submit(studio.dispatcher, studio.drafts, "Он оставил иголку.", DEFAULT_MODEL, "collector")
+    await settle(chat)
+    assert await books.diary(chat, studio.drafts, DEFAULT_MODEL) == "created"
+    uid = chat.uid
+    await reboot(studio, uid)
+    studio = archived(tmp_path)
+    chat = studio.chats[str(uid)]
+    assert chat.diary_enabled and await books.diary(chat, studio.drafts, DEFAULT_MODEL) == "existing"
+    assert studio.history.pages(uid)[0]["text"] == "Личная запись."
+    assert len(books.collection(chat)) == 1 and calls.await_count == 2
+    if erase == "leta":
+        chat.submit(studio.dispatcher, studio.drafts, f"/leta УДАЛИТЬ {uid}", DEFAULT_MODEL, None)
+        await settle(chat)
+    elif erase == "delete":
+        await studio.remove(chat)
+    else:
+        monkeypatch.setattr(server, "now_ms", lambda: chat.last_at + RETENTION_MS)
+        await studio.expire()
+    assert not books.collection(chat) and not studio.history.pages(uid)
+    assert not studio.history.db.execute("SELECT uid FROM turns").fetchall()
+    await studio.shutdown(None)
+
+
+@pytest.mark.asyncio
+async def test_private_context_limits_and_lab_isolation(tmp_path, monkeypatch):
+    studio = archived(tmp_path)
+    minimal(studio.drafts)
+    chat = studio.new_chat()
+    studio.register(chat)
+    calls = AsyncMock(side_effect=[acquisition(), acquisition(), acquisition(), reply({"text": "Моё."}),
+                                   reply({"text": "Без воспоминаний."})])
+    monkeypatch.setattr(llm._client.chat.completions, "create", calls)
+    chat.diary_enabled = True
+    assert await books.diary(chat, studio.drafts, DEFAULT_MODEL) == "empty"
+    turn = chat.submit(studio.dispatcher, studio.drafts, "Он оставил иголку.", DEFAULT_MODEL, "collector")
+    await settle(chat)
+    variant = {"model": DEFAULT_MODEL, "mask": "collector"}
+    job = Job(studio, {"source": {"chat": str(chat.uid), "turn": turn["id"]}, "variants": [variant]})
+    await job.task
+    assert job.state["variants"][0]["answer"] == "Беру."
+    assert "exhibit" not in job.state["variants"][0]
+    job = Job(studio, {"cases": ["base-0-0"], "variants": [variant]}, report=True)
+    await job.task
+    assert len(books.collection(chat)) == 1 and not studio.history.pages(chat.uid)
+    for number in range(9):
+        chat.turns.append(dict(turn, id=chat.allocate(), input=str(number)))
+        studio.history.add_page(chat.uid, {"turn": chat.turns[-1]["id"], "created": 0, "text": str(number)}, [])
+    chat.turns.append(dict(turn, id=chat.allocate(), input="А"*30_000))
+    assert await books.diary(chat, studio.drafts, DEFAULT_MODEL) == "created"
+    context = json.loads(calls.await_args.kwargs["messages"][1]["content"])
+    assert [p["text"] for p in context["pages"]] == list("2345678")
+    last, = context["conversation"]
+    assert len(last["author"] + last["lisa"]) == books.TRANSCRIPT_LIMIT
+    data = studio.drafts.data
+    data["lisa_diary"].update(memory=0, temperature=1.1)
+    studio.drafts.commit(data)
+    chat.turns.append(dict(turn, id=chat.allocate(), input="Сегодня"))
+    assert await books.diary(chat, studio.drafts, DEFAULT_MODEL) == "created"
+    assert not json.loads(calls.await_args.kwargs["messages"][1]["content"])["pages"]
+    assert calls.await_args.kwargs["temperature"] == 1.1
+    await studio.shutdown(None)
 
 
 async def reboot(studio, uid):

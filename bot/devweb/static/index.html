@@ -4,7 +4,7 @@
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
   <title>Яблонная — чат с Лизой</title>
   <link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/guide.css">
-  <link rel="stylesheet" href="/prompt-map.css"><script type="module" src="/app.js"></script>
+  <link rel="stylesheet" href="/prompt-map.css"><link rel="stylesheet" href="/books.css"><script type="module" src="/app.js"></script>
 </head>
 <body>
   <aside id="sidebar">
@@ -16,6 +16,7 @@
       <h2>Личность</h2>
       <button data-panel="character"><svg class="icon"><use href="/icons.svg#heart"></use></svg>Характер</button>
       <button data-panel="masks"><svg class="icon"><use href="/icons.svg#mask"></use></svg>Маски</button>
+      <button data-panel="diary"><svg class="icon"><use href="/icons.svg#notebook"></use></svg>Дневник Лизы</button>
       <button data-panel="speech"><svg class="icon"><use href="/icons.svg#chat"></use></svg>Речевые привычки</button>
       <button data-panel="composition"><svg class="icon"><use href="/icons.svg#flow"></use></svg>Состав запроса</button>
       <button data-panel="editor" id="open-editor"><svg class="icon"><use href="/icons.svg#sliders"></use></svg>Промпты</button>
@@ -33,6 +34,10 @@
   <button id="backdrop" aria-label="Закрыть меню" hidden></button>
   <main id="main">
     <header class="topbar"><button class="icon-btn" id="expand" aria-label="Открыть панель"><svg class="icon" aria-hidden="true"><use href="/icons.svg#panel"></use></svg></button><span id="breadcrumb">Чат с Лизой</span>
+      <div id="books" hidden>
+        <button class="icon-btn" id="collection-open" title="Коллекция Лизы" aria-label="Коллекция Лизы"><svg class="icon" aria-hidden="true"><use href="/icons.svg#gallery"></use></svg></button>
+        <button class="icon-btn" id="diary-open" title="Открыть дневник Лизы" aria-label="Открыть дневник Лизы"><svg class="icon" aria-hidden="true"><use href="/icons.svg#notebook"></use></svg></button>
+      </div>
       <div id="devices" hidden>
         <button id="connection" type="button" aria-label="Проверить связь с API"><i class="dot"></i><span>API</span></button>
         <button class="link" id="connect" hidden>Подключить телефон</button>
@@ -63,6 +68,7 @@
       <div id="timeline" aria-label="Переписка"></div>
       <div class="compose-area">
         <div class="welcome"><h1>Что обсудим?</h1></div>
+        <p id="diary-status" class="provider-status" role="status" hidden>Лиза пишет в дневнике…</p>
         <form id="composer">
           <textarea id="input" rows="2" aria-label="Сообщение Лизе" placeholder="Напиши Лизе…"></textarea>
           <div class="toolbar">

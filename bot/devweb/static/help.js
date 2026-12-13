@@ -32,7 +32,7 @@ export function info(label, control, opts={}) {
       ["range","number"].includes(control.type) ? control.value || control.placeholder : "";
     tip=group("hint-pop",title(key),note(where),el("p","",desc),el("p","hint-example",example),
       values ? note(values) : null,
-      current ? el("p","current","Сейчас · "+current) : null,
+      current ? el("p","current",(control.disabled ? "Сохранено · " : "Сейчас · ")+current) : null,
       control.dataset.origin ? note(control.dataset.origin) : null,
       button("Подробнее →",()=>{hide();ui.guide(article,name,control);},"link"));
     tip.id="hint-"+(++counter);
