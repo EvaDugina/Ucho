@@ -52,11 +52,14 @@ def test_migration_unlinks_internal_symlink_without_following_it(tmp_path):
 
 @pytest.mark.asyncio
 async def test_release_verifies_actual_owner_menu(monkeypatch):
-    transport = AsyncMock(side_effect=[[], BOT_COMMANDS])
+    transport = AsyncMock()
     client = Bot("1:test", session=transport)
+    bound = [command.model_copy().as_(client) for command in BOT_COMMANDS]
+    changed = [bound[0].model_copy(update={"description": "Прежнее описание"}), *bound[1:]]
+    transport.side_effect = [[], changed, bound[::-1], bound]
     monkeypatch.setattr(verify_menu, "create_bot", lambda: client)
     monkeypatch.setattr(verify_menu.asyncio, "sleep", AsyncMock())
     await verify_menu.verify_menu()
-    assert transport.await_count == 2
+    assert transport.await_count == 4
     assert transport.await_args.args[1].scope.chat_id == OWNER_TELEGRAM_ID
     transport.close.assert_awaited_once()
