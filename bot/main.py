@@ -6,7 +6,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import ErrorEvent
 
 from . import backup, llm, recovery, request_runtime, session, session_log, userctx, vault
-from .commands import set_owner_commands
+from .commands import setup_commands
 from .config import (
     BACKGROUND_JOBS_ENABLED,
     BACKUP_ENABLED,
@@ -28,15 +28,6 @@ from .services import waiting_messages
 from .voice_config import published
 
 log = logging.getLogger("ucho.main")
-
-
-async def _setup_commands(bot: Bot) -> None:
-    """Установить меню в личном чате владельца."""
-    try:
-        await bot.delete_my_commands()  # для всех остальных — пусто
-        await set_owner_commands(bot)
-    except Exception:
-        log.exception("failed to set bot commands")
 
 
 async def _send_billing_alert(bot: Bot) -> None:
@@ -89,7 +80,7 @@ async def run_bot(bot: Bot) -> None:
         log.error("unhandled error on update: %r", event.exception, exc_info=event.exception)
         return True
 
-    await _setup_commands(bot)
+    await setup_commands(bot)
     if not BACKGROUND_JOBS_ENABLED:
         log.info("background jobs disabled by config")
 
