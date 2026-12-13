@@ -121,7 +121,8 @@ function live(id) {
       const status = m.archived ? "в архиве" : !m.active ? "выключена" : m.auto ? "автовыбор" : "вручную";
       box.append(details(m.name+" · "+status,paragraph(m.description),
         manualReaction(key) ? note("Только для реакций, выбор вручную.") : line("Условия автовыбора",m.rules||"Не заданы"),maskUsage(key,m),
-        details("Промпт маски",pre(m.text))));
+        details("Промпт маски",pre(m.text), ...Object.entries(d.untouchableFacets)
+          .filter(([id])=>m.facets[id]).map(([,f])=>line(f.name,f.text+"\n\n"+f.example)))));
     }
     box.append(title("Пример · «Я опять отложил всё на завтра»"),note("Иллюстрация стиля. Эти примеры не входят в промпт."));
     for (const pair of exampleReplies) box.append(line(...pair));

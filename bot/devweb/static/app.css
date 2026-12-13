@@ -65,12 +65,17 @@ h1{font:400 clamp(42px,4.2vw,67px)/1.12 var(--serif);letter-spacing:-.045em;marg
 #timeline{flex:1;min-height:0;overflow:auto;scrollbar-gutter:stable}
 .thread{padding-block:15px 6px}
 .turn{padding:5px 0 24px}
-.user-text{width:fit-content;max-width:84%;margin:0 0 19px auto;padding:9px 15px;border-radius:15px;background:#f3f4f0;white-space:pre-wrap;overflow-wrap:anywhere}
+.user-text{width:fit-content;max-width:84%;margin-left:auto;padding:9px 15px;border-radius:15px;background:#f3f4f0;white-space:pre-wrap;overflow-wrap:anywhere}
+.copy-message{display:grid;width:30px;height:30px;margin:2px 0 0 -7px;padding:0}
+.copy-message .icon{width:16px;height:16px}
+.user-text+.copy-message{margin:2px 3px 4px auto}
+.turn-actions .copy-message{margin-block:0;margin-right:-7px}
+.copy-message:is(:hover,:focus-visible,.copied){color:var(--accent)}
 .speaker{display:flex;align-items:baseline;gap:10px;margin-bottom:5px}
 .speaker b{font:600 21px var(--serif)}
 .speaker small,.status,.step-meta,.file-meta{font-size:12px;color:var(--muted)}
 .answer,.preview{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.65}
-.answer+.answer{margin-top:10px}.answer img{max-width:min(280px,100%);display:block;margin-bottom:9px;border-radius:9px}
+.copy-message+.answer{margin-top:10px}.answer img{max-width:min(280px,100%);display:block;margin-bottom:9px;border-radius:9px}
 .menu-buttons{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}
 .button,.menu-buttons button{padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:white}
 .menu-buttons button:hover{background:var(--pale)}

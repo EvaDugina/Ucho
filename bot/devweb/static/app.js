@@ -244,10 +244,51 @@ function scrollEnd() {
   const list = $("timeline");
   list.scrollTop = list.scrollHeight;
 }
+async function copyText(text) {
+  if (navigator.clipboard?.writeText) return navigator.clipboard.writeText(text);
+  // На телефоне студия открывается по локальному HTTP без Clipboard API.
+  const field = element("textarea", "sr");
+  field.readOnly = true;
+  field.value = text;
+  const focused = document.activeElement;
+  document.body.append(field);
+  try {
+    field.focus({preventScroll:true});
+    field.select();
+    if (!document.execCommand("copy")) throw new Error("Копирование недоступно");
+  } finally {
+    field.remove();
+    focused?.focus({preventScroll:true});
+  }
+}
+function copyMessage(text, label) {
+  const btn = $("copy-message").content.firstElementChild.cloneNode(true);
+  const icon = btn.querySelector("use");
+  let reset;
+  function showCopied(copied) {
+    btn.title = copied ? "Скопировано" : label;
+    btn.setAttribute("aria-label", btn.title);
+    btn.classList.toggle("copied", copied);
+    icon.setAttribute("href", copied ? "/icons.svg#check" : "/icons.svg#copy");
+  }
+  showCopied(false);
+  btn.onclick = async () => {
+    try {
+      await copyText(text);
+      clearTimeout(reset);
+      showCopied(true);
+      reset = setTimeout(() => showCopied(false), 1500);
+    } catch {
+      notice("Не удалось скопировать. Выдели текст и скопируй его вручную.");
+    }
+  };
+  return btn;
+}
 function renderTurn(turn) {
   const node = element("article", "turn");
   node.id = "turn-" + turn.id;
-  node.append(element("div", "user-text", turn.input));
+  node.append(element("div", "user-text", turn.input), copyMessage(turn.input, "Скопировать своё сообщение"));
+  const tools = turn.steps.length ? actions(turn, {chat: studio.current.id, turn: turn.id}) : null;
   const speaker = element("div", "speaker");
   speaker.append(element("b", "", "Лиза"));
   if (turn.steps.length) {
@@ -257,7 +298,8 @@ function renderTurn(turn) {
   }
   node.append(speaker);
   if (turn.partial) {
-    node.append(element("div", "preview", turn.partial), element("small", "status", "Ответ прерван"));
+    node.append(element("div", "preview", turn.partial), copyMessage(turn.partial, "Скопировать часть ответа"),
+      element("small", "status", "Ответ прерван"));
   }
   for (const message of turn.messages) {
     const answer = element("div", "answer");
@@ -267,8 +309,13 @@ function renderTurn(turn) {
       photo.alt = "Зеркальце Лизы";
       answer.append(photo);
     }
-    answer.append(document.createTextNode(message.text));
+    if (message.text) answer.append(document.createTextNode(message.text));
     node.append(answer);
+    if (message.text) {
+      const copy = copyMessage(message.text, "Скопировать ответ Лизы");
+      if (tools && turn.status === "готово" && message === turn.messages.at(-1) && !message.buttons) tools.prepend(copy);
+      else node.append(copy);
+    }
     if (message.buttons) {
       const menu = element("div", "menu-buttons");
       for (const item of message.buttons) {
@@ -287,7 +334,7 @@ function renderTurn(turn) {
     node.append(element("small", "status", label));
   }
   if (turn.retryable) node.append(button("Повторить",()=>submit({retry:turn.id}),"button retry"));
-  if (turn.steps.length) node.append(actions(turn, {chat: studio.current.id, turn: turn.id}));
+  if (tools) node.append(tools);
   return node;
 }
 async function submit(button) {
@@ -471,7 +518,7 @@ document.querySelectorAll("[data-panel]").forEach(btn => {
 });
 $("dialog").onclose = () => {clearInterval(countdown); $("main").append($("notice")); $("inside").replaceChildren();};
 $("copy-login").onclick = async () => {
-  try { await navigator.clipboard.writeText($("login-command").textContent); notice("Команда скопирована"); }
+  try { await copyText($("login-command").textContent); notice("Команда скопирована"); }
   catch { notice("Выдели команду и скопируй её."); }
 };
 $("input").oninput = () => {inputs();storeDraft();};

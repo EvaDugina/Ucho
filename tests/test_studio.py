@@ -1,6 +1,7 @@
 """Голос и сравнения без Telegram и внешних обращений."""
 import asyncio
 import json
+from itertools import product
 from types import SimpleNamespace
 
 import pytest
@@ -114,6 +115,72 @@ def test_untouchable_is_a_manual_reaction_only(tmp_path):
     data["examples"].append({"id": "a", "mask": key, "task": "ask", "input": "Дом", "answer": "Когда?"})
     with pytest.raises(ValidationError, match="вопросов"):
         drafts.commit(data)
+    drafts.db.close()
+
+
+def test_untouchable_facets_are_independent_in_minimal_mode(tmp_path):
+    drafts = Drafts(tmp_path / "settings.json")
+    data = drafts.data
+    catalog = drafts.view()["untouchableFacets"]
+    mask = data["masks"]["untouchable"]
+    assert mask["facets"] == {
+        "skepticism": True, "delicacy": True, "smile": True, "generosity": True, "tenderness": False,
+    }
+    data["reaction_options"] = dict(base=False, task=False, traits=False, speech=False, examples=False)
+    for values in product((False, True), repeat=5):
+        mask["facets"] = dict(zip(catalog, values, strict=True))
+        edition = Edition.model_validate(data)
+        sections = edition.sections("reaction", "untouchable")
+        assert list(sections) == ["Личность Лизы", "Маска", "Формат ответа"]
+        prompt = sections["Маска"]
+        if not any(values):
+            assert prompt == mask["text"]
+        for key, facet in catalog.items():
+            for part in ("## " + facet["name"], facet["text"], facet["example"]):
+                assert prompt.count(part) == int(mask["facets"][key])
+                assert part not in edition.sections("reaction", "lunar")["Маска"]
+    data["masks"]["solar"]["facets"] = mask["facets"]
+    with pytest.raises(ValidationError, match="Неприкосновенна"):
+        drafts.commit(data)
+    data["masks"]["solar"]["facets"] = {}
+    mask["facets"]["unknown"] = True
+    with pytest.raises(ValidationError, match="Неприкосновенна"):
+        drafts.commit(data)
+    drafts.db.close()
+
+
+def test_untouchable_upgrade_preserves_draft_history_and_restored_choices(tmp_path):
+    path = tmp_path / "settings.json"
+    drafts = Drafts(path)
+    data = drafts.data
+    mask = data["masks"]["untouchable"]
+    del mask["facets"]
+    mask["text"] = data["prompts"]["masks/lisa-untouchable.md"] = "Моя редакция.\n"
+    data["reaction_options"] = {"history": True, "previous": True, "speech": False}
+    raw = json.dumps(data)
+    with drafts.db:
+        drafts.db.execute("PRAGMA user_version = 1")
+        old = drafts.db.execute("INSERT INTO versions(data) VALUES(?)", (raw,)).lastrowid
+    drafts.db.close()
+
+    drafts = Drafts(path)
+    assert drafts.revision == old + 1
+    original = drafts.snapshot(old).edition
+    assert original.sections("reaction", "untouchable")["Маска"] == mask["text"]
+    assert drafts.db.execute("SELECT data FROM versions WHERE id=?", (old,)).fetchone()[0] == raw
+    new = drafts.data
+    options = new["masks"]["untouchable"].pop("facets")
+    assert list(options.values()) == [True, True, True, True, False]
+    before = original.model_dump()
+    del before["masks"]["untouchable"]["facets"]
+    assert new == before
+    new["masks"]["untouchable"]["facets"] = dict.fromkeys(options, False)
+    drafts.commit(new)
+    drafts.db.close()
+    drafts = Drafts(path)
+    assert drafts.revision == old + 2
+    assert drafts.edition.sections("reaction", "untouchable")["Маска"] == mask["text"]
+    assert "## Великодушие" in drafts.snapshot(old+1).edition.sections("reaction", "untouchable")["Маска"]
     drafts.db.close()
 
 

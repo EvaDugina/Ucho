@@ -44,6 +44,9 @@ button.link:hover{text-decoration:underline}
 .studio :is(textarea,select,input):disabled,.studio fieldset:disabled{opacity:.7}
 .studio .check{display:flex;gap:8px;align-items:flex-start;cursor:pointer}
 .studio input[type=checkbox]{flex:none;width:16px;height:16px;margin:3px 0}
+.mask-facets{margin-bottom:18px;border-top:1px solid var(--line);padding-top:16px}
+.mask-facets .check-pair{width:min(100%,330px);margin-top:8px}
+.studio .mask-facets h3+.muted{margin-top:4px}
 .studio details{border-top:1px solid var(--line);padding:12px 0 0;overflow-wrap:anywhere}
 .studio summary{font-weight:500}
 .studio details[open]>summary{margin-bottom:12px}

@@ -136,6 +136,24 @@ function speechEditor(rules, maskKey=null) {
   return group("speech",basic,local?null:advanced("Дополнительные правила речи",extra));
 }
 
+function untouchableFacets(mask) {
+  const box = group("mask-facets", title("Черты Неприкосновенной"),
+    note("Каждая черта добавляет в маску свой текст и пример. Нажми «i», чтобы их прочитать."));
+  const flags = {};
+  for (const [key, facet] of Object.entries(ui.data.untouchableFacets)) {
+    const control = input("", "", "checkbox");
+    flags[key] = control.checked = Boolean(mask.facets[key]);
+    control.oninput = () => {
+      flags[key] = control.checked;
+      mask.facets = flags;
+    };
+    const label = el("label","check");
+    label.append(control, document.createTextNode(facet.name));
+    box.append(group("check-pair",label,info(facet.name,control,{article:"masks"})));
+  }
+  return box;
+}
+
 function maskEditor(body, config, key="solar") {
   const tabs = row(), editor = group("");
   function open(id) {
@@ -147,6 +165,7 @@ function maskEditor(body, config, key="solar") {
     config.masks[fresh] = {...(copy ? structuredClone(config.masks[key]) : {text:"", speech:{}, rules:"", description:"",temperature:null}),
       name:copy ? config.masks[key].name + " · копия" : "", active:true, auto:false, archived:false};
     if (copy) {
+      config.masks[fresh].facets = {};
       const examples = config.examples.filter(x => x.mask === key);
       config.examples.push(...examples.map(x => ({...x, mask:fresh, id:identifier()})));
     }
@@ -255,8 +274,9 @@ function maskEditor(body, config, key="solar") {
   const descSource=ui.data.defaultMasks[key]?.description===m.description?"Из промпта":"Изменено вручную";
   editor.append(field("Название",name),field("Описание",desc,{origin:m.description?descSource:null}),
     field("Манера речи",tone),
-    row(activeLabel, onlyReaction ? note("Только для реакций. Выбирается вручную в студии.") : null),
-    advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),onlyReaction ? null : autoLabel),
+    row(activeLabel, onlyReaction ? note("Только для реакций. Выбирается вручную в студии.") : null));
+  if (key === "untouchable") editor.append(untouchableFacets(m));
+  editor.append(advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),onlyReaction ? null : autoLabel),
       ...(onlyReaction ? [] : [field("Условия автовыбора",rules)]),field("Промпт маски",text),
       title("Свои речевые привычки"),
       ...(config.speech_enabled ? [] : [note("Речевые привычки выключены в разделе «Состав запроса».")]),
@@ -293,7 +313,12 @@ async function history(body) {
     const path = select({"":"Вся конфигурация", ...ui.data.labels});
     modal("Восстановить v" + id, field("Компонент",path),note("Будет создана новая версия. История сохранится."),
       button("Восстановить",async () => {
-        if (path.value) {
+        if (path.value === "masks/lisa-untouchable.md") {
+          const data = edition();
+          maskText(data,"untouchable",result.edition.prompts[path.value]);
+          data.masks.untouchable.facets = result.edition.masks.untouchable.facets;
+          await save(data,"Неприкосновенна из v" + id);
+        } else if (path.value) {
           const step = Object.keys(ui.data.steps).find(k=>ui.data.steps[k][1] === path.value);
           const temp = step ? result.edition.temperatures[step] ?? ui.data.steps[step][2] : null;
           update(await ui.api("settings","PUT",{revision:ui.data.revision,path:path.value,

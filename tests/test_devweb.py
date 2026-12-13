@@ -179,6 +179,8 @@ async def test_untouchable_examples_survive_minimal_mode_and_ask_menu(tmp_path, 
     sections = first["steps"][-1]["sections"]
     assert set(sections) == {"Личность Лизы", "Маска", "Формат ответа"}
     assert sections["Маска"].count("# Маска ") == 1
+    assert "## Улыбка Джоконды" in sections["Маска"]
+    assert "## Невольная нежность" not in sections["Маска"]
     for example in ("Ты легко удивляешься.", "Очередная редакция.", "Завидная выносливость.", "Сочувствую дню."):
         assert example in sections["Маска"]
     question = await send("/ask Работа")
@@ -188,7 +190,14 @@ async def test_untouchable_examples_survive_minimal_mode_and_ask_menu(tmp_path, 
     by_button = await send("Труд", button=(menu, "ask:work"))
     assert by_button["voice"] == "lunar"
     assert "Неприкосновенна" not in by_button["steps"][-1]["system"]
-    assert (await send("Ответ", None))["voice"] == "untouchable"
+    data = studio.drafts.data
+    data["masks"]["untouchable"]["facets"].update(smile=False, tenderness=True)
+    studio.drafts.commit(data)
+    following = await send("Ответ", None)
+    assert following["voice"] == "untouchable"
+    system = following["steps"][-1]["system"]
+    assert "## Улыбка Джоконды" not in system and "## Невольная нежность" in system
+    assert "## Улыбка Джоконды" in first["steps"][-1]["system"]
     assert calls.await_count == 4
     await studio.shutdown(None)
 

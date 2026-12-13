@@ -8,6 +8,7 @@ import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
+from .. import untouchable
 from ..atomic import atomic_write_json
 from ..voice_config import (
     BUILTINS,
@@ -85,10 +86,16 @@ class Drafts:
                 data["temperatures"].update(old["temperatures"])
             self.commit(data, "Исходная версия")
         # Маркер и снимок фиксируются вместе. Восстановление v1 остаётся явным выбором.
-        if self.db.execute("PRAGMA user_version").fetchone()[0] == 0:
+        version = self.db.execute("PRAGMA user_version").fetchone()[0]
+        if version < 2:
             data = self.data
-            transfer(data)
-            self.commit(data, "Исходный характер Лизы", migration=True)
+            if version == 0:
+                transfer(data)
+            mask = data["masks"]["untouchable"]
+            if not mask["facets"]:
+                mask["facets"] = untouchable.defaults()
+            name = "Исходный характер Лизы" if version == 0 else "Неприкосновенна · пять черт характера"
+            self.commit(data, name, migration=True)
 
     @property
     def data(self):
@@ -117,7 +124,7 @@ class Drafts:
             row = self.db.execute("INSERT INTO versions(name,comment,data) VALUES(?,?,?)",
                                   (str(name)[:100], str(comment)[:1000], raw))
             if migration:
-                self.db.execute("PRAGMA user_version = 1")
+                self.db.execute("PRAGMA user_version = 2")
         self.revision, self.edition = row.lastrowid, edition
 
     def diff(self, only=None):
@@ -163,6 +170,7 @@ class Drafts:
             "steps": STEPS, "labels": PROMPTS, "base": self.base,
             "scales": TRAITS, "fields": SPEECH, "versions": versions,
             "manualReactions": list(MANUAL_REACTIONS),
+            "untouchableFacets": untouchable.FACETS,
             "maskUsage": {key: {task: self._mask_usage(key, task) for task in ("reaction", "ask")
                                 if task == "reaction" or key not in MANUAL_REACTIONS}
                           for key in self.edition.available()},
