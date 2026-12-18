@@ -200,6 +200,8 @@ class Chat:
             mask = None
         turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
                 "preview": "", "messages": [], "steps": []}
+        if button and button[1] == apples.ANOTHER:
+            turn["variant"] = True
         if self.cleared:
             self.turns.clear()
             self.cleared = False

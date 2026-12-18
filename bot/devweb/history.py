@@ -198,10 +198,14 @@ class History:
             if isinstance(drafts.edition, apples.AppleEdition):
                 chat.reaction_mask = apples.MASK
                 chat.diary_enabled = False
-                chat.menus.clear()
+                menus, chat.menus = chat.menus, {}
                 for turn in chat.turns:
                     for message in turn["messages"]:
-                        message.pop("buttons", None)
+                        if (message["id"] in menus and turn.get("disposition") in apples.MOODS
+                                and any(b.get("value") == apples.ANOTHER for b in message.get("buttons", []))):
+                            chat.menus[message["id"]] = menus[message["id"]]
+                        else:
+                            message.pop("buttons", None)
                     if turn.get("mask") != apples.MASK:
                         turn.pop("task", None)
                         turn.pop("retryable", None)
@@ -209,7 +213,9 @@ class History:
                 if not chat.turns or chat.turns[-1].get("mask") != apples.MASK:
                     yield chat
                     continue
-                if state.get("retry") and state["retry"]["update"].get("callback_query"):
+                callback = (state.get("retry") or {}).get("update", {}).get("callback_query")
+                if callback and (callback.get("data") != apples.ANOTHER
+                                 or callback.get("message", {}).get("message_id") not in chat.menus):
                     chat.turns[-1].pop("retryable", None)
                     yield chat
                     continue

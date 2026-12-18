@@ -78,30 +78,34 @@ export async function page(name, opts = {}) {
     }, "link")));
 }
 
-export async function preview(data, key="apples", task="reaction") {
+export async function preview(data, key="apples", task="reaction", disposition="plain") {
   if(!$("page").hidden) validate($("content"));
   const mask = select(masks(data,task), key), mode = select({reaction:"Реакция", free:"/liza", weather:"/telo"}, task);
+  const moods = select({choose:"Выбор настроения", ...Object.fromEntries(
+    Object.entries(ui.data.dispositions || {}).map(([id,m])=>[id,m.name]))}, disposition);
   const output = group("");
   let request = 0;
   const render = async () => {
     const id = ++request;
-    const sections = await ui.api("sections", "POST", {edition:data, task:mode.value, mask:mask.value});
+    const sections = await ui.api("sections", "POST", {edition:data, task:mode.value, mask:mask.value,
+      disposition:moods.value, chooser:moods.value==="choose"});
     if (id !== request) return;
     output.replaceChildren();
     for (const [name, text] of Object.entries(sections)) {
       const part = details(name, pre(text));
-      part.open = ["Характер","Речь","Примеры"].includes(name);
+      part.open = ["Характер","Речь","Примеры","Расположение духа","Избранные эталоны","Выбор настроения"].includes(name);
       output.append(part);
     }
     output.append(details("Весь промпт", pre(Object.values(sections).join("\n\n"))));
   };
-  mask.onchange = () => render().catch(e => ui.notice(e.message));
+  moods.onchange = mask.onchange = () => render().catch(e => ui.notice(e.message));
   mode.onchange = () => {
     fillMasks(mask,data,mode.value);
     mask.onchange();
   };
   await render();
-  modal("Собранный промпт", grid(field("Маска", mask),field("Режим", mode)), output);
+  modal("Собранный промпт", grid(ui.data.dispositions ? field("Настроение для просмотра",moods) :
+    field("Маска", mask),field("Режим", mode)), output);
 }
 
 function speechEditor(rules, maskKey=null) {
@@ -164,6 +168,35 @@ function referenceExamples(config) {
     return details(heading + " · " + entries.length, pre(entries.join("\n\n")));
   });
   return details("103 эталонные реплики", ...sections);
+}
+
+function moodEditor(config) {
+  const options = {choose:{name:"Выбор настроения",path:ui.data.chooser}, ...ui.data.dispositions};
+  const selectMood = select(Object.fromEntries(Object.entries(options).map(([id,item])=>[id,item.name])));
+  const pane = group("");
+  const entries = config.prompts["apples/examples.txt"].trim().split(/\r?\n\r?\n/).filter(s=>!s.startsWith("## "));
+  const draw = () => {
+    const {path,indices} = options[selectMood.value];
+    const prompt = input(config.prompts[path],"","area");
+    prompt.required=true;
+    prompt.className="large";
+    prompt.oninput=()=>{config.prompts[path]=prompt.value;};
+    pane.replaceChildren(field(indices ? "Промпт настроения" : "Как Лиза выбирает настроение",prompt));
+    if (indices) pane.append(details("Избранные эталоны · "+indices.length,
+      pre(indices.map(i=>entries[i-1]).join("\n\n"))));
+    pane.append(row(button("Сохранить",()=>save(config,"Лиза · "+options[selectMood.value].name),"primary"),
+      button("Предпросмотр",()=>preview(config,"apples","reaction",selectMood.value)),
+      button("Исходный текст",()=>{
+        prompt.value=config.prompts[path]=ui.data.base[path];
+        ui.dirty=true;
+      },"link")));
+  };
+  selectMood.oninput=e=>e.stopPropagation();
+  selectMood.onchange=draw;
+  draw();
+  return group("mask-editor",title("Девять расположений духа"),
+    note("Лиза выбирает настроение сама. Здесь можно изменить инструкцию выбора и каждую маску. Общие правила и все 103 эталона остаются при ней."),
+    field("Промпт для редактирования",selectMood),pane);
 }
 
 function maskEditor(body, config, key="apples", task="reaction") {
@@ -326,7 +359,8 @@ function maskEditor(body, config, key="apples", task="reaction") {
   editor.append(advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),onlyReaction ? null : autoLabel),
       ...(onlyReaction ? [] : [field("Условия автовыбора",rules),autoNote]),field("Промпт маски",text),
       speechTitle,...(onlyReaction ? [] : [scopeLabel,limitNote]),speech,exampleBox),tools);
-  body.replaceChildren(tabs,editor);
+  if (ui.data.dispositions) body.replaceChildren(moodEditor(config),title("Общая манера речи"),editor);
+  else body.replaceChildren(tabs,editor);
 }
 
 async function history(body) {

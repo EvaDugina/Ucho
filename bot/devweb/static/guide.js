@@ -4,7 +4,6 @@ import {parameters} from "./parameters.js";
 
 const all = chapters.flatMap(([,list])=>list);
 const storageKey="yablonnaya-guide";
-const exampleReplies = [["Лиза в яблоках","Как я рада, что у тебя столько завтра."]];
 const paragraph = text=>el("p","",text);
 const line = (key,value)=>group("guide-line",el("b","",key),paragraph(value));
 const display = v=>Array.isArray(v) ? v.join(" · ") : String(v);
@@ -115,14 +114,16 @@ function live(id) {
     box.append(title("Что получит модель в версии v"+d.revision),
       note("Здесь показаны настройки реакций и самостоятельных записей. В запрос всегда входят 103 исходных образца."));
     for (const [key,m] of Object.entries(d.masks)) {
-      const status = m.archived ? "в архиве" : !m.active ? "выключена" : m.auto ? "автовыбор" : "вручную";
+      const status = d.dispositions ? "общая манера речи" : m.archived ? "в архиве" : !m.active ? "выключена" : m.auto ? "автовыбор" : "вручную";
       box.append(details(m.name+" · "+status,paragraph(m.description),
         manualReaction(key) ? note("Единый голос для всех записей.") : line("Условия автовыбора",m.rules||"Не заданы"),maskUsage(key,m),
         details("Промпт маски",pre(m.text), ...Object.entries(d.maskFacets[key] || {})
           .filter(([id])=>m.facets[id]).map(([,f])=>line(f.name,f.text+"\n\n"+f.example)))));
     }
-    box.append(title("Пример · «Я опять отложил всё на завтра»"),note("Иллюстрация стиля. Эти примеры не входят в промпт."));
-    for (const pair of exampleReplies) box.append(line(...pair));
+    if (d.dispositions) {
+      box.append(title("Девять расположений духа"),details("Выбор настроения",pre(d.prompts[d.chooser])));
+      for (const m of Object.values(d.dispositions)) box.append(details(m.name,pre(d.prompts[m.path])));
+    }
   }
   if(id==="mood") box.append(line("Анализ настроения", !d.mood_enabled ? "Выключен" :
     d.reaction_options?.mood===false ? "Выключен для реакций студии" : "Включён"));

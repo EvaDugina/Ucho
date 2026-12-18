@@ -237,7 +237,7 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
     errors: list[str] = []
     billing_models: set[str] = set()
     route = {"diary-mirror": "mirror", "diary-week": "mirror", "miniature": "margins",
-             "lisa_entry": "margins", "lisa_reaction": "reaction"}.get(task, task)
+             "lisa_entry": "margins", "lisa_reaction": "reaction", "lisa_choose": "select_mask"}.get(task, task)
     models = _models_for(route)
     for model in models:
         request_runtime.check()
@@ -262,11 +262,13 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
     _raise_models_unavailable(task, errors, models, billing=bool(billing_models))
 
 
-async def generate_json(task: str, messages: list[dict], temperature: float, *, page: int | None = None) -> dict:
+async def generate_json(task: str, messages: list[dict], temperature: float, *, page: int | None = None,
+                        schema=None) -> dict:
     """Один повтор формата на шаг, независимо от числа моделей на маршруте."""
     active = model_context.experiment.get()
     collector = task == "reaction" and active and active.voice == "collector"
-    schema = SCHEMAS["collector" if collector else task]
+    if schema is None:
+        schema = SCHEMAS["collector" if collector else task]
     for attempt in (1, 2):
         request_runtime.check()
         reply = await _completion(task, messages, temperature)

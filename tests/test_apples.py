@@ -21,6 +21,7 @@ from bot.lisa_text import sentence_count
 from bot.llm_schema import LisaEntry
 from bot.services import apples, garden_weather, louvre
 
+CHOSEN = {"mask": "plain"}
 OBSOLETE = {"mood": "зависть", "form": "direct", "text": "Как тебе везёт!"}
 REACTION = {"mood": "восторг", "text": "Надела бы корону."}
 OLD_MASK = """О человеческих чувствах ты порой говоришь с нежной старомодной
@@ -65,7 +66,9 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
         assert "Один абзац без переносов строк" in sections["Задача"]
         assert "нет встреч, взаимодействия с людьми и телесной близости" in sections["Задача"]
         assert "чтобы на мне кто-нибудь уснул" not in prompt and "трёх строк" not in prompt
-        assert "Какая у неё была безобразная походка. Весь день завидую." in sections["Личность Лизы"]
+        assert "Пиши, пока обида ещё свежа." not in prompt
+        assert "за пуленепробиваемым стеклом" in sections["Личность Лизы"]
+        assert "Лиза как есть" in sections["Расположение духа"]
         assert "direct" not in prompt and '"form"' not in prompt
         for detail in (
             "неуёмное участие в чужих судьбах", "расточительная щедрость", "пристрастие к вещам",
@@ -81,10 +84,31 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
     assert apples.reference_lines(custom.prompts[EXAMPLES_FILE]) == ["Моя редакция.", *entries[1:]]
 
 
+def test_mood_prompts_and_anchors():
+    edition = apples.baseline()
+    assert len(apples.MOODS) == 9
+    assert len(set(edition.prompts[path] for path in apples.MOOD_FILES.values())) == 9
+    entries = apples.reference_lines(edition.prompts[apples.EXAMPLES_FILE])
+    for k, (name, _, chosen) in apples.MOODS.items():
+        schema = apples._choice_schema(k).json_schema()["properties"]["mask"]
+        assert set(schema["enum"]) == set(apples.MOODS) - {k}
+        for mode in apples.MODES:
+            parts = edition.sections(mode, disposition=k)
+            assert name in parts["Расположение духа"]
+            system = "\n\n".join(parts.values())
+            assert [p for p in apples.MOOD_FILES.values() if edition.prompts[p].strip() in system] == [
+                apples.MOOD_FILES[k]]
+            assert len(apples.reference_lines(parts["Эталоны речи"].split("\n\n", 1)[1])) == 103
+            assert parts["Избранные эталоны"].split("\n\n")[1:] == [
+                apples.paragraph(entries[n-1]) for n in chosen]
+
+
 def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
     path = tmp_path / "trials.json"
     drafts = AppleDrafts(path)
     previous = drafts.data
+    for name in apples.MOOD_LABELS:
+        previous["prompts"].pop(name)
     previous["prompts"]["core/lisa.md"] = "Характер в моей редакции."
     previous["prompts"][apples.MASK_FILE] = previous["masks"]["apples"]["text"] = OLD_MASK
     previous["traits"]["challenge"] = 5
@@ -98,6 +122,7 @@ def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
     for _ in range(2):
         drafts = AppleDrafts(path)
         assert drafts.revision == 2
+        assert apples.MOOD_LABELS.keys() <= drafts.edition.prompts.keys()
         assert json.loads(drafts.db.execute("SELECT data FROM versions WHERE id=1").fetchone()[0]) == previous
         assert drafts.edition.masks["apples"].text == apples.baseline().prompts[apples.MASK_FILE]
         assert drafts.edition.prompts["core/lisa.md"] == "Характер в моей редакции."
@@ -111,18 +136,19 @@ def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
 @pytest.mark.asyncio
 async def test_all_examples_for_each_request_and_format_retry(stub_completion):
     apples.validate_prompts()
-    model = AsyncMock(side_effect=[OBSOLETE, REACTION, {}, {}])
+    model = AsyncMock(side_effect=[CHOSEN, OBSOLETE, REACTION, CHOSEN, {}, {}])
     stub_completion(model)
     result = await apples.generate("reaction", text="В парке")
-    assert result == REACTION
-    assert model.await_count == 2
+    assert result == {**REACTION, **CHOSEN}
+    assert model.await_count == 3
     with pytest.raises(LLMFormatError):
         await apples.generate("free")
-    assert model.await_count == 4
+    assert model.await_count == 6
     for i, call in enumerate(model.await_args_list):
         system, data = call.args[1]
-        assert apples.reference_prompt(apples._source(apples.EXAMPLES_FILE)) in system["content"]
-        assert json.loads(data["content"]) == ({"message": "В парке"} if i < 2 else {})
+        contains_corpus = apples.reference_prompt(apples._source(apples.EXAMPLES_FILE)) in system["content"]
+        assert contains_corpus == (i not in {0, 3})
+        assert json.loads(data["content"]) == ({"message": "В парке"} if i < 3 else {})
     for mode, kwargs in [("free", {"text": "ввод"}), ("reaction", {}), ("weather", {}), ("other", {})]:
         with pytest.raises(ValueError):
             await apples.generate(mode, **kwargs)
@@ -158,11 +184,12 @@ def test_four_short_sentences_never_reach_preview(text):
     ("reaction", {"text": "Не знаю, что надеть."}), ("free", {}), ("weather", {"weather": {"season": "зима"}}),
 ])
 async def test_long_entry_retries_with_shorter_request(mode, kwargs, stub_completion):
-    model = AsyncMock(side_effect=[LONG_ENTRY, {**ENTRY, "text": "Опять в шёлке.\nДо чего надоело!"}])
+    model = AsyncMock(side_effect=[CHOSEN, LONG_ENTRY, {**ENTRY, "text": "Опять в шёлке.\nДо чего надоело!"}])
     stub_completion(model)
     reply = await apples.generate(mode, **kwargs)
-    assert reply == {**ENTRY, "text": "Опять в шёлке. До чего надоело!"}
-    first, retry = [call.args[1] for call in model.await_args_list]
+    assert reply == {**CHOSEN, **ENTRY, "text": "Опять в шёлке. До чего надоело!"}
+    assert [c.args[0] for c in model.await_args_list].count(apples.CHOOSE_TASK) == 1
+    first, retry = [call.args[1] for call in model.await_args_list[1:]]
     assert first[1:] == retry[1:]
     assert "Напиши короче" in retry[0]["content"] and LONG_ENTRY["text"] not in str(retry)
 
@@ -220,9 +247,12 @@ async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_compl
     steps = []
 
     async def answer(task, messages, **_):
+        if task == apples.CHOOSE_TASK:
+            assert session_log.session_events(session.get().id)[-1]["role"] == "user"
+            return CHOSEN
         steps.append((task, json.loads(messages[1]["content"])))
         if task == "lisa_reaction":
-            assert session_log.iter_events()[-1]["text"] == steps[-1][1]["message"]
+            assert session_log.session_events(session.get().id)[-1]["text"] == steps[-1][1]["message"]
         return REACTION
 
     stub_completion(answer)
@@ -234,7 +264,7 @@ async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_compl
     await tg.feed("Первая")
     assert tg.calls[-1].text == REACTION["text"]
     mid = 1000 + len(tg.calls)
-    assert tg.calls[-1].reply_markup is None
+    assert tg.calls[-1].reply_markup.inline_keyboard[0][0].callback_data == apples.ANOTHER
     events = session_log.iter_events()
     assert events[-1]["metadata"]["answer_to"] == events[-2]["event_id"]
     assert "form" not in events[-1]["metadata"]
@@ -249,8 +279,35 @@ async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_compl
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["Увидела море.", "/liza", "/telo"])
+async def test_another_keeps_input_and_previous_answers(tg, stub_completion, weather_http, source):
+    model = AsyncMock(side_effect=[CHOSEN, REACTION, CHOSEN, {"mask": "artist"}, ENTRY])
+    stub_completion(model)
+    await tg.feed(source)
+    initial = session_log.session_events(session.get().id)
+    mid = 1000 + len(tg.calls)
+    await tg.feed(apples.ANOTHER, tap=mid, uid=tg.uid+1)
+    assert model.await_count == 2
+    weather_http.response.status = 503
+    await tg.feed(apples.ANOTHER, tap=mid)
+    assert model.await_count == 5
+    assert [c.args[0] for c in model.await_args_list[2:4]] == [apples.CHOOSE_TASK]*2
+    assert all(call.args[1][1] == model.await_args_list[0].args[1][1] for call in model.await_args_list)
+    assert "plain —" not in model.await_args_list[2].args[1][0]["content"]
+    events = session_log.session_events(session.get().id)
+    assert events[:-1] == initial
+    assert events[-1]["metadata"]["lisa_mask"] == "artist"
+    assert events[-1]["metadata"]["variant_of"] == initial[-1]["event_id"]
+    assert events[-1]["metadata"].get("answer_to") == initial[-1]["metadata"].get("answer_to")
+    assert events[-1]["text"] == ENTRY["text"]
+    assert weather_http.get.call_count == int(source == "/telo")
+    await tg.feed(apples.ANOTHER, tap=mid)
+    assert model.await_count == 5 and session_log.session_events(session.get().id) == events
+
+
+@pytest.mark.asyncio
 async def test_telegram_weather_and_free(tg, stub_completion, weather_http):
-    model = AsyncMock(return_value=ENTRY)
+    model = AsyncMock(side_effect=[CHOSEN, ENTRY, CHOSEN, ENTRY])
     stub_completion(model)
     await tg.feed("/liza")
     assert model.await_args.args[1][1]["content"] == "{}"
@@ -266,16 +323,16 @@ async def test_telegram_weather_and_free(tg, stub_completion, weather_http):
     assert "42.123456" not in str(session_log.iter_events()) + str(model.await_args)
     weather_http.response.status = 503
     await tg.feed("/telo")
-    assert model.await_count == 2 and "/liza" in tg.calls[-1].text
+    assert model.await_count == 4 and "/liza" in tg.calls[-1].text
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad", [{}, LONG_ENTRY, {"mood": "злость", "text": "Что?!Я?Да.Ну и что!"}])
 async def test_pending_uses_only_original_message(tg, stub_completion, bad):
-    model = AsyncMock(side_effect=[bad, bad, REACTION])
+    model = AsyncMock(side_effect=[CHOSEN, bad, bad, REACTION])
     stub_completion(model)
     await tg.feed("Невеста")
-    assert model.await_count == 2
+    assert model.await_count == 3
     assert "дважды" in tg.calls[-1].text
     assert [e["text"] for e in session_log.iter_events()] == ["Невеста"]
     event_id = session.get().pending_answer_event_id
@@ -283,7 +340,7 @@ async def test_pending_uses_only_original_message(tg, stub_completion, bad):
     session.restore_all(only_uid=tg.uid, restore_voice=False)
     await apple_telegram.restore_reaction(tg.bot)
     assert not session.get().pending_answer_event_id
-    assert model.await_count == 3
+    assert model.await_count == 4
     assert model.await_args.args[0] == "lisa_reaction"
     assert json.loads(model.await_args.args[1][1]["content"]) == {"message": "Невеста"}
     assert tg.calls[-1].text == REACTION["text"]
@@ -306,10 +363,14 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
 
     async def complete(**kwargs):
         task_input = json.loads(kwargs["messages"][1]["content"])
-        if "message" in task_input:
+        system = kwargs["messages"][0]["content"]
+        if "message" in task_input and kwargs.get("stream"):
             assert any(e["text"] == task_input["message"] for e in session_log.iter_events())
             return Stream({**REACTION, "text": "Сидела весь день.\n\nУстала."})
-        choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(ENTRY)))
+        answer = ENTRY
+        if "Выбери одно преобладающее настроение" in system:
+            answer = CHOSEN if "plain — " in system else {"mask": "faith"}
+        choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(answer)))
         return SimpleNamespace(choices=[choice], id="response")
 
     model = AsyncMock(side_effect=complete)
@@ -325,6 +386,12 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         settings = await (await client.get("/api/settings")).json()
         assert set(settings["masks"]) == {"apples"}
         assert not settings["reaction_options"]["history"]
+        assert set(settings["dispositions"]) == set(apples.MOODS)
+        assert settings["chooser"] in settings["shared"]["Запись"]
+        for path in (apples.CHOOSER, apples.MOOD_FILES["faith"]):
+            data = {"revision": settings["revision"], "path": path, "text": settings["prompts"][path]+"\nПравка."}
+            settings = await (await client.put("/api/settings", json=data)).json()
+            assert "Правка." in settings["prompts"][path]
         payload = {"revision": settings["revision"], "path": apples.MASK_FILE, "text": "Говори коротко."}
         settings = await (await client.put("/api/settings", json=payload)).json()
         assert settings["masks"]["apples"]["text"].strip() == payload["text"]
@@ -350,31 +417,39 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
 
         turn = await send(text="Альбом")
         assert turn["mood"] == REACTION["mood"] and "form" not in turn and turn["voice"] == "apples"
-        assert len(turn["steps"]) == 1 and payload["text"] in turn["steps"][0]["system"]
+        assert [s["task"] for s in turn["steps"]] == ["lisa_choose", "reaction"]
+        assert turn["disposition"] == "plain" and payload["text"] in turn["steps"][1]["system"]
         assert not weather_http.get.called
         msg = turn["messages"][-1]
-        assert msg["text"] == turn["steps"][0]["result"]["text"] == "Сидела весь день. Устала."
+        assert msg["text"] == turn["steps"][1]["result"]["text"] == "Сидела весь день. Устала."
         assert turn["checks"]["sentences"] == 2
-        assert not msg.get("buttons")
+        assert msg["buttons"] == [{"label": "Ещё вариант", "value": apples.ANOTHER}]
         for button in ("lisa:direct", "lisa:indirect"):
             stale = await client.post(url + "/messages", json={"menu": msg["id"], "value": button})
             assert stale.status == 409
-        assert model.await_count == 1
+        assert model.await_count == 2
+        other = await send(menu=msg["id"], value=apples.ANOTHER)
+        assert all("Правка." in step["system"] for step in other["steps"])
+        assert other["variant"] and other["disposition"] == "faith"
+        assert other["input"] == turn["input"] and other["messages"][0]["text"] == msg["text"]
+        assert other["steps"][-1]["input"] == turn["steps"][-1]["input"]
+        stale = await client.post(url + "/messages", json={"menu": msg["id"], "value": apples.ANOTHER})
+        assert stale.status == 409
         entry = await send(text="/liza")
         assert json.loads(entry["steps"][0]["input"][0]["content"]) == {}
         place = {"latitude": -33.44567, "longitude": 42.123456}
         assert (await client.put("/api/place", json=place)).status == 200
         weather = await send(text="/telo")
-        step = weather["steps"][0]
+        step = weather["steps"][-1]
         assert json.loads(step["input"][0]["content"])["weather"]["season"] == "лето"
         assert step["result"] == ENTRY
         assert "42.123456" not in str(step) and "Альбом" not in str(step)
         weather_http.response.status = 503
         failed = await send(text="/telo")
-        assert "Погода" in failed["messages"][0]["text"] and model.await_count == 3
+        assert "Погода" in failed["messages"][0]["text"] and model.await_count == 8
         assert (await client.put("/api/place", json={**place, "latitude": 99})).status == 400
         assert not (await send(text="/mirror"))["steps"]
-        assert model.await_count == 3
+        assert model.await_count == 8
     async with TestClient(TestServer(create_app("fresh", tmp_path))) as client:
         await client.post("/api/login", json={"key": "fresh"})
         catalog = await (await client.get("/api/catalog")).json()
@@ -426,6 +501,10 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
         async def complete(self, client, task, messages, temp):
             from bot.devweb.generation import Prepared
 
+            if task == apples.CHOOSE_TASK:
+                assert not self.prepare_only
+                self.turn["steps"].append({})
+                return SimpleNamespace(raw=json.dumps(CHOSEN), model="local")
             assert task == "lisa_reaction"
             assert json.loads(messages[1]["content"]) == {"message": payload["input"]}
             assert apples.reference_prompt(apples._source(apples.EXAMPLES_FILE)) in messages[0]["content"]

@@ -88,7 +88,10 @@ class Session:
         clean = {key: value for key, value in data.items() if key in valid}
         current = cls(**clean)
         if not restore_voice:
-            current.voice_mask, current.voice_replies, current.pending_voice = "", 0, None
+            current.voice_mask, current.voice_replies = "", 0
+            # Решение Лизы относится только к ещё не доставленной реакции.
+            if not isinstance(current.pending_voice, dict) or "lisa_mask" not in current.pending_voice:
+                current.pending_voice = None
         elif not isinstance(current.voice_mask, str) or current.voice_mask not in voice.edition().available():
             current.voice_mask = "" if model_context.minimal() and not current.last_question else "lunar"
         if type(current.voice_replies) is not int or current.voice_replies < 0:

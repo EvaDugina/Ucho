@@ -26,7 +26,7 @@ class AppleDrafts(Drafts):
             previous = json.loads(row["data"])
             current = self.data
             if any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
-                self.commit(current, "Лиза в яблоках · Уязвлённая гордость")
+                self.commit(current, "Лиза в яблоках · Девять расположений духа")
         else:
             self.commit(self.project(), "Лиза в яблоках")
 
@@ -48,7 +48,10 @@ class AppleDrafts(Drafts):
             "SELECT id,name,comment,created FROM versions ORDER BY id DESC")]
         return {
             "revision": self.revision, "groups": groups,
-            "shared": {k: list(apples.SHARED) for k, steps in groups.items() if steps},
+            "shared": {k: [*apples.SHARED, *apples.MOOD_LABELS] for k, steps in groups.items() if steps},
+            "chooser": apples.CHOOSER,
+            "dispositions": {k: {"name": name, "path": apples.MOOD_FILES[k], "indices": ids}
+                             for k, (name, _, ids) in apples.MOODS.items()},
             "steps": self.steps, "labels": self.labels, "base": self.base,
             "scales": apples.TRAITS, "fields": {k: v for k, v in SPEECH.items() if k != "advice"}, "versions": versions,
             "manualReactions": [apples.MASK], "maskFacets": {}, "diaryFacets": {},

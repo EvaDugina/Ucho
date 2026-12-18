@@ -81,6 +81,7 @@ async def send_question(
     event_kind: str | None = None,
     metadata: dict | None = None,
     standalone: bool = False,
+    reply_markup: InlineKeyboardMarkup | None = None,
 ) -> Message:
     overhead = 0 if plain else len(format_q(q_num, domain))
     parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=True)
@@ -101,7 +102,9 @@ async def send_question(
                 body += suffix
             request_runtime.check()
             kwargs = {}
-            if selectable and i == len(parts) - 1:
+            if reply_markup and i == len(parts) - 1:
+                kwargs["reply_markup"] = reply_markup
+            elif selectable and i == len(parts) - 1:
                 mask = details.get("variant") or details["voice"]["mask"]
                 kwargs["reply_markup"] = voice_buttons(mask)
             delivered.append(await bot.send_message(chat_id, body, parse_mode="HTML", **kwargs))

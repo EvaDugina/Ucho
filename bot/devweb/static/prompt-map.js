@@ -1,4 +1,4 @@
-import {details, el, group, manualMask, masks, pre, select, ui} from "./controls.js";
+import {details, el, group, pre, select, ui} from "./controls.js";
 
 const groups = [
   ["Инструкция модели", [
@@ -21,13 +21,17 @@ function scenario(key, config) {
     options.speech && config.speech_enabled && ["Речевые привычки","Только заполненные поля"],
     ["Формат ответа","Один абзац, 1–2 предложения, редко 3"], ["103 эталонные реплики","13 разделов, по абзацу на пример"],
     key==="reaction" && options.examples && config.examples.length>0 && ["Дополнительные примеры"],
+    ["Выбранная маска","Один из девяти промптов"],["Избранные эталоны","Из общего собрания"],
     ["Задача",ui.data.steps[key][0]]];
   const data = {reaction:[["Текущая запись","Только одно сообщение"]],
     free:[["Пустой объект","Лиза выбирает предмет записи сама"]],
     weather:[["Время года и местное время"],["Погода","Температура, осадки, ветер и освещение"]]};
   return {
     intro:"Один голос, без памяти. Лиза сама определяет своё настроение.",
-    steps:[{name:ui.data.steps[key][0],when:"один вызов",system,data:data[key],
+    steps:[{name:"Выбор настроения",when:"Первый вызов",data:data[key],
+      system:[["Промпт выбора"],["Режим"],["Доступные маски","При новом варианте исключена предыдущая"]],
+      result:"Идентификатор маски Лизы"},
+      {name:ui.data.steps[key][0],when:"Второй вызов",system,data:data[key],
       result:"Настроение и текст одним абзацем"}],
     foot:key==="reaction" ? "Даже на прямой вопрос Лиза откликается записью о себе без обращения к читателю." :
       key==="weather" ? "Координаты точки в запрос не входят." : "Вводить текст не нужно."
@@ -99,7 +103,7 @@ export function promptMap(config, changed, saveButton, info) {
     }
     parts.append(box);
   }
-  const mask = select(masks(config),manualMask(config));
+  const mask = select(Object.fromEntries(Object.entries(ui.data.dispositions).map(([id,m])=>[id,m.name])), "plain");
   mask.setAttribute("aria-label","Маска для предпросмотра");
   const output=pre(""), preview=details("Системный промпт реакции",output);
   const builder=group("pm-builder",
@@ -112,7 +116,7 @@ export function promptMap(config, changed, saveButton, info) {
   async function showPrompt() {
     const id=++request;
     try {
-      const sections=await ui.api("sections","POST",{edition:config,task:"reaction",mask:mask.value});
+      const sections=await ui.api("sections","POST",{edition:config,task:"reaction",mask:"apples",disposition:mask.value});
       if (id===request) {
         output.textContent=Object.values(sections).join("\n\n");
         preview.querySelector("summary").textContent="Системный промпт · "+Object.keys(sections).join(" → ");
@@ -137,7 +141,7 @@ export function promptMap(config, changed, saveButton, info) {
   const hint = el("p","pm-sub",saveButton
     ? "Схема меняется сразу. Сохрани версию для следующих запросов в студии."
     : "Переключатели меняют только эту схему. Сохранить настройки можно в студии в разделе «Состав запроса».");
-  const retry = el("p","pm-foot","Если в записи больше трёх предложений, Лиза получает просьбу написать короче. При ошибке JSON бот напоминает схему. На обе ошибки даётся один общий повтор. Реплика не обрезается.");
+  const retry = el("p","pm-foot","Если в записи больше трёх предложений, Лиза получает просьбу написать короче. При ошибке JSON бот напоминает схему. На каждом шаге допускается один повтор. При повторе записи настроение сохраняется. Реплика не обрезается.");
   root.append(el("strong","","Общие настройки версии"),settings, hint, tabs, builder, intro, options, flow, detail, foot, retry);
   detail.setAttribute("aria-live","polite");
   function draw() {
@@ -165,7 +169,7 @@ export function promptMap(config, changed, saveButton, info) {
     }
     const steps = view.steps;
     if (selected == null || steps[selected].skip) selected = view.selected ?? steps.length-1;
-    summary.textContent = "Вызовов модели без повторов · 1";
+    summary.textContent = "Вызовов модели без повторов · 2";
     const focus = () => {
       const step = steps[selected];
       Array.from(flow.children).forEach((node,i)=>node.setAttribute("aria-pressed",String(i===selected)));

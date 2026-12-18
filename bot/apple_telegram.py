@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from . import (
     model_context,
@@ -21,6 +21,7 @@ from .handlers import cmd_louvre, on_louvre_location
 from .middleware import AccessMiddleware
 from .services import apples, garden_weather, louvre, session_messages
 from .services.conversation_service import prepare_probe_answer
+from .services.telegram_voices import remove_buttons
 from .validation import safe_user_text
 
 router = Router()
@@ -34,11 +35,62 @@ INTRO = (
 )
 
 
-async def _write(bot: Bot, *, event=None, mode="reaction"):
+def another_button():
+    return InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Ещё вариант", callback_data=apples.ANOTHER)
+    ]])
+
+
+def _last_entry():
+    current = session.get()
+    if not current or current.pending_answer_event_id:
+        return None
+    events = session_log.session_events(current.id)
+    if not events:
+        return None
+    last = events[-1]
+    meta = last.get("metadata", {})
+    if (last["role"] != "assistant" or meta.get("partial") or meta.get("mode") not in apples.MODES
+            or meta.get("lisa_mask") not in apples.MOODS):
+        return None
+    ids = telegram_ids.ChatMessages.current().message_ids(last)
+    if not ids:
+        return None
+    event = next((e for e in events if e["role"] == "user" and e["event_id"] == meta.get("answer_to")), None)
+    if meta["mode"] == "reaction" and not event or meta["mode"] == "weather" and not meta.get("weather"):
+        return None
+    return ids[-1], last, event
+
+
+def _new_entry():
+    last = _last_entry()
+    session.start()
+    return last[0] if last else None
+
+
+async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None):
     uid = userctx.current_uid()
-    weather = None
+    current = session.get()
+    active = model_context.experiment.get()
+    if old_button:
+        await remove_buttons(bot, uid, old_button)
+    details = previous["metadata"] if previous else {}
+    weather = details.get("weather")
+    chosen = None
+    if active and active.is_retry:
+        weather = active.turn.get("weather", weather)
+        chosen = active.turn.get("disposition")
+    pending = current.pending_voice or {}
+    if event and pending.get("event_id") == event["event_id"] and pending.get("lisa_mask") in apples.MOODS:
+        chosen = pending["lisa_mask"]
+
+    def save_choice(mask):
+        if event and not previous:
+            current.pending_voice = {"event_id": event["event_id"], "lisa_mask": mask}
+            session.persist_required()
+
     await request_runtime.start_waiting()
-    if mode == "weather":
+    if mode == "weather" and weather is None:
         try:
             weather = await garden_weather.conditions(louvre.garden())
         except (OSError, ValueError):
@@ -47,8 +99,11 @@ async def _write(bot: Bot, *, event=None, mode="reaction"):
             await request_runtime.finish_waiting()
             await bot.send_message(uid, "Погода недоступна. Повтори /telo позже или выбери /liza.")
             return
+    if active and weather:
+        active.turn["weather"] = weather
     try:
-        result = await apples.generate(mode, text=event["text"] if event else "", weather=weather)
+        result = await apples.generate(mode, text=event["text"] if event else "", weather=weather,
+                                       exclude=details.get("lisa_mask"), chosen=chosen, on_choice=save_choice)
     except LLMError as exc:
         if active := model_context.experiment.get():
             active.failed()
@@ -56,15 +111,22 @@ async def _write(bot: Bot, *, event=None, mode="reaction"):
         await bot.send_message(uid, exc.user_message)
         return
     await request_runtime.finish_waiting()
-    metadata = {"mode": mode}
+    metadata = {"mode": mode, "lisa_mask": result["mask"]}
+    if weather:
+        metadata["weather"] = weather
+    if previous:
+        metadata["variant_of"] = details.get("variant_of", previous["event_id"])
     if event:
         metadata["answer_to"] = event["event_id"]
     await session_messages.send_question(
-        bot, uid, q_num=vault.next_q_num(), plain=True, text=result["text"], metadata=metadata,
+        bot, uid, q_num=previous["q_num"] if previous else vault.next_q_num(),
+        plain=True, text=result["text"], metadata=metadata, reply_markup=another_button(),
         event_kind="reaction" if event else "miniature", standalone=True,
         reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event) if event else None,
     )
-    current = session.get()
+    if previous:
+        mid = telegram_ids.ChatMessages.current().message_ids(previous)[-1]
+        await remove_buttons(bot, uid, mid)
     if event and current.pending_answer_event_id == event["event_id"]:
         current.pending_answer = current.pending_answer_event_id = current.pending_voice = None
         session.persist_required()
@@ -109,9 +171,8 @@ async def command(message: Message, command: CommandObject):
         if command.command == "mylouvre":
             await cmd_louvre(message, command)
             return
-        if not session.get():
-            session.start()
-        await _write(message.bot, mode="free" if command.command == "liza" else "weather")
+        old = None if active and active.is_retry else _new_entry()
+        await _write(message.bot, mode="free" if command.command == "liza" else "weather", old_button=old)
 
     active = model_context.experiment.get()
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work,
@@ -136,18 +197,41 @@ async def react(message: Message):
     async def prepare():
         if (active := model_context.experiment.get()) and active.is_retry:
             return active.retry_prepared
-        session.start()
-        return prepare_probe_answer(
+        old = _new_entry()
+        prepared = prepare_probe_answer(
             text, message_id=message.message_id, at=message.date, event_kind="note",
             reply_to_message_id=message.reply_to_message.message_id if message.reply_to_message else None,
         )
+        prepared["old_button"] = old
+        return prepared
 
     async def work():
-        await _write(message.bot, event=request_runtime.current().prepared["event"])
+        prepared = request_runtime.current().prepared
+        await _write(message.bot, event=prepared["event"], old_button=prepared.pop("old_button", None))
 
     active = model_context.experiment.get()
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work, prepare=prepare,
                               resume=bool(active and active.is_retry))
+
+
+@router.callback_query(F.data == apples.ANOTHER)
+async def another(callback: CallbackQuery):
+    # Право на вариант захватываем под тем же замком, что и новый ввод.
+    last = None
+
+    def valid():
+        nonlocal last
+        last = _last_entry()
+        return last and isinstance(callback.message, Message) and last[0] == callback.message.message_id
+
+    async def work():
+        _, previous, original = last
+        await _write(callback.bot, event=original, mode=previous["metadata"]["mode"], previous=previous)
+
+    await callback.answer()
+    active = model_context.experiment.get()
+    await request_runtime.run(callback.bot, userctx.current_uid(), f"callback:{callback.id}", work,
+                              guard=valid, resume=bool(active and active.is_retry))
 
 
 @router.callback_query()

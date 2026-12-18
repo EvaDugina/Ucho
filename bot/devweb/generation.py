@@ -128,6 +128,9 @@ class Experiment:
         step = self.turn["steps"][-1]
         # Дневник и промежуточные разборы не дублируем в технической трассировке.
         step.update(status="готово", result="Данные дневника скрыты." if self.mirror else data)
+        if task == apples.CHOOSE_TASK:
+            self.chat.changed(self.turn)
+            return
         if self.apple_mode or task in {"ask", "reaction"}:
             if task == "reaction" and self.voice == "collector" and not self.replay:
                 self.exhibit = data.get("exhibit")
@@ -149,8 +152,9 @@ class Experiment:
         request_runtime.check()
         if self.unavailable:
             raise self.unavailable
-        mode = self.apple_mode or task
-        temperature = self.edition.temperature(mode, self.voice, default_temperature)
+        choosing = task == apples.CHOOSE_TASK
+        mode = task if choosing else self.apple_mode or task
+        temperature = default_temperature if choosing else self.edition.temperature(mode, self.voice, default_temperature)
         speaking = mode in {"reaction", "ask"}
         if task == "miniature":
             self.turn["voiceName"] = "Миниатюра"
@@ -175,7 +179,8 @@ class Experiment:
             self.turn.update(voice=self.voice, voiceName=self.edition.masks[self.voice].name)
         system = messages[0]["content"]
         step = {
-            "label": apples.STEPS[mode][0] if self.apple_mode else PRIVATE_STEPS[task] if task in PRIVATE_STEPS else STEPS[task][0],
+            "label": ("Выбор настроения" if choosing else apples.STEPS[mode][0] if self.apple_mode
+                      else PRIVATE_STEPS[task] if task in PRIVATE_STEPS else STEPS[task][0]),
             "status": "выполняется", "model": self.model,
             "provider": LLM_PROVIDER_NAME if client is not None else None,
             "revision": self.revision, "prompt_hash": hashlib.sha256(system.encode()).hexdigest()[:8],

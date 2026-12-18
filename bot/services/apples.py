@@ -5,8 +5,9 @@ import json
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
+from typing import Literal
 
-from pydantic import model_validator
+from pydantic import ConfigDict, TypeAdapter, create_model, model_validator
 
 from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
@@ -23,9 +24,27 @@ STEPS = {
     "free": ("Свободная запись", "apples/free.md", 0.85),
     "weather": ("Запись по погоде", "apples/weather.md", 0.85),
 }
+CHOOSER = "apples/choose.md"
+CHOOSE_TASK = "lisa_choose"
+ANOTHER = "apples:another"
+# Номера записей в авторском собрании, начиная с единицы. В каждой версии
+# примеры выбираются из её собственного текста, без второй копии в файлах.
+MOODS = {
+    "artist": ("Художественная самодурка", "Срочный замысел и совершенно необходимые подробности", (94, 95, 96)),
+    "romance": ("Порочная романтичка", "Сладость неприличия, любовные тайны, удовольствие от греха", (77, 79, 90, 93, 68)),
+    "mischief": ("Озорная Лиза", "Безобразия и невозмутимое враньё о собственной особе", (1, 24, 19, 18, 29, 34)),
+    "isolation": ("Лиза в изоляции", "Трагедия несвободы, тоска по дому, пропущенная жизнь", (41, 8, 42, 46, 52, 53, 54)),
+    "happiness": ("Стыдно, что счастлива", "Непомерная радость от собственного существования", (57, 60, 61, 64, 37)),
+    "pride": ("Уязвлённая гордость", "Обида, зависть и мелочность задетого самолюбия", (56, 67, 62)),
+    "appetite": ("Ненасытная Лиза", "Аппетит к жизни, телу, вещам, красоте, вкусу и ощущениям", (84, 27, 99, 85, 32)),
+    "faith": ("Лиза и Господь Бог", "Личные отношения с Богом, от молитвы до обиды", (71, 74, 75, 78, 80, 81)),
+    "plain": ("Лиза как есть", "Обыкновенный день, одно замеченное обстоятельство", (4, 5, 10, 11, 51, 12)),
+}
+MOOD_FILES = {key: f"apples/moods/{key}.md" for key in MOODS}
+MOOD_LABELS = {CHOOSER: "Выбор настроения", **{path: MOODS[k][0] for k, path in MOOD_FILES.items()}}
 SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках",
           "apples/format.md": "Формат ответа", EXAMPLES_FILE: "103 эталонные реплики"}
-LABELS = {**SHARED, **{path: title for title, path, _ in STEPS.values()}}
+LABELS = {**SHARED, **MOOD_LABELS, **{path: title for title, path, _ in STEPS.values()}}
 OPTIONS = ReactionOptions(mood=False, auto_mask=False, process=False, profile=False, history=False,
                           previous=False, guidance=False, source=False, base=False)
 
@@ -34,8 +53,8 @@ TRAITS = {
     "warmth": ("Теплота", "Сдержанно", "Нежно", [
         "Сохрани привязанность в тайне. Довольно одного наблюдения.",
         "Позволь нежности промелькнуть в мелочи.", "",
-        "Ты можешь побранить кого-нибудь от избытка беспокойства за его судьбу.",
-        "Сегодня можешь быть сентиментальна до бесстыдства по поводу самой ничтожной вещицы.",
+        "Твою привязанность сегодня трудно скрыть. Позволь себе бесцеремонную нежность.",
+        "Ты можешь обожать до бесстыдства. Дай себе увлечься тем, что тебе дорого.",
     ]),
     "direct": ("Откровенность", "Намёком", "Без утайки", [
         "Оставь от происшествия одну подробность. Само происшествие можно утаить.",
@@ -55,22 +74,30 @@ TRAITS = {
 # в любом другом поле той же версии остаются на месте.
 _PREVIOUS_DEFAULTS = {
     "core/lisa.md": {
+        "096a604ac983be86c10b7185754cd5db83e8f54a4a1a57c24321c8f4a1e02234",
+        "424f5265c150c50fb322f4cf760805e2bcab6a68ca31eba7cef1b058860edfbd",
         "5314655e3770161f29b4bf287aaaeaef4d0fc45e0475b8bfe8fe51690a2bb391",
         "0712c26da3265757951441876a83066190fdb93f1767750037c95cbb765956c7",
         "cebc756b3f873400aedb9410954c01f9404739fcb14575964853218f21493ba0",
     },
     MASK_FILE: {
+        "4726dd135865dd1554d9632d78126b1f4d03b1d6632fbeb4f12fc4fdca41dff5",
         "fd39a43ea8b2878905c3c1d34237aae303e1b6c35b9f31e6e981bc2bb16227bc",
         "e0fd4c9362ee20797c848d6b89fe8aca48020d488afcc16de424fcd89a7feae8",
         "ab6847f822e8e18ac0046ac075498dd487a38bb345c3e2cf28e0685f2a33c4d3",
     },
     "apples/format.md": {
+        "e9fbe15897ba447a62c0b2b329e8d4731542c50afa9c6702395409dd1696c5fa",
         "58c7771b7264dbafe0adbd9e8e80e23308f42076a12f2a96cc892be1a9b0789f",
         "d7b270f412c085636e7d10611376667becdb3c9215738fdb332fd34dc0d91ee5",
     },
-    "apples/free.md": {"a49317937c876c817a32dbba8fa6380a4260a23071204443ed8a87a04f2f6cc3"},
-    "apples/weather.md": {"9785b017769eec67dd6642339e8d866905fcba1ee17c9d52a302f3d92afd8fc0"},
+    "apples/free.md": {"f9bcbd19e11675ba7d331fdcd5eb3e70b1e379f98a03515c81fc9f1e0510e1ab",
+                       "a49317937c876c817a32dbba8fa6380a4260a23071204443ed8a87a04f2f6cc3"},
+    "apples/weather.md": {"bf056308c65859a8f2ca5fb922655e3d8e2cbe5ceb7af63cde845274cdb39bb0",
+                          "9785b017769eec67dd6642339e8d866905fcba1ee17c9d52a302f3d92afd8fc0"},
     "apples/reaction.md": {
+        "55abdc07a2d57a90f2b62a51e69de3af59a221fea63a0696a6d92a02f12c3ad4",
+        "76ea36906ffd128863702019357bee9534a2d7c15098edd615bb5ab4fdcecca2",
         "6c0771e92ad3a4bfdb5f4a50f6d97b30967d2388ceca6de19617d191a5dbcea9",
         "e7cab554753e7b33ae9f0a6792ac2f418cfb9f4dd51ddc752651e41950e04dc1",
         "50112235fdf5733fd9537292917e8bc6a7be7b1633f7b3700ebdfe751b78bc99",
@@ -122,13 +149,19 @@ class AppleEdition(Edition):
     @model_validator(mode="before")
     @classmethod
     def read_legacy(cls, data):
-        # Прежняя редакция автоматически дополняла каталог встроенными масками.
+        # Дополняем старый снимок целиком. Удаление части нового комплекта — ошибка.
+        if isinstance(data, dict) and isinstance(data.get("prompts"), dict):
+            prompts = data["prompts"]
+            if not prompts.keys() & MOOD_LABELS.keys():
+                return {**data, "prompts": {**prompts, **{path: _source(path) for path in MOOD_LABELS}}}
         return data
 
     @model_validator(mode="after")
     def valid(self):
         if self.masks.keys() != {MASK} or self.prompts.keys() != LABELS.keys() or self.temperatures.keys() - STEPS.keys():
             raise ValueError("Доступна только редакция «Лиза в яблоках».")
+        if any(not self.prompts[path].strip() for path in MOOD_LABELS):
+            raise ValueError("Заполните промпты девяти настроений и выбора.")
         m = self.masks[MASK]
         if not m.active or m.archived or m.auto or m.facets or m.text != self.prompts[MASK_FILE]:
             raise ValueError("Оставьте активной маску «Лиза в яблоках» без автовыбора.")
@@ -171,8 +204,13 @@ class AppleEdition(Edition):
         value = self.masks[MASK].temperature
         return self.temperatures.get(task, default) if value is None else value
 
-    def sections(self, task, mask=MASK):
-        if mask not in self.available(task=task):
+    def chooser(self, mode, exclude=None):
+        choices = [f"{k} — {name}. {hint}" for k, (name, hint, _) in MOODS.items() if k != exclude]
+        return {"Выбор настроения": self.prompts[CHOOSER].strip(), "Режим": "## " + STEPS[mode][0],
+                "Доступные маски": "## Доступные маски\n" + "\n".join(choices)}
+
+    def sections(self, task, mask=MASK, *, disposition="plain"):
+        if mask not in self.available(task=task) or disposition not in MOODS:
             raise ValueError("Выберите действие Лизы.")
         parts = {"Личность Лизы": self.prompts["core/lisa.md"].strip(), "Маска": self.masks[MASK].text.strip()}
         if self.reaction.traits:
@@ -187,6 +225,13 @@ class AppleEdition(Edition):
         if task == "reaction" and self.reaction.examples and self.examples:
             parts["Примеры"] = "Дополнительные образцы стиля\n" + json.dumps(
                 [{"ситуация": x.input, "реплика": paragraph(x.answer)} for x in self.examples], ensure_ascii=False)
+        name, _, indices = MOODS[disposition]
+        entries = reference_lines(self.prompts[EXAMPLES_FILE])
+        parts["Расположение духа"] = f"## {name}\n\n" + self.prompts[MOOD_FILES[disposition]].strip()
+        parts["Избранные эталоны"] = (
+            "Ближе всего к сегодняшней интонации. Все ограничения общих эталонов сохраняются.\n\n"
+            + "\n\n".join(paragraph(entries[n - 1]) for n in indices)
+        )
         instruction = self.prompts[STEPS[task][1]].strip()
         # Правило действует и при повторе со старыми редакторскими инструкциями.
         parts["Задача"] = (
@@ -223,7 +268,15 @@ def validate_prompts():
     published()
 
 
-async def generate(mode: str, *, text: str = "", weather: dict | None = None) -> dict:
+@lru_cache(maxsize=10)
+def _choice_schema(exclude):
+    # Предыдущей маски нет и в списке выбора, и в допустимых значениях JSON.
+    choices = tuple(k for k in MOODS if k != exclude)
+    return TypeAdapter(create_model("LisaChoice", mask=(Literal[choices], ...), __config__=ConfigDict(extra="forbid")))
+
+
+async def generate(mode: str, *, text: str = "", weather: dict | None = None,
+                   exclude=None, chosen=None, on_choice=None) -> dict:
     from .. import llm, model_context
 
     if mode not in MODES or (mode == "reaction") != bool(text.strip()):
@@ -239,15 +292,29 @@ async def generate(mode: str, *, text: str = "", weather: dict | None = None) ->
     elif mode == "weather":
         data = {"weather": weather}
     active = model_context.experiment.get()
-    edition = active.edition if active and isinstance(getattr(active, "edition", None), AppleEdition) else published()
-    sections = edition.sections(mode)
-    if active and isinstance(getattr(active, "edition", None), AppleEdition):
-        active.apple_mode, active.apple_sections = mode, sections
-    system = "\n\n".join(sections.values())
-    return await llm.generate_json(task, [
-        {"role": "system", "content": system},
-        {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
-    ], temperature=edition.temperature(mode, MASK, 0.85))
+    studio = active if isinstance(getattr(active, "edition", None), AppleEdition) else None
+    edition = studio.edition if studio else published()
+
+    async def call(step, sections, temperature, **kwargs):
+        if studio:
+            studio.apple_mode, studio.apple_sections = mode, sections
+        return await llm.generate_json(step, [
+            {"role": "system", "content": "\n\n".join(sections.values())},
+            {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
+        ], temperature=temperature, **kwargs)
+
+    # Лаборатория сначала снимает вход, а выбор делает отдельно в каждом варианте.
+    if studio and studio.prepare_only:
+        chosen = "plain"
+    if not chosen:
+        choice = await call(CHOOSE_TASK, edition.chooser(mode, exclude), 1.0, schema=_choice_schema(exclude))
+        chosen = choice["mask"]
+        if on_choice:
+            on_choice(chosen)
+    if studio:
+        studio.turn.update(disposition=chosen, dispositionName=MOODS[chosen][0])
+    result = await call(task, edition.sections(mode, disposition=chosen), edition.temperature(mode, MASK, 0.85))
+    return {**result, "mask": chosen}
 
 
 if __name__ == "__main__":

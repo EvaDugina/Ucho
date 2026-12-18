@@ -269,13 +269,14 @@ function copyMessage(text, label) {
 function renderTurn(turn) {
   const node = element("article", "turn");
   node.id = "turn-" + turn.id;
-  node.append(element("div", "user-text", turn.input), copyMessage(turn.input, "Скопировать своё сообщение"));
+  if (!turn.variant) node.append(element("div", "user-text", turn.input), copyMessage(turn.input, "Скопировать своё сообщение"));
   const tools = turn.steps.length ? actions(turn, {chat: studio.current.id, turn: turn.id}) : null;
   const speaker = element("div", "speaker");
   speaker.append(element("b", "", "Лиза"));
   if (turn.steps.length) {
     const voice = turn.voice || turn.mask;
     const meta = [studio.models[turn.model], turn.voiceName || (voice && voice[0].toUpperCase() + voice.slice(1))].filter(Boolean);
+    if (turn.dispositionName) meta.push(turn.dispositionName);
     speaker.append(element("small", "", meta.join(" · ")));
   }
   node.append(speaker);
@@ -295,7 +296,7 @@ function renderTurn(turn) {
     node.append(answer);
     if (message.text) {
       const copy = copyMessage(message.text, "Скопировать ответ Лизы");
-      if (tools && turn.status === "готово" && message === turn.messages.at(-1) && !message.buttons) tools.prepend(copy);
+      if (tools && turn.status === "готово" && message === turn.messages.at(-1)) tools.prepend(copy);
       else node.append(copy);
     }
     if (message.buttons) {

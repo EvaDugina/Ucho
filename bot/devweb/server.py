@@ -221,7 +221,14 @@ class Studio:
         data = await body(request)
         chat = self.chat(request)
         if self.single and "menu" in data:
-            raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
+            menu = data["menu"]
+            if (data.get("value") != apples.ANOTHER or type(menu) is not int
+                    or menu not in chat.menus or chat.tasks):
+                raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
+            source = next(t for t in reversed(chat.turns) if any(m["id"] == menu for m in t["messages"]))
+            turn = chat.submit(self.dispatcher, self.drafts, source["input"], source["model"],
+                               apples.MASK, (menu, apples.ANOTHER))
+            return web.json_response({"turn": turn["id"], "chat": chat.info()}, status=202)
         if "retry" in data:
             number = data["retry"]
             if type(number) is not int or not chat.retry(self.dispatcher, number):
@@ -355,6 +362,13 @@ class Studio:
         if not self.single and data["task"] == "lisa-diary":
             return web.json_response({"Личность Лизы": edition.prompts["core/lisa.md"],
                                       "Дневник Лизы": edition.lisa_diary.prompt()})
+        if self.single:
+            if data["task"] not in apples.MODES:
+                raise ValueError("Выберите режим Лизы.")
+            if data.get("chooser"):
+                return web.json_response(edition.chooser(data["task"]))
+            return web.json_response(edition.sections(data["task"], data["mask"],
+                                                      disposition=data.get("disposition", "plain")))
         return web.json_response(edition.sections(data["task"], data["mask"]))
 
     async def publication(self, request):
