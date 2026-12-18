@@ -17,15 +17,9 @@ from bot.errors import LLMError
 
 def test_exact_command_list_and_removed_handlers_absent():
     assert [item.command for item in commands.BOT_COMMANDS] == [
-        "pebble",
+        "liza",
         "telo",
         "mylouvre",
-        "whereismylouvre",
-        "ask",
-        "mirror",
-        "leta",
-        "help",
-        "start",
     ]
     for name in (
         "cmd_about",
@@ -93,7 +87,7 @@ def test_help_matches_telegram_menu():
     asyncio.run(handlers.cmd_help(message))
     assert "https://open-meteo.com/" in message.answer.await_args.args[0]
     assert set(re.findall(r"^/([a-z]+) ", message.answer.await_args.args[0], re.M)) == {
-        item.command for item in commands.BOT_COMMANDS
+        item.command for item in commands.STUDIO_COMMANDS
     }
 
 

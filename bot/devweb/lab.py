@@ -13,9 +13,9 @@ from contextlib import asynccontextmanager
 
 from .. import llm, model_context, session, session_log, userctx, vault
 from ..errors import LLMUnavailable
-from ..services import conversation_service, session_messages
+from ..services import apples, conversation_service, session_messages
 from ..services.answer_service import apply_processed
-from ..voice_config import TRAITS, Edition
+from ..voice_config import TRAITS
 from .chat import Chat
 from .generation import Experiment, Prepared, analysis_file
 from .scenarios import CASES
@@ -35,7 +35,7 @@ def choice(drafts, item):
     if item.get("traits"):
         data = snap.edition.model_dump()
         data["traits"] = {key: item["traits"].get(key) for key in TRAITS}
-        snap.edition = Edition.model_validate(data)
+        snap.edition = drafts.edition_type.model_validate(data)
     return snap, {"model": item["model"], "revision": snap.revision, "mask": mask,
                   "voiceName": snap.edition.masks[mask].name, "temperature": temp,
                   "traits": snap.edition.traits}
@@ -87,6 +87,10 @@ async def prepare(case, selection, steps, source=None):
         engine.prepare_only = True
         token = model_context.experiment.set(engine)
         try:
+            if isinstance(snap.edition, apples.AppleEdition):
+                session.start()
+                conversation_service.prepare_probe_answer(case["input"], event_kind="note", message_id=number)
+                await apples.generate("reaction", text=case["input"], form=source.get("form") if source else None)
             if source:
                 files = source["files"]
                 if source.get("before") is not None:
@@ -177,6 +181,10 @@ async def generate(snapshot, selection, turn, notify):
         token = model_context.experiment.set(engine)
         try:
             task = snapshot["task"]
+            if isinstance(snap.edition, apples.AppleEdition):
+                data = await apples.generate("reaction", text=snapshot["text"], form=snapshot.get("form"))
+                turn.update(answer=data["text"], domain="everyday", status="готово", preview="")
+                return
             messages = [{"role": "system", "content": llm._system(task, item["mask"])},
                         *replay_input(snapshot, snap.edition)]
             data = await llm.generate_json(task, messages, .8 if task == "ask" else .5)
@@ -274,6 +282,8 @@ class Job:
                 raise ValueError("Контекст сообщения уже недоступен.")
             self.snapshot = chat.replay(self.source["turn"])
             source = next(t for t in chat.turns if t["id"] == self.source["turn"])
+            if studio.single and not self.snapshot.get("apples"):
+                raise ValueError("Старые ответы доступны только для чтения.")
             if self.snapshot["task"] == "reaction":
                 self.source_key = preparation_key(studio.drafts.snapshot(source["revision"]).edition)
             self.case = {"input": self.snapshot["text"], "task": self.snapshot["task"]}

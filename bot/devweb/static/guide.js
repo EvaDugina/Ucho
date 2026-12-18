@@ -4,21 +4,14 @@ import {parameters} from "./parameters.js";
 
 const all = chapters.flatMap(([,list])=>list);
 const storageKey="yablonnaya-guide";
-const exampleReplies = [
-  ["Solar","Я бы на месте «завтра» уволилась."],
-  ["Lunar","Мне жаль твоего сегодняшнего вечера."],
-  ["Observer","Ты уже назвал это привычкой словом «опять»."],
-  ["Неприкосновенна","Ничего другого я и не ожидала."],
-  ["Завистница","Подумаешь, дела. Меня интересует, куда ты дел целое сегодня."],
-  ["Коллекционерша","У меня таких «завтра» три зала. Проходи."],
-];
+const exampleReplies = [["Лиза в яблоках","Как я рада, что у тебя столько завтра."]];
 const paragraph = text=>el("p","",text);
 const line = (key,value)=>group("guide-line",el("b","",key),paragraph(value));
 const display = v=>Array.isArray(v) ? v.join(" · ") : String(v);
 function usageTable(label, rows) {
   const table = el("table","guide-usage");
   const head = table.createTHead().insertRow();
-  for (const text of [label,"Реакция","/ask"]) head.append(el("th","",text));
+  for (const text of [label,"Реакция","/liza"]) head.append(el("th","",text));
   const body = table.createTBody();
   for (const [name,reaction,ask,explanation] of rows) {
     const row = body.insertRow();
@@ -45,7 +38,7 @@ function usageTable(label, rows) {
   return table;
 }
 
-const tasks = ["reaction","ask"];
+const tasks = ["reaction","free"];
 function speechValue(mask,task,rule) {
   const d = ui.data;
   if (!d.maskUsage[mask][task]) return "Недоступно";
@@ -62,7 +55,8 @@ function maskUsage(key, m) {
   const rows = [
     ["Температура", ...values(task=>usage[task].temperature + (m.temperature == null ? " · шаг" : " · маска")),
       maskFields["Температура"]],
-    ["Число примеров", ...values(task=>task==="reaction" && d.reaction_options?.examples===false ? "Выключены" :
+    ["Эталонные реплики", ...values(()=>103)],
+    ["Дополнительные примеры", ...values(task=>task==="reaction" && d.reaction_options?.examples===false ? "Выключены" :
       d.examples.filter(x=>x.mask===key && x.task===task).length),
       maskFields["Эталонные примеры"]],
   ];
@@ -118,11 +112,11 @@ function live(id) {
   }
   if(id==="masks"){
     box.append(title("Что получит модель в версии v"+d.revision),
-      note("Открой маску для сравнения реакции с /ask. В таблицах указаны значения сохранённой версии без временных настроек эксперимента."));
+      note("Здесь показаны настройки реакций и самостоятельных записей. В запрос всегда входят 103 исходных образца."));
     for (const [key,m] of Object.entries(d.masks)) {
       const status = m.archived ? "в архиве" : !m.active ? "выключена" : m.auto ? "автовыбор" : "вручную";
       box.append(details(m.name+" · "+status,paragraph(m.description),
-        manualReaction(key) ? note("Только для реакций, выбор вручную.") : line("Условия автовыбора",m.rules||"Не заданы"),maskUsage(key,m),
+        manualReaction(key) ? note("Единый голос для всех записей.") : line("Условия автовыбора",m.rules||"Не заданы"),maskUsage(key,m),
         details("Промпт маски",pre(m.text), ...Object.entries(d.maskFacets[key] || {})
           .filter(([id])=>m.facets[id]).map(([,f])=>line(f.name,f.text+"\n\n"+f.example)))));
     }

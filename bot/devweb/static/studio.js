@@ -50,12 +50,12 @@ export async function page(name, opts = {}) {
       area.dispatchEvent(new Event("input")); area.focus();
       ui.dirty = true;
     }
-    body.append(note("Общие правила для реакций и /ask. Пустое поле снимает общее правило. Значение маски имеет приоритет."), editor);
+    body.append(note("Общие правила для реакций и самостоятельных записей. Значение маски имеет приоритет."), editor);
   } else {
     const lisa=input(config.prompts["core/lisa.md"],"","area");
     lisa.className="large"; lisa.required=true;
     lisa.oninput=()=>{config.prompts["core/lisa.md"]=lisa.value;};
-    body.append(note("Общие черты Лизы для всех масок. Среднее положение сохраняет исходную манеру."),
+    body.append(note("Черты Лизы. Среднее положение сохраняет исходную манеру."),
       scales(config.traits, () => {ui.dirty = true;}),
       advanced("Системный промпт",field("Личность Лизы",lisa)));
   }
@@ -78,9 +78,9 @@ export async function page(name, opts = {}) {
     }, "link")));
 }
 
-export async function preview(data, key="lunar", task="reaction") {
+export async function preview(data, key="apples", task="reaction") {
   if(!$("page").hidden) validate($("content"));
-  const mask = select(masks(data,task), key), mode = select({reaction:"Реакция", ask:"/ask"}, task);
+  const mask = select(masks(data,task), key), mode = select({reaction:"Реакция", free:"/liza", weather:"/telo"}, task);
   const output = group("");
   let request = 0;
   const render = async () => {
@@ -156,28 +156,24 @@ function facetControls(mask, catalog, article="masks") {
   return box;
 }
 
-function maskEditor(body, config, key="solar", task="reaction") {
+function referenceExamples(config) {
+  const corpus = config.prompts["apples/examples.txt"].trim();
+  const sections = corpus.split(/^## /m).filter(Boolean).map(part => {
+    const [heading, ...entries] = part.trim().split(/\n\n+/);
+    return details(heading + " · " + entries.length, pre(entries.join("\n\n")));
+  });
+  return details("103 эталонные реплики", ...sections);
+}
+
+function maskEditor(body, config, key="apples", task="reaction") {
   const tabs = row(), editor = group("mask-editor");
   function open(id) {
     if (!ui.canLeave()) return;
     page("masks",{key:id,task});
   }
-  function create(copy) {
-    const fresh = "m_" + identifier().slice(0, 12);
-    config.masks[fresh] = {...(copy ? structuredClone(config.masks[key]) : {text:"", speech:{}, rules:"", description:"",temperature:null}),
-      name:copy ? config.masks[key].name + " · копия" : "", active:true, auto:false, archived:false};
-    if (copy) {
-      config.masks[fresh].facets = {};
-      const examples = config.examples.filter(x => x.mask === key);
-      config.examples.push(...examples.map(x => ({...x, mask:fresh, id:identifier()})));
-    }
-    ui.dirty = true;
-    maskEditor(body, config, fresh);
-  }
   for (const [k,m] of Object.entries(config.masks)) {
     tabs.append(button((m.archived ? "Архив · " : "") + (m.name || "Новая"), () => open(k), k === key ? "primary" : "button"));
   }
-  tabs.append(button("+ Создать", () => {if (ui.canLeave()) create(false);}, "link"));
   const m = config.masks[key];
   const onlyReaction = manualReaction(key);
   if (onlyReaction) task="reaction";
@@ -186,8 +182,7 @@ function maskEditor(body, config, key="solar", task="reaction") {
     temp = input(m.temperature,"Из настроек шага","number");
   text.className = "large";
   // Редактируем выразительный абзац самой инструкции, сохраняя единый текст в обоих редакторах.
-  const starts = {solar:"Твой тон", lunar:"Сочетай", observer:"Говори на «ты»", untouchable:"Говори коротко",
-    envy:"Говори от себя",collector:"Говори коротко"};
+  const starts = {apples:"О человеческих чувствах"};
   const tone=input("", "Коротко опиши тон и ритм ответа","area");
   let section;
   function readTone(){
@@ -216,7 +211,7 @@ function maskEditor(body, config, key="solar", task="reaction") {
   const [scopeLabel,scope]=checkbox("Только для обычной реакции",m.reaction_length_only);
   const [activeLabel,active] = checkbox("Активна",m.active);
   const [autoLabel,auto] = checkbox("Автовыбор",m.auto);
-  active.disabled = key === "lunar" || m.archived;
+  active.disabled = true;
   const sync = () => {
     Object.assign(m,{name:name.value.trim(), description:desc.value, rules:rules.value, active:active.checked, reaction_length_only:scope.checked,
       temperature:temp.value === "" ? null : Number(temp.value), auto:auto.checked});
@@ -257,15 +252,12 @@ function maskEditor(body, config, key="solar", task="reaction") {
   });
   const compare = button("Сравнить",async () => {
     if (ui.dirty) await persist();
-    await ui.go("arena",{mask:key,mode:"masks",task});
+    await ui.go("arena",{mask:key,mode:"models",task});
   });
-  const tools = row(button("Сохранить", persist, "primary"),showPreview,chat,compare,
-    button("Дублировать", () => { sync(); create(true); }, "link"));
-  if (key !== "lunar") tools.append(button(m.archived ? "Вернуть из архива" : "В архив", async () => {
-    m.archived = !m.archived; active.checked = !m.archived; auto.checked = rules.required = false; await persist();
-  }, "link"));
+  const tools = row(button("Сохранить", persist, "primary"),showPreview,chat,compare);
   if (ui.data.defaultMasks[key]) tools.append(button("Исходная маска", () => {
     config.masks[key] = structuredClone(ui.data.defaultMasks[key]);
+    maskText(config,key,config.masks[key].text);
     ui.dirty = true; maskEditor(body,config,key,task);
   },"link"));
   for (const node of [name,desc,text,rules,temp,active,auto,scope]) node.addEventListener("input",sync);
@@ -286,7 +278,7 @@ function maskEditor(body, config, key="solar", task="reaction") {
   const composition=button("Изменить состав запроса",()=>ui.go("composition"),"link");
   const facets=ui.data.maskFacets[key] ? facetControls(m,ui.data.maskFacets[key]) : null;
   const speech=speechEditor(m.speech,key), speechTitle=title("Свои речевые привычки");
-  const limitNote=note(""), exampleBox=details("Эталонные примеры",examples,addExample);
+  const limitNote=note(""), exampleBox=details("Дополнительные примеры",examples,addExample);
   const autoNote=note("");
   // Переключение действия меняет доступность полей, сохраняя их значения и несохранённые правки.
   function refresh() {
@@ -299,7 +291,7 @@ function maskEditor(body, config, key="solar", task="reaction") {
     const disabled=[];
     if (!onlyReaction && !automatic) disabled.push("автовыбор");
     if (!speechOn) disabled.push("речевые привычки");
-    if (!examplesOn) disabled.push("эталонные примеры");
+    if (!examplesOn) disabled.push("дополнительные примеры");
     status.textContent=m.archived ? "Маска в архиве. Верни её из архива, чтобы изменить настройки." :
       off ? "Маска выключена. Включи «Активна», чтобы изменить настройки." :
       disabled.length ? "Отключено · "+disabled.join(", ") : "";
@@ -320,16 +312,15 @@ function maskEditor(body, config, key="solar", task="reaction") {
       n.disabled=scope.disabled || (limited && ["minimum","maximum"].includes(n.name));
     }
     addExample.disabled=off || !examplesOn;
-    exampleBox.querySelector("summary").textContent="Эталонные примеры"+(addExample.disabled ? " · выключены" : "");
+    exampleBox.querySelector("summary").textContent="Дополнительные примеры"+(addExample.disabled ? " · выключены" : "");
     renderExamples();
   }
   for (const n of [active,auto,scope]) n.addEventListener("input",refresh);
   refresh();
-  editor.append(group("mask-state",group("spread",onlyReaction ? note("Только для реакций · ручной выбор") : mode,activeLabel),
-    ...(key==="lunar" ? [note("Lunar служит резервной маской. Она всегда активна и доступна для автовыбора.")] : []),
+  editor.append(group("mask-state",group("spread",onlyReaction ? note("Реакции и самостоятельные записи") : mode,activeLabel),
     group("mask-hint",status,composition)),
     field("Название",name),field("Описание",desc),note("Название и описание видны в студии. В промпт маски они не входят."),
-    field("Манера речи",tone));
+    field("Манера речи",tone), referenceExamples(config));
   if (facets) editor.append(facets);
   editor.append(advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),onlyReaction ? null : autoLabel),
       ...(onlyReaction ? [] : [field("Условия автовыбора",rules),autoNote]),field("Промпт маски",text),
@@ -362,7 +353,7 @@ async function history(body) {
   const reload = () => page("versions");
   const restore = async id => {
     const result = await ui.api("versions/" + id);
-    const path = select({"":"Вся конфигурация", lisa_diary:"Дневник Лизы", ...ui.data.labels});
+    const path = select({"":"Вся конфигурация", ...ui.data.labels});
     modal("Восстановить v" + id, field("Компонент",path),note("Будет создана новая версия. История сохранится."),
       button("Восстановить",async () => {
         const game = ui.data.manualReactions.find(key=>path.value==="masks/lisa-"+key+".md");
@@ -408,13 +399,12 @@ async function history(body) {
 async function publication(body) {
   const preview = await ui.api("publication");
   const data = preview.edition, report = preview.report;
-  body.append(note("Версия v" + ui.data.revision + " будет записана в prompts/published/voice.json. Telegram получит её после следующего деплоя через Git."),
-    note("Настройки состава реакции для студии в публикацию не входят."),
+  body.append(note("Версия v" + ui.data.revision + " будет записана в prompts/published/apples.json. Telegram получит её после следующего деплоя через Git."),
     note("Анализ настроения " + (data.mood_enabled ? "включён" : "выключен") +
       " · Речевые привычки " + (data.speech_enabled ? "включены" : "выключены")),
     title("Последняя проверка"),note(report ? report.status + " · пройдено " + report.passed + " из " + report.total : "Для этой версии ещё нет отчёта."),
     title("Изменения относительно проекта"), versionDiff(preview.diff),
-    title("Эталонные примеры · " + data.examples.length));
+    referenceExamples(data),title("Дополнительные примеры · " + data.examples.length));
   for (const ex of data.examples) body.append(group("entry",note(data.masks[ex.mask].name + " · " + ex.input),el("p","answer",ex.answer)));
   body.append(row(button("Посмотреть JSON",()=>modal("Файл публикации",pre(data)))));
   if (!preview.diff) return;

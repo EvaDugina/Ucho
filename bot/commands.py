@@ -10,11 +10,12 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.types import BotCommand, BotCommandScopeChat
 
-from .config import OWNER_TELEGRAM_ID, TELEGRAM_MINIMAL
+from .config import OWNER_TELEGRAM_ID
 
 log = logging.getLogger(__name__)
 MENU_NETWORK_ERRORS = (ConnectionError, TimeoutError, TelegramNetworkError, TelegramServerError)
 
+# Совместимость с архивным редактором. Меню действующего бота ниже.
 STUDIO_COMMANDS = [
     BotCommand(command="pebble", description="Бросить камень"),
     BotCommand(command="telo", description="Получить миниатюру Лизы"),
@@ -28,12 +29,11 @@ STUDIO_COMMANDS = [
 ]
 
 
-MINIMAL_COMMANDS = [
-    BotCommand(command="cleancontext", description="Начать разговор с чистого листа"),
-    BotCommand(command="dnevnik", description="Прочитать дневник Лизы"),
-    BotCommand(command="collection", description="Посмотреть коллекцию Лизы"),
+BOT_COMMANDS = [
+    BotCommand(command="liza", description="Свободная запись Лизы"),
+    BotCommand(command="telo", description="Запись по погоде"),
+    BotCommand(command="mylouvre", description="Выбрать место на карте"),
 ]
-BOT_COMMANDS = MINIMAL_COMMANDS if TELEGRAM_MINIMAL else STUDIO_COMMANDS
 
 
 async def set_owner_commands(bot: Bot) -> None:

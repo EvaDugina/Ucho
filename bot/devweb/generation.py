@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import re
 import time
 import zlib
@@ -13,6 +14,7 @@ from .. import request_runtime, userctx
 from ..config import LLM_PROVIDER_NAME
 from ..errors import LLMUnavailable
 from ..llm_schema import Completion
+from ..services import apples
 from ..voice_config import STEPS
 from .diagnostics import check
 from .provider import failure
@@ -26,7 +28,8 @@ def preview(task, raw):
         data = from_json(raw.encode(), partial_mode="trailing-strings")
     except ValueError:
         return ""
-    value = data.get("question" if task == "ask" else "reaction") if isinstance(data, dict) else None
+    field = "text" if task.startswith("lisa_") else "question" if task == "ask" else "reaction"
+    value = data.get(field) if isinstance(data, dict) else None
     if not isinstance(value, str):
         return ""
     if task == "ask":
@@ -79,6 +82,10 @@ class Experiment:
         self.before = None
         self.context = None
         self.exhibit = None
+        self.apple_mode = None
+        self.apple_form = None
+        self.apple_sections = None
+        self.point = getattr(drafts, "point", None)
 
     def before_analysis(self, context):
         # Для другого состава запроса возвращаем только изменяемую часть снимка
@@ -116,11 +123,14 @@ class Experiment:
         step = self.turn["steps"][-1]
         # Дневник и промежуточные разборы не дублируем в технической трассировке.
         step.update(status="готово", result="Данные дневника скрыты." if self.mirror else data)
-        if task in {"ask", "reaction"}:
+        if self.apple_mode or task in {"ask", "reaction"}:
             if task == "reaction" and self.voice == "collector" and not self.replay:
                 self.exhibit = data.get("exhibit")
-            final = data["question" if task == "ask" else "reaction"]
+            final = data["text" if self.apple_mode else "question" if task == "ask" else "reaction"]
             step["final"] = final
+            if self.apple_mode:
+                task = self.apple_mode
+                self.turn.update(mood=data["mood"], form=data.get("form"))
             rules = self.edition.speech_rules(task, self.voice)
             try:
                 checks = check(final, task, rules)
@@ -134,34 +144,44 @@ class Experiment:
         request_runtime.check()
         if self.unavailable:
             raise self.unavailable
-        temperature = self.edition.temperature(task, self.voice, default_temperature)
-        speaking = task in {"reaction", "ask"}
+        mode = self.apple_mode or task
+        temperature = self.edition.temperature(mode, self.voice, default_temperature)
+        speaking = mode in {"reaction", "ask"}
         if task == "miniature":
             self.turn["voiceName"] = "Миниатюра"
         if speaking:
-            self.turn.update(voice=self.voice, task=task, voiceName=self.edition.masks[self.voice].name)
+            self.turn.update(voice=self.voice, task=mode, voiceName=self.edition.masks[self.voice].name)
             if self.override is not None:
                 temperature = self.override
             if not self.replay:
                 # Снимок остаётся на сервере. Будущая ветка не увидит более поздние записи.
                 self.chat.replays[self.turn["id"]] = {
-                    "task": task, "messages": messages[1:], "domain": self.domain, "deltas": self.deltas,
+                    "task": mode, "messages": messages[1:], "domain": self.domain, "deltas": self.deltas,
                     "files": snapshot_files(), "text": self.turn["input"], "number": self.turn["id"],
                     "before": self.before, "context": self.context,
                 }
+                if self.apple_mode:
+                    self.chat.replays[self.turn["id"]].update(
+                        text=json.loads(messages[1]["content"])["message"], form=self.apple_form,
+                        apples=True,
+                    )
                 if self.prepare_only:
                     raise Prepared()
+        elif self.apple_mode:
+            self.turn.update(voice=self.voice, voiceName=self.edition.masks[self.voice].name)
         system = messages[0]["content"]
         step = {
-            "label": PRIVATE_STEPS[task] if task in PRIVATE_STEPS else STEPS[task][0],
+            "label": apples.STEPS[mode][0] if self.apple_mode else PRIVATE_STEPS[task] if task in PRIVATE_STEPS else STEPS[task][0],
             "status": "выполняется", "model": self.model,
             "provider": LLM_PROVIDER_NAME if client is not None else None,
             "revision": self.revision, "prompt_hash": hashlib.sha256(system.encode()).hexdigest()[:8],
             "temperature": temperature, "system": system,
             "input": "Данные дневника скрыты." if self.mirror else messages[1:],
         }
-        step["task"] = task
-        if speaking:
+        step["task"] = mode
+        if self.apple_mode:
+            step["sections"] = self.apple_sections
+        elif speaking:
             step["sections"] = self.edition.sections(task, self.voice)
         self.turn["steps"].append(step)
         # Raw и ожидающее событие должны пережить остановку между вызовами провайдера.
@@ -208,7 +228,7 @@ class Experiment:
         except LLMUnavailable:
             raise
         except Exception as exc:
-            if task in {"ask", "reaction"} and self.turn["preview"]:
+            if speaking and self.turn["preview"]:
                 self.turn["partial"] = self.turn["preview"]
                 self.turn["preview"] = ""
             category, detail = failure(exc)

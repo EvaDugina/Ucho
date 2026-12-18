@@ -149,6 +149,8 @@ button.link:hover{text-decoration:underline}
 #phone-code{font:24px monospace;letter-spacing:.16em;border:1px solid var(--line);padding:10px;border-radius:8px;max-width:100%;width:270px;margin-bottom:16px}
 #login-error{color:#964231}
 #inside .phone-qr{display:block;width:min(265px,100%);margin:auto}
+#inside .garden-map{height:clamp(230px,42dvh,460px);border:1px solid var(--line);border-radius:12px;isolation:isolate;z-index:0}
+#inside .garden-map img{max-width:none}
 #inside .phone-pin{font:28px monospace;letter-spacing:.15em;margin:8px 0}
 @media(max-width:550px){
   #devices{gap:10px}

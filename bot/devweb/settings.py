@@ -11,7 +11,6 @@ from types import SimpleNamespace
 from .. import game_traits
 from ..atomic import atomic_write_json
 from ..voice_config import (
-    BUILTINS,
     EXTRA_FILES,
     GROUPS,
     MANUAL_REACTIONS,
@@ -47,22 +46,27 @@ def compare(left, right):
 
 
 def set_prompt(data, name, text):
-    if not isinstance(name, str) or name not in PROMPTS:
+    if not isinstance(name, str) or name not in data["prompts"]:
         raise ValueError("Выберите промпт из каталога.")
     if not isinstance(text, str) or not text.strip() or len(text) > 100_000:
         raise ValueError("Введите текст промпта длиной до 100 000 символов.")
     text = text.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n") + "\n"
     data["prompts"][name] = text
-    for key in BUILTINS:
+    for key in data["masks"]:
         if name == f"masks/lisa-{key}.md":
             data["masks"][key]["text"] = text
 
 
 class Drafts:
+    edition_type = Edition
+    baseline = staticmethod(baseline)
+    steps = STEPS
+    labels = PROMPTS
+
     def __init__(self, path: Path, publication=None):
         self.path = path
         self.publication = publication or path.parent / "published" / PUBLICATION.name
-        self.base = baseline().prompts
+        self.base = self.baseline().prompts
         self.db = sqlite3.connect(path.with_suffix(".sqlite3"))
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
@@ -72,6 +76,10 @@ class Drafts:
         CREATE TABLE IF NOT EXISTS records (
           id INTEGER PRIMARY KEY, kind TEXT NOT NULL, data TEXT NOT NULL, created TEXT DEFAULT CURRENT_TIMESTAMP);
         """)
+        self.initialize()
+
+    def initialize(self):
+        path = self.path
         row = self.db.execute("SELECT * FROM versions ORDER BY id DESC LIMIT 1").fetchone()
         if row:
             self.edition = Edition.model_validate_json(row["data"])
@@ -115,10 +123,10 @@ class Drafts:
         row = self.db.execute("SELECT data FROM versions WHERE id=?", (revision,)).fetchone()
         if not row:
             raise ValueError("Версия не найдена.")
-        return SimpleNamespace(edition=Edition.model_validate_json(row[0]), revision=int(revision))
+        return SimpleNamespace(edition=self.edition_type.model_validate_json(row[0]), revision=int(revision))
 
     def commit(self, data, name="", comment="", *, migration=False):
-        edition = Edition.model_validate(data)
+        edition = self.edition_type.model_validate(data)
         raw = edition.model_dump_json()
         if len(raw.encode()) > 3_000_000:
             raise ValueError("Размер версии больше 3 МБ.")
@@ -141,10 +149,10 @@ class Drafts:
 
     def prompt_history(self, name):
         versions = []
-        step = next((k for k, (_, path, _) in STEPS.items() if path == name), None)
+        step = next((k for k, (_, path, _) in self.steps.items() if path == name), None)
         previous = None
         for row in self.db.execute("SELECT * FROM versions ORDER BY id"):
-            data = Edition.model_validate_json(row["data"]).model_dump()
+            data = self.edition_type.model_validate_json(row["data"]).model_dump()
             content = (data["prompts"][name], data["temperatures"].get(step))
             if content != previous:
                 versions.append({"id": row["id"], "name": row["name"], "created": row["created"],
@@ -157,7 +165,7 @@ class Drafts:
         edition = self.edition
         local = edition.speech_overrides(task, key)
         return {
-            "temperature": edition.temperature(task, key, STEPS[task][2]),
+            "temperature": edition.temperature(task, key, self.steps[task][2]),
             "speech": {k: "mask" if k in local else "common"
                        for k in edition.speech_rules(task, key)},
         }
@@ -190,15 +198,15 @@ class Drafts:
         new = self.data
         name = data.get("path")
         set_prompt(new, name, data.get("text"))
-        step = next((key for key, (_, path, _) in STEPS.items() if path == name), None)
+        step = next((key for key, (_, path, _) in self.steps.items() if path == name), None)
         if step:
             temp = data.get("temperature")
             if type(temp) not in (int, float) or not 0 <= temp <= 2:
                 raise ValueError("Температура должна быть числом от 0 до 2.")
             new["temperatures"].pop(step, None)
-            if temp != STEPS[step][2]:
+            if temp != self.steps[step][2]:
                 new["temperatures"][step] = temp
-        self.commit(new, PROMPTS[name])
+        self.commit(new, self.labels[name])
 
     def preview(self):
         project = self.project()

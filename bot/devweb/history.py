@@ -12,6 +12,7 @@ from pathlib import Path
 from aiogram.types import Update
 
 from .. import session, userctx
+from ..services import apples
 from .chat import RETENTION_MS, Chat, now_ms
 from .generation import Experiment
 
@@ -194,6 +195,20 @@ class History:
                     chat.reaction_mask = turn["mask"]
                 if replay:
                     chat.replays[number] = None
+            if isinstance(drafts.edition, apples.AppleEdition):
+                chat.reaction_mask = apples.MASK
+                chat.diary_enabled = False
+                for turn in chat.turns:
+                    if turn.get("mask") != apples.MASK:
+                        turn.pop("task", None)
+                        turn.pop("retryable", None)
+                        chat.replays.pop(turn["id"], None)
+                        for message in turn["messages"]:
+                            chat.menus.pop(message["id"], None)
+                            message.pop("buttons", None)
+                if not chat.turns or chat.turns[-1].get("mask") != apples.MASK:
+                    yield chat
+                    continue
             if chat.reaction_mask and chat.reaction_mask not in drafts.edition.available():
                 chat.reaction_mask = None
             if retry := state.get("retry"):
@@ -212,6 +227,7 @@ class History:
                     continue
                 old = Experiment(chat, turn, settings, turn["mask"],
                                  mirror=retry["mirror"])
+                old.point = getattr(drafts, "point", None)
                 old.retry_prepared, old.saved_mood = retry["prepared"], retry["mood"]
                 chat.last_failure = update, old
             yield chat

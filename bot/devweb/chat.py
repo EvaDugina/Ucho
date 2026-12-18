@@ -17,6 +17,7 @@ from aiogram.types import Message, Update, User
 
 from .. import model_context, session, userctx, vault
 from ..config import TELEGRAM_BOT_TOKEN
+from ..services import apples
 from .generation import Experiment
 from .settings import DEFAULT_MODEL
 
@@ -42,7 +43,7 @@ class LocalTransport(BaseSession):
         name = method.__api_method__
         if name == "getMe":
             return User(id=bot.id, is_bot=True, first_name="Яблонная", username="yablonnaya_web_bot")
-        if name == "deleteMessage":
+        if name in {"deleteMessage", "editMessageReplyMarkup"}:
             chat.remove_output(method.message_id)
             return True
         if name == "answerCallbackQuery":
@@ -193,7 +194,9 @@ class Chat:
             update = Update(update_id=number, message=message)
         # В черновике браузера и открытом меню может остаться голос только для записей.
         # Вопрос тогда получает штатный автовыбор, закреплённую маску чата сохраняем.
-        if (button or command == "/ask") and mask not in drafts.edition.available(task="ask"):
+        if isinstance(drafts.edition, apples.AppleEdition):
+            mask = self.reaction_mask = apples.MASK
+        elif (button or command == "/ask") and mask not in drafts.edition.available(task="ask"):
             mask = None
         turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
                 "preview": "", "messages": [], "steps": []}
@@ -233,6 +236,7 @@ class Chat:
         turn.pop("partial", None)
         snapshot = SimpleNamespace(edition=old.edition, revision=old.revision)
         active = Experiment(self, turn, snapshot, old.mask, mirror=old.mirror)
+        active.point = old.point
         active.is_retry = True
         active.retry_prepared = old.retry_prepared
         active.saved_mood = old.saved_mood
@@ -256,7 +260,7 @@ class Chat:
             if turn["status"] == "выполняется":
                 turn["status"] = "готово"
             current = session.get()
-            if current and turn["messages"] and any(s["label"] in {"Вопрос Лизы", "Реакция Лизы"}
+            if not active.apple_mode and current and turn["messages"] and any(s["label"] in {"Вопрос Лизы", "Реакция Лизы"}
                                                     and s["status"] == "готово" for s in turn["steps"]):
                 turn["voice"] = current.voice_mask
         except asyncio.CancelledError:

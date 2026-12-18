@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
   <title>Яблонная — чат с Лизой</title>
+  <link rel="stylesheet" href="/leaflet/leaflet.css"><script src="/leaflet/leaflet.js" defer></script>
   <link rel="stylesheet" href="/app.css"><link rel="stylesheet" href="/studio.css"><link rel="stylesheet" href="/guide.css">
   <link rel="stylesheet" href="/prompt-map.css"><link rel="stylesheet" href="/books.css"><script type="module" src="/app.js"></script>
 </head>
@@ -16,7 +17,6 @@
       <h2>Личность</h2>
       <button data-panel="character"><svg class="icon"><use href="/icons.svg#heart"></use></svg>Характер</button>
       <button data-panel="masks"><svg class="icon"><use href="/icons.svg#mask"></use></svg>Маски</button>
-      <button data-panel="diary"><svg class="icon"><use href="/icons.svg#notebook"></use></svg>Дневник Лизы</button>
       <button data-panel="speech"><svg class="icon"><use href="/icons.svg#chat"></use></svg>Речевые привычки</button>
       <button data-panel="composition"><svg class="icon"><use href="/icons.svg#flow"></use></svg>Состав запроса</button>
       <button data-panel="editor" id="open-editor"><svg class="icon"><use href="/icons.svg#sliders"></use></svg>Промпты</button>
@@ -81,9 +81,9 @@
         </form>
         <p id="provider-status" class="provider-status" hidden>Для ответов модели укажи <code>OPENROUTER_API_KEY</code> или <code>AITUNNEL_API_KEY</code> в <code>.env</code>. Локальные команды и редактор уже доступны.</p>
         <div class="quick">
-          <button data-command="/ask"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ask"></use></svg><span>Задать вопрос</span><code>/ask</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
+          <button data-command="/liza"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ask"></use></svg><span>Свободная запись</span><code>/liza</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
           <button data-command="/telo"><svg class="icon" aria-hidden="true"><use href="/icons.svg#miniature"></use></svg><span>Как себя чувствует Сад?</span><code>/telo</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
-<button data-command="/mirror"><svg class="icon" aria-hidden="true"><use href="/icons.svg#mirror"></use></svg><span>Посмотреть в зеркало</span><code>/mirror</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
+          <button data-command="/mylouvre"><svg class="icon" aria-hidden="true"><use href="/icons.svg#mirror"></use></svg><span>Выбрать место на карте</span><code>/mylouvre</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
         </div>
       </div>
     </section>

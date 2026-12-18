@@ -28,16 +28,16 @@ def main():
     _check_vault()
     from aiohttp import web
 
-    from ..voice_config import PUBLICATION
+    from ..services.apples import PUBLICATION
+    from .apples import create_app
     from .devices import LAN_PORT, wifi_address
-    from .server import create_app
 
     wifi = wifi_address(os.environ.get("UCHO_WEB_LAN_IP"))
     key = secrets.token_urlsafe(32)
     KEY_FILE.write_text(key)
     KEY_FILE.chmod(0o600)
-    app = create_app(key, Path("/drafts/settings.json"), PUBLICATION, wifi=wifi,
-                     history_path=Path("/history/chats.sqlite3"))
+    app = create_app(key, Path("/history/apples"), wifi=wifi,
+                     history_path=Path("/history/chats.sqlite3"), publication=PUBLICATION)
     extra = socket.create_server(("0.0.0.0", LAN_PORT)) if wifi else None
     web.run_app(app, host="0.0.0.0", port=8080, sock=extra, access_log=None, print=None)
 

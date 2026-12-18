@@ -10,20 +10,14 @@ import pytest
 from bot import config
 
 
-def test_default_telegram_menu_scheduler_and_voices():
+def test_default_telegram_menu_scheduler_and_lisa():
     subprocess.run([sys.executable, "-c", """
-from bot import commands, config, model_context, voice
-assert [c.command for c in commands.BOT_COMMANDS] == ["cleancontext", "dnevnik", "collection"]
+from bot import commands, config
+from bot.services import apples
+assert [c.command for c in commands.BOT_COMMANDS] == ["liza", "telo", "mylouvre"]
 assert config.BACKUP_ENABLED and not config.BACKGROUND_JOBS_ENABLED
-edition = model_context.edition()
-assert list(edition.available(auto=True)) == [
-    "lunar", "monday", "portraitist", "observer", "collector", "envy", "untouchable",
-]
-for key in edition.available():
-    assert key in edition.selector()
-    assert voice.MaskProposal(mask=key, reason="context", evidence="").mask == key
-    assert len(edition.sections("reaction", key)) == 3
-assert not edition.available(task="ask") and "solar" not in edition.selector().lower()
+apples.validate_prompts()
+assert apples.MODES == ("reaction", "free", "weather")
 """], env={"TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "1", "AITUNNEL_API_KEY": "test",
            "BACKGROUND_JOBS_ENABLED": "true"}, check=True)
 

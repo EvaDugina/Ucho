@@ -1,7 +1,7 @@
 import {ui, el, group, title, row, grid, note, details, pre, button, field, input, select, checkbox, advanced, validate,
   modal, close, edition, masks, manualReaction, fillMasks, versions, save, scales} from "./controls.js";
 
-const modes = {reaction:"Реакция",ask:"Вопрос /ask"};
+const modes = {reaction:"Реакция"};
 const labels = ["В характере", "Слишком ИИ", "Банально", "Многословно", "Слишком грубо", "Исправить"];
 const model = id => ui.studio.models[id] || id;
 const post = (path, data) => ui.api(path,"POST",data);
@@ -15,6 +15,7 @@ function inspect(turn, source, shared=[]) {
   const parts = [];
   const stepList = [...shared,...turn.steps];
   const active = stepList.at(-1);
+  if (active?.result?.mood) parts.push(note("Настроение Лизы · " + active.result.mood));
   parts.push(note([model(turn.model),turn.voiceName,"v" + turn.revision].filter(Boolean).join(" · ")));
   if (turn.traits) parts.push(note(Object.entries(ui.data.scales).map(([key,info]) => info[0] + " " + turn.traits[key] + "/5").join(" · ")));
   if (turn.decision) parts.push(details("Решение о маске",pre(turn.decision)));
@@ -114,7 +115,7 @@ function saveCase(turn, done) {
     avoid = input("","По одной фразе на строку","area");
   modal("Новый сценарий",grid(field("Группа",groupName),field("Режим",task,{article:"tests"})),
     field("Сообщение",text,{article:"tests"}),
-    field("Контекст",context),field("Критерий для ручной оценки",expect),field("Нежелательные фразы",avoid),
+    field("Критерий для ручной оценки",expect),field("Нежелательные фразы",avoid),
     button("Сохранить сценарий", async () => {
       await post("library/case",{group:groupName.value || "Мои ситуации",task:task.value,input:text.value,
         context:context.value,expect:expect.value,avoid:avoid.value});
@@ -160,7 +161,7 @@ function configBox(opts, index=0, testing=false) {
   const version = select(versions(),opts.revision ?? ui.data.revision);
   const modelName = select(ui.studio.models,opts.model);
   let task = opts.task || "reaction", current = ui.data;
-  const mask = select(masks(current,task), opts.mask || "lunar");
+  const mask = select(masks(current,task), opts.mask || "apples");
   const temp = input(opts.temperature,"По настройкам","number");
   temp.min=0; temp.max=2; temp.step=.01;
   let traits, active, calls;
@@ -227,7 +228,7 @@ export function forgetArena(id) {
 }
 export async function arena(body, opts={}) {
   const count = select({2:"Два варианта",3:"Три варианта"},2);
-  const preset = select({models:"Модели",masks:"Маски",versions:"Версии",traits:"Характер",temps:"Температуры"},opts.mode);
+  const preset = select({models:"Модели",versions:"Версии",traits:"Характер",temps:"Температуры"},opts.mode);
   const task = select(modes,opts.task);
   const request = input(opts.input || "", "Что скажешь Лизе?", "area");
   request.readOnly = task.disabled = Boolean(opts.source);
@@ -309,8 +310,7 @@ export async function arena(body, opts={}) {
   }
   form.append(row(button(opts.single ? "Повторить ответ" : "Сравнить ответы", start, "primary"),
     opts.source ? button("Другой запрос",()=>ui.go("arena")) : null));
-  body.append(note(opts.source ? "Используется снимок на момент ответа. Изменение состава данных может потребовать новых вызовов анализа. Исходный дневник сохранится." :
-    "Одинаковый состав данных позволяет использовать один анализ. Для разных наборов данных студия готовит отдельные запросы."),form,result);
+  body.append(note("У каждого варианта один голос и одна исходная запись. История чата в запрос не входит."),form,result);
   if (opts.single) await start();
   else if (lastArena && !Object.keys(opts).length) {
     if (lastArena.status === "выполняется") bind(lastArena); else draw(lastArena);
@@ -502,10 +502,6 @@ export async function tests(body) {
     });
   }
   form.append(box.content,row(button("Выбрать все",()=>toggle(true),"link"),button("Снять выбор",()=>toggle(false),"link"),
-    button("Только игровые маски",()=>{
-      for (const {control,data} of selected) control.checked=Boolean(data.game);
-      summary();
-    },"link"),
     button("+ Свой сценарий",()=>saveCase(null,()=>ui.go("tests")),"link")),checklist,
     row(button("Запустить тесты",async ()=>{
       const ids = selected.filter(s=>!s.control.disabled && s.control.checked).map(s=>s.data.id);

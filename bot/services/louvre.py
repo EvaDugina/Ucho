@@ -22,8 +22,9 @@ PETERSBURG = Point(latitude=59.94, longitude=30.31)
 
 
 def garden() -> Point:
-    if model_context.experiment.get() is not None:
-        return PETERSBURG
+    if (active := model_context.experiment.get()) is not None:
+        point = getattr(active, "point", None)
+        return point() if point else PETERSBURG
     try:
         return Point.model_validate_json((userctx.user_root() / "_louvre.json").read_bytes())
     except FileNotFoundError:

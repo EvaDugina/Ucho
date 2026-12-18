@@ -6,6 +6,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import ErrorEvent
 
 from . import backup, llm, recovery, request_runtime, session, session_log, userctx, vault
+from .apple_telegram import restore_reaction, router
 from .commands import setup_commands
 from .config import (
     BACKGROUND_JOBS_ENABLED,
@@ -21,11 +22,10 @@ from .config import (
     VAULT_PATH,
 )
 from .errors import BILLING_MESSAGE
-from .handlers import router
 from .logging_setup import configure_logging
 from .scheduler import start_scheduler
 from .services import waiting_messages
-from .voice_config import published
+from .services.apples import validate_prompts
 
 log = logging.getLogger("ucho.main")
 
@@ -45,7 +45,7 @@ async def main() -> None:
 
 async def run_bot(bot: Bot) -> None:
     configure_logging(LOG_LEVEL)
-    published()
+    validate_prompts()
     # Контекст владельца + структура его данных (на случай свежего вольта).
     userctx.set_user(OWNER_TELEGRAM_ID)
     vault.ensure_layout()
@@ -59,7 +59,7 @@ async def run_bot(bot: Bot) -> None:
             log.info("startup backup complete path=%s files=%s", result.path, result.files)
 
     # Учитываем только незавершённую работу в дневнике владельца.
-    session.restore_all(only_uid=OWNER_TELEGRAM_ID)
+    session.restore_all(only_uid=OWNER_TELEGRAM_ID, restore_voice=False)
     recovery.migrate_queued()
     await waiting_messages.cleanup(bot, OWNER_TELEGRAM_ID)
     try:
@@ -103,7 +103,7 @@ async def run_bot(bot: Bot) -> None:
             with request_runtime.defer():
                 await request_runtime.run(
                     bot, OWNER_TELEGRAM_ID, record["latest"]["id"],
-                    lambda: recovery.process_pending_on_startup(bot, OWNER_TELEGRAM_ID), resume=True,
+                    lambda: restore_reaction(bot), resume=True,
                 )
     else:
         log.info("startup recovery disabled by config")

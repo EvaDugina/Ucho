@@ -13,11 +13,12 @@ from aiogram import Dispatcher
 from aiohttp import web
 from pydantic import ValidationError
 
-from .. import handlers, llm, request_runtime, userctx
-from ..commands import STUDIO_COMMANDS
+from .. import apple_telegram, handlers, llm, request_runtime, userctx
+from ..atomic import atomic_write_json
+from ..commands import BOT_COMMANDS, STUDIO_COMMANDS
 from ..config import DOMAINS, LLM_API_KEY, LLM_PROVIDER_NAME
+from ..services import apples, garden_weather, louvre
 from ..services.session_messages import DOMAIN_LABELS
-from ..voice_config import Edition
 from . import books
 from .chat import DIARY_COMMAND, RETENTION_MS, Chat, now_ms
 from .devices import Devices
@@ -37,13 +38,17 @@ class Studio:
         self.chats = {}
         self.jobs = {}
         self.history = history
+        self.single = isinstance(drafts.edition, apples.AppleEdition)
         if self.history:
+            if self.single:
+                drafts.import_trials(history)
             for chat in self.history.load(drafts):
                 self.register(chat)
-        self.dispatcher = handlers.router.parent_router
+        router = apple_telegram.router if self.single else handlers.router
+        self.dispatcher = router.parent_router
         if self.dispatcher is None:
             self.dispatcher = Dispatcher()
-            self.dispatcher.include_router(handlers.router)
+            self.dispatcher.include_router(router)
 
     def register(self, chat):
         chat.history = self.history
@@ -118,8 +123,17 @@ class Studio:
             "chats": self.list_chats(),
             "masks": {k: m.name for k, m in self.drafts.edition.available().items()},
             "provider": LLM_PROVIDER_NAME, "models": MODELS, "llm_ready": bool(LLM_API_KEY),
-            "commands": {item.command: item.description for item in STUDIO_COMMANDS} | {"dnevnik": DIARY_COMMAND},
+            "commands": ({item.command: item.description for item in BOT_COMMANDS} if self.single else
+                         {item.command: item.description for item in STUDIO_COMMANDS} | {"dnevnik": DIARY_COMMAND}),
         })
+
+    async def place(self, request):
+        if request.method == "PUT":
+            point = louvre.Point.model_validate(await body(request))
+            atomic_write_json(self.drafts.location, point.model_dump())
+        else:
+            point = self.drafts.point()
+        return web.json_response({"point": point.model_dump(), "weather": await garden_weather.conditions(point)})
 
     def list_chats(self, query=""):
         cutoff = now_ms() - RETENTION_MS
@@ -168,6 +182,8 @@ class Studio:
 
     async def expire(self):
         cutoff = now_ms() - RETENTION_MS
+        if self.single:
+            self.drafts.import_trials(self.history)
         for chat in list(self.chats.values()):
             if chat.last_at <= cutoff and not chat.tasks:
                 await self.remove(chat)
@@ -216,18 +232,20 @@ class Studio:
         button = None
         if "menu" in data:
             value, menu = data.get("value"), data["menu"]
-            if type(menu) is not int or value not in {f"ask:{d}" for d in (*DOMAINS, "any")}:
+            variants = {"lisa:direct": "Ответь мне", "lisa:indirect": "Расскажи о себе"} if self.single else {
+                f"ask:{d}": DOMAIN_LABELS.get(d, "Пусть бот выберет сам") for d in (*DOMAINS, "any")}
+            if type(menu) is not int or value not in variants:
                 raise ValueError("Неизвестная кнопка.")
             if menu not in chat.menus:
-                raise web.HTTPConflict(text="Этот выбор темы уже завершён.")
+                raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
             button = (menu, value)
-            text = DOMAIN_LABELS.get(value[4:], "Пусть бот выберет сам")
+            text = variants[value]
         else:
             text = data.get("text")
             if not isinstance(text, str) or not text.strip():
                 raise ValueError("Введите текст сообщения.")
             text = text.strip()
-            if text.split(maxsplit=1)[0].lower() == "/dnevnik":
+            if not self.single and text.split(maxsplit=1)[0].lower() == "/dnevnik":
                 if text.lower() != "/dnevnik":
                     raise ValueError("Отправь /dnevnik отдельным сообщением без добавлений.")
                 status = await books.diary(chat, self.drafts, model)
@@ -331,8 +349,8 @@ class Studio:
 
     async def sections(self, request):
         data = await body(request)
-        edition = Edition.model_validate(data["edition"])
-        if data["task"] == "lisa-diary":
+        edition = self.drafts.edition_type.model_validate(data["edition"])
+        if not self.single and data["task"] == "lisa-diary":
             return web.json_response({"Личность Лизы": edition.prompts["core/lisa.md"],
                                       "Дневник Лизы": edition.lisa_diary.prompt()})
         return web.json_response(edition.sections(data["task"], data["mask"]))
@@ -374,7 +392,11 @@ class Studio:
             else:
                 raise web.HTTPMethodNotAllowed("POST", ["GET"])
         records = self.drafts.records(kind)
-        return web.json_response([*CASES, *records] if kind == "case" else records)
+        if kind == "case":
+            records = [*CASES, *records]
+            if self.single:
+                records = [r for r in records if r["task"] == "reaction"]
+        return web.json_response(records)
 
     async def start_job(self, request):
         if not LLM_API_KEY:
@@ -467,8 +489,8 @@ async def body(request):
     return data
 
 
-def create_app(key, draft_path, publication=None, *, wifi="", history_path=None):
-    studio = Studio(key, Drafts(draft_path, publication), wifi,
+def create_app(key, draft_path, publication=None, *, wifi="", history_path=None, drafts=None):
+    studio = Studio(key, drafts or Drafts(draft_path, publication), wifi,
                     History(history_path or draft_path.parent / "chats.sqlite3"))
     app = web.Application(middlewares=[studio.local_access], client_max_size=4_000_000)
 
@@ -480,15 +502,26 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None)
 
     async def headers(request, response):
         response.headers.update({
-            "Cache-Control": "no-store", "Referrer-Policy": "no-referrer",
+            "Cache-Control": "no-store", "Referrer-Policy": "strict-origin-when-cross-origin",
             "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; "
+            "object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     app.on_response_prepare.append(headers)
     for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js",
                  "controls.js", "guide.js", "articles.js", "help.js", "parameters.js", "studio.css", "guide.css",
-                 "prompt-map.js", "prompt-map.css", "books.js", "books.css", "start-mirror.png", "icons.svg"):
+                 "prompt-map.js", "prompt-map.css", "place.js", "books.js", "books.css", "start-mirror.png", "icons.svg"):
         app.router.add_get("/" + name, asset)
+    app.router.add_static("/leaflet/", STATIC / "leaflet")
+    if studio.single:
+        app.add_routes([web.get("/api/place", studio.place), web.put("/api/place", studio.place)])
+    else:
+        app.add_routes([
+            web.get("/api/chats/{cid}/diary", studio.diary), web.put("/api/chats/{cid}/diary", studio.diary),
+            web.get("/api/chats/{cid}/diary/{number}/trace", studio.page_trace),
+            web.get("/api/chats/{cid}/collection", studio.collection),
+            web.post("/api/chats/{cid}/collection/tour", studio.collection),
+        ])
     app.add_routes([
         web.get("/api/provider", studio.provider),
         web.post("/api/pair", studio.pair), web.delete("/api/pair", studio.pair),
@@ -497,10 +530,6 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None)
         web.patch("/api/chats/{cid}", studio.manage_chat), web.delete("/api/chats/{cid}", studio.manage_chat),
         web.put("/api/chats/{cid}/model", studio.select_model),
         web.put("/api/chats/{cid}/reaction-mask", studio.select_reaction_mask),
-        web.get("/api/chats/{cid}/diary", studio.diary), web.put("/api/chats/{cid}/diary", studio.diary),
-        web.get("/api/chats/{cid}/diary/{number}/trace", studio.page_trace),
-        web.get("/api/chats/{cid}/collection", studio.collection),
-        web.post("/api/chats/{cid}/collection/tour", studio.collection),
         web.post("/api/chats/{cid}/messages", studio.submit), web.get("/api/chats/{cid}/events", studio.events),
         web.get("/api/settings", studio.settings), web.put("/api/settings", studio.settings),
         web.get("/api/prompts.diff", studio.diff),

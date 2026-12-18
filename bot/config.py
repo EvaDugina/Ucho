@@ -170,7 +170,8 @@ OWNER_TELEGRAM_ID = int(os.environ["OWNER_TELEGRAM_ID"])
 # умолчанию выключает фоновые задачи и startup recovery.
 DEBUG = _env_bool("DEBUG", False)
 TELEGRAM_MINIMAL = _env_bool("TELEGRAM_MINIMAL", True) and not _env_bool("UCHO_DEV_WEB")
-BACKGROUND_JOBS_ENABLED = _env_bool("BACKGROUND_JOBS_ENABLED", not DEBUG) and not TELEGRAM_MINIMAL
+# У единственной Лизы нет фоновых рассылок и индексации, включая старые конфигурации.
+BACKGROUND_JOBS_ENABLED = False
 STARTUP_RECOVERY_ENABLED = _env_bool("STARTUP_RECOVERY_ENABLED", not DEBUG)
 
 # Уровень логирования (stderr/docker logs). Из env, чтобы поднять до DEBUG без

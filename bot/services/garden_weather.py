@@ -64,13 +64,25 @@ async def _fetch(point: louvre.Point) -> dict:
             return await response.json()
 
 
-async def current() -> dict | None:
+async def current(point: louvre.Point | None = None) -> dict | None:
     try:
-        result = await _fetch(louvre.garden())
+        result = await _fetch(point or louvre.garden())
         if any(result["current_units"][name] != unit for name, unit in UNITS.items()):
             raise ValueError("Неожиданные единицы измерения")
         return Current.model_validate(result["current"]).for_miniature()
     except (ClientError, OSError, ValueError, TypeError, KeyError):
         # Ошибка клиента может содержать URL с местом сада.
-        log.warning("Погода сада недоступна, миниатюра без погодных данных")
+        log.warning("Погода сада недоступна")
         return None
+
+
+async def conditions(point: louvre.Point) -> dict | None:
+    weather = await current(point)
+    if weather is None:
+        return None
+    month = datetime.fromisoformat(weather["local_time"]).month
+    # Календарный сезон по местной дате. В модель не уходит даже полушарие.
+    index = (month % 12) // 3
+    if point.latitude < 0:
+        index = (index + 2) % 4
+    return {**weather, "season": ("зима", "весна", "лето", "осень")[index]}

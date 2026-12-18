@@ -81,13 +81,15 @@ class Session:
         return data
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Session":
+    def from_dict(cls, data: dict, *, restore_voice: bool = True) -> "Session":
         if not isinstance(data, dict):
             raise ValueError("session root must be an object")
         valid = set(cls.__dataclass_fields__)
         clean = {key: value for key, value in data.items() if key in valid}
         current = cls(**clean)
-        if not isinstance(current.voice_mask, str) or current.voice_mask not in voice.edition().available():
+        if not restore_voice:
+            current.voice_mask, current.voice_replies, current.pending_voice = "", 0, None
+        elif not isinstance(current.voice_mask, str) or current.voice_mask not in voice.edition().available():
             current.voice_mask = "" if model_context.minimal() and not current.last_question else "lunar"
         if type(current.voice_replies) is not int or current.voice_replies < 0:
             current.voice_replies = 0
@@ -142,7 +144,7 @@ def voice_sent(metadata: dict | None) -> None:
         _persist()
 
 
-def restore_all(*, only_uid: int | None = None) -> list[tuple[int, Session]]:
+def restore_all(*, only_uid: int | None = None, restore_voice: bool = True) -> list[tuple[int, Session]]:
     restored: list[tuple[int, Session]] = []
     users_dir = VAULT_PATH / "users"
     if not users_dir.exists():
@@ -158,12 +160,12 @@ def restore_all(*, only_uid: int | None = None) -> list[tuple[int, Session]]:
         ):
             continue
         try:
-            current = Session.from_dict(json.loads(path.read_text(encoding="utf-8")))
+            current = Session.from_dict(json.loads(path.read_text(encoding="utf-8")), restore_voice=restore_voice)
             uid = int(directory.name)
             context = copy_context()
             context.run(userctx.set_user, uid)
             events = context.run(session_log.session_events, current.id)
-            if events:
+            if events and restore_voice:
                 current.voice_mask, current.voice_replies = voice.snapshot(events)
             _active[uid] = current
             restored.append((uid, current))

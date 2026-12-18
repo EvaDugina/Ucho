@@ -98,7 +98,7 @@ export function setupEditor(close) {
     const key = Object.keys(data.masks).find(k => path === "masks/lisa-" + k + ".md");
     if (key) maskText(data, key, promptText.value);
     if (["Запись", "/ask"].includes(group) && (!step || ["ask", "reaction"].includes(step))) {
-      await preview(data, key || "lunar", group === "/ask" ? "ask" : "reaction");
+      await preview(data, key || "apples", "reaction");
     } else {
       modal("Промпт шага", pre(data.prompts[path]));
     }

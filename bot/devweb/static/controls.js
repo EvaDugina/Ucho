@@ -93,18 +93,18 @@ export const masks = (data = ui.data, task = "reaction") => Object.fromEntries(O
 export function fillMasks(select, data, task, previous=select.value) {
   const choices = masks(data,task);
   select.replaceChildren(...Object.entries(choices).map(([k,v])=>new Option(v,k)));
-  select.value = Object.hasOwn(choices,previous) ? previous : "lunar";
+  select.value = manualMask(data,previous);
 }
 export function manualMask(data, selected) {
   const choices = masks(data);
   if (Object.hasOwn(choices,selected)) return selected;
-  return Object.keys(choices).find(k=>choices[k].trim().toLowerCase()==="monday") || "lunar";
+  return Object.keys(choices).find(k=>choices[k].trim().toLowerCase()==="monday") || Object.keys(choices)[0];
 }
 export const versions = () => Object.fromEntries(ui.data.versions.map(v => [v.id, "v" + v.id + (v.name ? " · " + v.name : "")]));
 export function update(data) {
   ui.data = data;
   const mask = $("mask"), old = mask.value;
-  mask.replaceChildren(new Option("Авто", ""));
+  mask.replaceChildren();
   for (const [k, label] of Object.entries(masks())) mask.add(new Option(label, k));
   if (Object.hasOwn(masks(), old)) mask.value = old;
   ui.inputs();

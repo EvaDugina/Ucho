@@ -35,6 +35,22 @@ class PublicText(Reply):
     text: Text
 
 
+class LisaEntry(PublicText):
+    mood: Text
+
+
+class LisaReaction(LisaEntry):
+    form: Literal["direct", "indirect"]
+
+
+class LisaDirect(LisaReaction):
+    form: Literal["direct"]
+
+
+class LisaIndirect(LisaReaction):
+    form: Literal["indirect"]
+
+
 class Question(Reply):
     question: Text
     domain: Literal[*DOMAINS]
@@ -136,6 +152,8 @@ class Week(Reply):
 
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
+    "lisa_entry": LisaEntry, "lisa_reaction": LisaReaction,
+    "lisa_direct": LisaDirect, "lisa_indirect": LisaIndirect,
     "ask": Question, "reaction": Reaction, "miniature": PublicText,
     "collector": CollectorReaction, "lisa-diary": PublicText, "collection-tour": PublicText,
     "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,
