@@ -306,6 +306,42 @@ async def test_another_keeps_input_and_previous_answers(tg, stub_completion, wea
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("source,key", [("Увидела море.", "artist"), ("/liza", "plain"), ("/telo", "isolation")])
+async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completion, weather_http, source, key):
+    model = AsyncMock(side_effect=[CHOSEN, REACTION, ENTRY, {"mask": "faith"}, REACTION])
+    stub_completion(model)
+    await tg.feed(source)
+    initial = session_log.session_events(session.get().id)
+    mid = 1000 + len(tg.calls)
+    rows = tg.calls[-1].reply_markup.inline_keyboard
+    buttons = {b.callback_data: b.text for row in rows for b in row}
+    assert len(buttons) == 10 and buttons[apples.ANOTHER] == "Ещё вариант"
+    assert buttons["apples:mood:plain"].startswith("✓")
+    assert all(f"apples:mood:{k}" in buttons for k in apples.MOODS)
+    data = f"apples:mood:{key}"
+    await tg.feed(data, tap=mid, uid=tg.uid+1)
+    await tg.feed("apples:mood:solar", tap=mid)
+    assert model.await_count == 2
+    weather_http.response.status = 503
+    await tg.feed(data, tap=mid)
+    assert model.await_count == 3
+    task, messages = model.await_args.args
+    assert task == model.await_args_list[1].args[0]
+    assert messages[1] == model.await_args_list[1].args[1][1]
+    assert f"## {apples.MOODS[key][0]}\n" in messages[0]["content"]
+    events = session_log.session_events(session.get().id)
+    assert events[:-1] == initial and events[-1]["metadata"]["lisa_mask"] == key
+    assert events[-1]["metadata"]["variant_of"] == initial[-1]["event_id"]
+    await tg.feed(data, tap=mid)
+    assert model.await_count == 3
+    await tg.feed(apples.ANOTHER, tap=1000 + len(tg.calls))
+    assert model.await_count == 5
+    assert f"{key} —" not in model.await_args_list[3].args[1][0]["content"]
+    assert session_log.session_events(session.get().id)[-1]["metadata"]["variant_of"] == initial[-1]["event_id"]
+    assert weather_http.get.call_count == int(source == "/telo")
+
+
+@pytest.mark.asyncio
 async def test_telegram_weather_and_free(tg, stub_completion, weather_http):
     model = AsyncMock(side_effect=[CHOSEN, ENTRY, CHOSEN, ENTRY])
     stub_completion(model)
@@ -423,8 +459,11 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         msg = turn["messages"][-1]
         assert msg["text"] == turn["steps"][1]["result"]["text"] == "Сидела весь день. Устала."
         assert turn["checks"]["sentences"] == 2
-        assert msg["buttons"] == [{"label": "Ещё вариант", "value": apples.ANOTHER}]
-        for button in ("lisa:direct", "lisa:indirect"):
+        assert msg["buttons"][0]["value"] == apples.ANOTHER
+        assert [(b["label"], b["value"]) for b in msg["buttons"][1:]] == [
+            (info[0], f"apples:mood:{key}") for key, info in apples.MOODS.items()
+        ]
+        for button in ("lisa:direct", "lisa:indirect", "apples:mood:unknown", []):
             stale = await client.post(url + "/messages", json={"menu": msg["id"], "value": button})
             assert stale.status == 409
         assert model.await_count == 2

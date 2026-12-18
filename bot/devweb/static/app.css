@@ -79,6 +79,15 @@ h1{font:400 clamp(42px,4.2vw,67px)/1.12 var(--serif);letter-spacing:-.045em;marg
 .menu-buttons{display:flex;gap:5px;flex-wrap:wrap;margin-top:9px}
 .button,.menu-buttons button{padding:6px 12px;border:1px solid var(--line);border-radius:7px;background:white}
 .menu-buttons button:hover{background:var(--pale)}
+.mood-menu{align-items:center;gap:8px 12px;font-size:13px;margin-top:14px;container-type:inline-size}
+.mood-menu>button{background:var(--accent);border-color:var(--accent);color:white;font-weight:500}
+.mood-menu>button:hover{background:#414d31}
+.mood-menu small{font-size:12px;color:var(--muted);flex:1}
+.mood-buttons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;width:100%}
+.mood-buttons button{line-height:1.25;padding:7px 6px;text-wrap:balance;overflow-wrap:anywhere}
+.mood-buttons button[aria-current]{background:var(--pale);border-color:var(--accent);color:var(--accent)}
+.mood-buttons button:hover{border-color:var(--accent)}
+@container (max-width:620px){.mood-buttons{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .trace{margin-top:10px;font-size:13px;color:var(--muted)}
 .trace>summary{width:fit-content}.step{margin:8px 0 0 5px;border-left:2px solid var(--line);padding:2px 12px}
 .step summary{color:var(--ink)}

@@ -221,13 +221,13 @@ class Studio:
         data = await body(request)
         chat = self.chat(request)
         if self.single and "menu" in data:
-            menu = data["menu"]
-            if (data.get("value") != apples.ANOTHER or type(menu) is not int
+            menu, value = data["menu"], data.get("value")
+            if (not isinstance(value, str) or value not in apples.VARIANTS or type(menu) is not int
                     or menu not in chat.menus or chat.tasks):
                 raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
             source = next(t for t in reversed(chat.turns) if any(m["id"] == menu for m in t["messages"]))
             turn = chat.submit(self.dispatcher, self.drafts, source["input"], source["model"],
-                               apples.MASK, (menu, apples.ANOTHER))
+                               apples.MASK, (menu, value))
             return web.json_response({"turn": turn["id"], "chat": chat.info()}, status=202)
         if "retry" in data:
             number = data["retry"]

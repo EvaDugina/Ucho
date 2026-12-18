@@ -15,7 +15,7 @@ function inspect(turn, source, shared=[]) {
   const parts = [];
   const stepList = [...shared,...turn.steps];
   const active = stepList.at(-1);
-  if (turn.dispositionName) parts.push(note("Выбранная маска · " + turn.dispositionName));
+  if (turn.dispositionName) parts.push(note((turn.manualDisposition ? "Маска выбрана вручную · " : "Выбранная маска · ") + turn.dispositionName));
   if (active?.result?.mood) parts.push(note("Настроение Лизы · " + active.result.mood));
   parts.push(note([model(turn.model),turn.voiceName,"v" + turn.revision].filter(Boolean).join(" · ")));
   if (turn.traits) parts.push(note(Object.entries(ui.data.scales).map(([key,info]) => info[0] + " " + turn.traits[key] + "/5").join(" · ")));

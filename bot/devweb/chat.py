@@ -29,6 +29,12 @@ def now_ms():
     return int(time.time() * 1000)
 
 
+def variant_buttons():
+    # В студии достаточно места для полных названий из редактора промптов.
+    return [{"label": apples.MOODS[key][0] if key else apples.ANOTHER_LABEL, "value": data, "mood": key}
+            for data, key in apples.VARIANTS.items()]
+
+
 class LocalTransport(BaseSession):
     async def close(self):
         pass
@@ -68,7 +74,7 @@ class LocalTransport(BaseSession):
         if name == "sendPhoto":
             output["photo"] = "/start-mirror.png"
         if method.reply_markup:
-            output["buttons"] = [
+            output["buttons"] = variant_buttons() if turn.get("disposition") in apples.MOODS else [
                 {"label": b.text, "value": b.callback_data}
                 for row in method.reply_markup.inline_keyboard for b in row
             ]
@@ -200,8 +206,10 @@ class Chat:
             mask = None
         turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
                 "preview": "", "messages": [], "steps": []}
-        if button and button[1] == apples.ANOTHER:
+        if button and button[1] in apples.VARIANTS:
             turn["variant"] = True
+            if button[1] != apples.ANOTHER:
+                turn["manualDisposition"] = True
         if self.cleared:
             self.turns.clear()
             self.cleared = False

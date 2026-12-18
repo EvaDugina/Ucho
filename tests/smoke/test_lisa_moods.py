@@ -18,6 +18,7 @@ async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
     replies = iter([
         {"mask": "artist"}, {"mood": "замысел", "text": "Есть мысль."},
         {"mask": "faith"}, {}, {}, {"mood": "надежда", "text": "Молилась."},
+        {}, {}, {"mood": "озорство", "text": "Я такая свинья!"},
     ])
 
     async def respond(**kwargs):
@@ -57,4 +58,16 @@ async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
         assert final["messages"][-1]["text"] == "Молилась."
         assert final["disposition"] == "faith" and model.await_count == 6
         assert (await client.post(url+"/messages", json={"menu": mid, "value": ANOTHER})).status == 409
+        message = final["messages"][-1]
+        button = next(b for b in message["buttons"] if b["label"] == "Озорная Лиза")
+        choice = {"menu": message["id"], "value": button["value"]}
+        failed = await send(client, choice)
+        assert failed["retryable"] and failed["disposition"] == "mischief" and model.await_count == 8
+    async with TestClient(TestServer(create_app("local", tmp_path))) as client:
+        await client.post("/api/login", json={"key": "local"})
+        manual = await send(client, {"retry": failed["id"]})
+        assert manual["variant"] and manual["manualDisposition"] and manual["input"] == "/liza"
+        assert manual["disposition"] == "mischief" and manual["messages"][-1]["text"] == "Я такая свинья!"
+        assert len(manual["steps"]) == 1 and model.await_count == 9
+        assert (await client.post(url+"/messages", json=choice)).status == 409
         assert (await client.post("/api/logout", json={})).status == 200

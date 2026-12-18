@@ -301,10 +301,27 @@ function renderTurn(turn) {
     }
     if (message.buttons) {
       const menu = element("div", "menu-buttons");
+      const moods = turn.dispositionName && element("div", "mood-buttons");
+      if (moods) {
+        moods.setAttribute("role", "group");
+        moods.setAttribute("aria-label", "Новый вариант с выбранной маской");
+      }
       for (const item of message.buttons) {
         const button = element("button", "", item.label);
         button.onclick = () => submit({menu: message.id, value: item.value});
-        menu.append(button);
+        if (moods && item.mood) {
+          if (item.mood === turn.disposition) {
+            button.setAttribute("aria-current", "true");
+            button.title = "Написать ещё раз в том же настроении";
+          }
+          moods.append(button);
+        } else {
+          menu.append(button);
+        }
+      }
+      if (moods?.childElementCount) {
+        menu.classList.add("mood-menu");
+        menu.append(element("small", "", "Лиза сама выберет другую маску"), moods);
       }
       node.append(menu);
     }

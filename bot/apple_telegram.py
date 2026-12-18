@@ -35,10 +35,21 @@ INTRO = (
 )
 
 
-def another_button():
-    return InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(text="Ещё вариант", callback_data=apples.ANOTHER)
-    ]])
+def variant_buttons(current: str) -> InlineKeyboardMarkup:
+    # В Telegram три короткие подписи в ряд помещаются и на телефоне.
+    labels = {
+        "artist": "Самодурка", "romance": "Романтичка", "mischief": "Озорная",
+        "isolation": "Изоляция", "happiness": "Счастье", "pride": "Гордость",
+        "appetite": "Ненасытная", "faith": "Бог", "plain": "Как есть",
+    }
+    options = [
+        InlineKeyboardButton(text=("✓ " if key == current else "") + labels[key], callback_data=data)
+        for data, key in apples.VARIANTS.items() if key
+    ]
+    auto = InlineKeyboardButton(text=apples.ANOTHER_LABEL, callback_data=apples.ANOTHER)
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [auto], *(options[i:i+3] for i in range(0, len(options), 3)),
+    ])
 
 
 def _last_entry():
@@ -68,7 +79,7 @@ def _new_entry():
     return last[0] if last else None
 
 
-async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None):
+async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None, chosen=None):
     uid = userctx.current_uid()
     current = session.get()
     active = model_context.experiment.get()
@@ -76,10 +87,9 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         await remove_buttons(bot, uid, old_button)
     details = previous["metadata"] if previous else {}
     weather = details.get("weather")
-    chosen = None
     if active and active.is_retry:
         weather = active.turn.get("weather", weather)
-        chosen = active.turn.get("disposition")
+        chosen = active.turn.get("disposition", chosen)
     pending = current.pending_voice or {}
     if event and pending.get("event_id") == event["event_id"] and pending.get("lisa_mask") in apples.MOODS:
         chosen = pending["lisa_mask"]
@@ -103,7 +113,8 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         active.turn["weather"] = weather
     try:
         result = await apples.generate(mode, text=event["text"] if event else "", weather=weather,
-                                       exclude=details.get("lisa_mask"), chosen=chosen, on_choice=save_choice)
+                                       exclude=None if chosen else details.get("lisa_mask"),
+                                       chosen=chosen, on_choice=save_choice)
     except LLMError as exc:
         if active := model_context.experiment.get():
             active.failed()
@@ -120,7 +131,7 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         metadata["answer_to"] = event["event_id"]
     await session_messages.send_question(
         bot, uid, q_num=previous["q_num"] if previous else vault.next_q_num(),
-        plain=True, text=result["text"], metadata=metadata, reply_markup=another_button(),
+        plain=True, text=result["text"], metadata=metadata, reply_markup=variant_buttons(result["mask"]),
         event_kind="reaction" if event else "miniature", standalone=True,
         reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event) if event else None,
     )
@@ -214,7 +225,7 @@ async def react(message: Message):
                               resume=bool(active and active.is_retry))
 
 
-@router.callback_query(F.data == apples.ANOTHER)
+@router.callback_query(F.data.in_(apples.VARIANTS))
 async def another(callback: CallbackQuery):
     # Право на вариант захватываем под тем же замком, что и новый ввод.
     last = None
@@ -226,7 +237,8 @@ async def another(callback: CallbackQuery):
 
     async def work():
         _, previous, original = last
-        await _write(callback.bot, event=original, mode=previous["metadata"]["mode"], previous=previous)
+        await _write(callback.bot, event=original, mode=previous["metadata"]["mode"],
+                     previous=previous, chosen=apples.VARIANTS[callback.data])
 
     await callback.answer()
     active = model_context.experiment.get()

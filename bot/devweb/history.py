@@ -13,7 +13,7 @@ from aiogram.types import Update
 
 from .. import session, userctx
 from ..services import apples
-from .chat import RETENTION_MS, Chat, now_ms
+from .chat import RETENTION_MS, Chat, now_ms, variant_buttons
 from .generation import Experiment
 
 
@@ -204,6 +204,7 @@ class History:
                         if (message["id"] in menus and turn.get("disposition") in apples.MOODS
                                 and any(b.get("value") == apples.ANOTHER for b in message.get("buttons", []))):
                             chat.menus[message["id"]] = menus[message["id"]]
+                            message["buttons"] = variant_buttons()
                         else:
                             message.pop("buttons", None)
                     if turn.get("mask") != apples.MASK:
@@ -214,7 +215,7 @@ class History:
                     yield chat
                     continue
                 callback = (state.get("retry") or {}).get("update", {}).get("callback_query")
-                if callback and (callback.get("data") != apples.ANOTHER
+                if callback and (callback.get("data") not in apples.VARIANTS
                                  or callback.get("message", {}).get("message_id") not in chat.menus):
                     chat.turns[-1].pop("retryable", None)
                     yield chat

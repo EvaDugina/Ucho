@@ -27,11 +27,11 @@ function scenario(key, config) {
     free:[["Пустой объект","Лиза выбирает предмет записи сама"]],
     weather:[["Время года и местное время"],["Погода","Температура, осадки, ветер и освещение"]]};
   return {
-    intro:"Один голос, без памяти. Лиза сама определяет своё настроение.",
-    steps:[{name:"Выбор настроения",when:"Первый вызов",data:data[key],
-      system:[["Промпт выбора"],["Режим"],["Доступные маски","При новом варианте исключена предыдущая"]],
+    intro:"Лиза выбирает настроение для первой записи и по кнопке «Ещё вариант». Кнопка конкретной маски сразу запускает написание.",
+    steps:[{name:"Выбор настроения",when:"Только при автовыборе",data:data[key],
+      system:[["Промпт выбора"],["Режим"],["Доступные маски","У «Ещё варианта» исключена предыдущая"]],
       result:"Идентификатор маски Лизы"},
-      {name:ui.data.steps[key][0],when:"Второй вызов",system,data:data[key],
+      {name:ui.data.steps[key][0],when:"При любом выборе",system,data:data[key],
       result:"Настроение и текст одним абзацем"}],
     foot:key==="reaction" ? "Даже на прямой вопрос Лиза откликается записью о себе без обращения к читателю." :
       key==="weather" ? "Координаты точки в запрос не входят." : "Вводить текст не нужно."
@@ -169,7 +169,7 @@ export function promptMap(config, changed, saveButton, info) {
     }
     const steps = view.steps;
     if (selected == null || steps[selected].skip) selected = view.selected ?? steps.length-1;
-    summary.textContent = "Вызовов модели без повторов · 2";
+    summary.textContent = "Вызовов без повторов · автовыбор 2 · вручную 1";
     const focus = () => {
       const step = steps[selected];
       Array.from(flow.children).forEach((node,i)=>node.setAttribute("aria-pressed",String(i===selected)));

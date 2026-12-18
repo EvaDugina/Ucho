@@ -27,6 +27,7 @@ STEPS = {
 CHOOSER = "apples/choose.md"
 CHOOSE_TASK = "lisa_choose"
 ANOTHER = "apples:another"
+ANOTHER_LABEL = "Ещё вариант"
 # Номера записей в авторском собрании, начиная с единицы. В каждой версии
 # примеры выбираются из её собственного текста, без второй копии в файлах.
 MOODS = {
@@ -40,6 +41,8 @@ MOODS = {
     "faith": ("Лиза и Господь Бог", "Личные отношения с Богом, от молитвы до обиды", (71, 74, 75, 78, 80, 81)),
     "plain": ("Лиза как есть", "Обыкновенный день, одно замеченное обстоятельство", (4, 5, 10, 11, 51, 12)),
 }
+# None оставляет выбор Лизе. Кнопка конкретной маски разрешает и прежнее настроение.
+VARIANTS = {ANOTHER: None, **{f"apples:mood:{key}": key for key in MOODS}}
 MOOD_FILES = {key: f"apples/moods/{key}.md" for key in MOODS}
 MOOD_LABELS = {CHOOSER: "Выбор настроения", **{path: MOODS[k][0] for k, path in MOOD_FILES.items()}}
 SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках",
