@@ -90,7 +90,7 @@ async def prepare(case, selection, steps, source=None):
             if isinstance(snap.edition, apples.AppleEdition):
                 session.start()
                 conversation_service.prepare_probe_answer(case["input"], event_kind="note", message_id=number)
-                await apples.generate("reaction", text=case["input"], form=source.get("form") if source else None)
+                await apples.generate("reaction", text=case["input"])
             if source:
                 files = source["files"]
                 if source.get("before") is not None:
@@ -182,7 +182,7 @@ async def generate(snapshot, selection, turn, notify):
         try:
             task = snapshot["task"]
             if isinstance(snap.edition, apples.AppleEdition):
-                data = await apples.generate("reaction", text=snapshot["text"], form=snapshot.get("form"))
+                data = await apples.generate("reaction", text=snapshot["text"])
                 turn.update(answer=data["text"], domain="everyday", status="готово", preview="")
                 return
             messages = [{"role": "system", "content": llm._system(task, item["mask"])},

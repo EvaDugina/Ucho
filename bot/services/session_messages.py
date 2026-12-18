@@ -80,14 +80,15 @@ async def send_question(
     reply_to_message_id: int | None = None,
     event_kind: str | None = None,
     metadata: dict | None = None,
-    keyboard: InlineKeyboardMarkup | None = None,
+    standalone: bool = False,
 ) -> Message:
     overhead = 0 if plain else len(format_q(q_num, domain))
     parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=True)
     current = session.get()
     delivered: list[Message] = []
     details = dict(metadata or {})
-    selectable = plain and model_context.minimal() and details.get("answer_to") and "form" not in details
+    # Самостоятельная запись не открывает следующий вопрос и не предлагает сменить голос.
+    selectable = not standalone and plain and model_context.minimal() and details.get("answer_to")
     try:
         for i, part in enumerate(parts):
             if plain:
@@ -100,9 +101,7 @@ async def send_question(
                 body += suffix
             request_runtime.check()
             kwargs = {}
-            if keyboard is not None and i == len(parts) - 1:
-                kwargs["reply_markup"] = keyboard
-            elif selectable and i == len(parts) - 1:
+            if selectable and i == len(parts) - 1:
                 mask = details.get("variant") or details["voice"]["mask"]
                 kwargs["reply_markup"] = voice_buttons(mask)
             delivered.append(await bot.send_message(chat_id, body, parse_mode="HTML", **kwargs))
@@ -128,6 +127,6 @@ async def send_question(
             )
             if complete:
                 session.voice_sent(details)
-            if (complete or not selectable) and "form" not in details:
+            if not standalone and (complete or not selectable):
                 session.set_question(delivered_text, domain, q_num=q_num, metadata=details)
     return delivered[0]

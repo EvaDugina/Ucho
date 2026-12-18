@@ -13,13 +13,18 @@ from aiogram.types import Message, Update
 from aiohttp.test_utils import TestClient, TestServer
 
 from bot import apple_telegram, llm, request_runtime, session, session_log, users
-from bot.devweb.apples import create_app
+from bot.devweb.apples import AppleDrafts, create_app
 from bot.devweb.settings import DEFAULT_MODEL
 from bot.errors import LLMFormatError
 from bot.services import apples, garden_weather, louvre
 
-DIRECT = {"mood": "зависть", "form": "direct", "text": "Как тебе везёт!"}
-INDIRECT = {"mood": "восторг", "form": "indirect", "text": "Надела бы корону."}
+OBSOLETE = {"mood": "зависть", "form": "direct", "text": "Как тебе везёт!"}
+REACTION = {"mood": "восторг", "text": "Надела бы корону."}
+OLD_MASK = """О человеческих чувствах ты порой говоришь с нежной старомодной
+деликатностью. В быту свободно пользуешься простонародным словцом.
+Начинай хоть с середины. Можно назвать точный час венчания
+и пропустить имя жениха. Доверь читателю остальное. Если смешно,
+сохраняй полную серьёзность. Можешь закончить на самом происшествии."""
 ENTRY = {"mood": "каприз", "text": "Нужен кардинал."}
 
 
@@ -37,12 +42,21 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
     data = edition.model_dump()
     data["reaction_options"]["examples"] = False
     data["prompts"][EXAMPLES_FILE] = "\n\n".join(entries)
-    data["masks"][MASK]["text"] = data["prompts"][MASK_FILE] = edition.masks[MASK].text.split("\n\n")[0]
+    data["masks"][MASK]["text"] = data["prompts"][MASK_FILE] = OLD_MASK
     restored = apples.AppleEdition.model_validate(data)
     for mode in apples.MODES:
         prompt = "\n\n".join(restored.sections(mode).values())
         assert prompt.count(grouped.strip()) == 1
         assert "103 эталонные реплики" in prompt
+        assert "без прямого обращения к читателю" in prompt
+        assert "direct" not in prompt and '"form"' not in prompt
+        for detail in (
+            "неуёмное участие в чужих судьбах", "расточительная щедрость", "пристрастие к вещам",
+            "художественное самодурство", "бесцеремонная нежность", "эмоциональная неумеренность",
+            "страх перед свободой", "беспорядочность письма", "нежная антикварность", "простонародность",
+            "противоречить себе", "чешутся лопатки", "а с пола видно море!", "сидела весь день.",
+        ):
+            assert detail in prompt.lower()
     data["prompts"][EXAMPLES_FILE] = data["prompts"][EXAMPLES_FILE].replace(entries[0], "Моя редакция.")
     data["masks"][MASK]["text"] = data["prompts"][MASK_FILE] = "Свой голос."
     custom = apples.AppleEdition.model_validate(data)
@@ -50,13 +64,36 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
     assert apples.reference_lines(custom.prompts[EXAMPLES_FILE]) == ["Моя редакция.", *entries[1:]]
 
 
+def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
+    path = tmp_path / "trials.json"
+    drafts = AppleDrafts(path)
+    previous = drafts.data
+    previous["prompts"]["core/lisa.md"] = "Характер в моей редакции."
+    previous["prompts"][apples.MASK_FILE] = previous["masks"]["apples"]["text"] = OLD_MASK
+    previous["traits"]["challenge"] = 5
+    previous["speech"]["advice"] = "допустимы"
+    with drafts.db:
+        drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(previous),))
+    drafts.db.close()
+
+    for _ in range(2):
+        drafts = AppleDrafts(path)
+        assert drafts.revision == 2
+        assert json.loads(drafts.db.execute("SELECT data FROM versions WHERE id=1").fetchone()[0]) == previous
+        assert drafts.edition.masks["apples"].text == apples.baseline().prompts[apples.MASK_FILE]
+        assert drafts.edition.prompts["core/lisa.md"] == "Характер в моей редакции."
+        parts = drafts.edition.sections("reaction")
+        assert "по-своему" in parts["Характер"] and "советы — допустимы" not in str(parts)
+        drafts.db.close()
+
+
 @pytest.mark.asyncio
 async def test_all_examples_for_each_request_and_format_retry(stub_completion):
     apples.validate_prompts()
-    model = AsyncMock(side_effect=[DIRECT, INDIRECT, {}, {}])
+    model = AsyncMock(side_effect=[OBSOLETE, REACTION, {}, {}])
     stub_completion(model)
-    result = await apples.generate("reaction", text="В парке", form="indirect")
-    assert result == INDIRECT
+    result = await apples.generate("reaction", text="В парке")
+    assert result == REACTION
     assert model.await_count == 2
     with pytest.raises(LLMFormatError):
         await apples.generate("free")
@@ -119,14 +156,14 @@ async def tg(as_user, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_owner_variant_and_no_history(tg, stub_completion, weather_http):
+async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_completion, weather_http):
     steps = []
 
     async def answer(task, messages, **_):
         steps.append((task, json.loads(messages[1]["content"])))
         if task == "lisa_reaction":
             assert session_log.iter_events()[-1]["text"] == steps[-1][1]["message"]
-        return INDIRECT if task == "lisa_indirect" else DIRECT
+        return REACTION
 
     stub_completion(answer)
     await tg.feed("Посторонний", uid=tg.uid + 1)
@@ -135,19 +172,18 @@ async def test_owner_variant_and_no_history(tg, stub_completion, weather_http):
     await tg.feed("/mirror")
     assert not steps and not session_log.iter_events()
     await tg.feed("Первая")
-    assert tg.calls[-1].text == DIRECT["text"]
+    assert tg.calls[-1].text == REACTION["text"]
     mid = 1000 + len(tg.calls)
-    button = tg.calls[-1].reply_markup.inline_keyboard[0][0].callback_data
-    assert button == "lisa:indirect"
-    await tg.feed("voice:lunar", tap=mid)
-    await tg.feed(button, tap=mid, uid=tg.uid + 1)
-    assert len(steps) == 1
-    await tg.feed(button, tap=mid)
-    assert tg.calls[-1].text == INDIRECT["text"]
-    await tg.feed(button, tap=mid)
+    assert tg.calls[-1].reply_markup is None
+    events = session_log.iter_events()
+    assert events[-1]["metadata"]["answer_to"] == events[-2]["event_id"]
+    assert "form" not in events[-1]["metadata"]
+    for button in ("voice:lunar", "lisa:direct", "lisa:indirect"):
+        await tg.feed(button, tap=mid, uid=tg.uid + 1)
+        await tg.feed(button, tap=mid)
+    assert session_log.iter_events() == events and len(steps) == 1
     await tg.feed("Вторая")
-    assert steps == [("lisa_reaction", {"message": "Первая"}), ("lisa_indirect", {"message": "Первая"}),
-                     ("lisa_reaction", {"message": "Вторая"})]
+    assert steps == [("lisa_reaction", {"message": "Первая"}), ("lisa_reaction", {"message": "Вторая"})]
     assert len([e for e in session_log.iter_events() if e["role"] == "user"]) == 2
     assert not weather_http.get.called
 
@@ -175,7 +211,7 @@ async def test_telegram_weather_and_free(tg, stub_completion, weather_http):
 
 @pytest.mark.asyncio
 async def test_pending_uses_only_original_message(tg, stub_completion):
-    model = AsyncMock(side_effect=[{}, {}, DIRECT])
+    model = AsyncMock(side_effect=[{}, {}, REACTION])
     stub_completion(model)
     await tg.feed("Невеста")
     event_id = session.get().pending_answer_event_id
@@ -186,7 +222,7 @@ async def test_pending_uses_only_original_message(tg, stub_completion):
     assert model.await_count == 3
     assert model.await_args.args[0] == "lisa_reaction"
     assert json.loads(model.await_args.args[1][1]["content"]) == {"message": "Невеста"}
-    assert tg.calls[-1].text == DIRECT["text"]
+    assert tg.calls[-1].text == REACTION["text"]
 
 
 @pytest.mark.asyncio
@@ -208,7 +244,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         task_input = json.loads(kwargs["messages"][1]["content"])
         if "message" in task_input:
             assert any(e["text"] == task_input["message"] for e in session_log.iter_events())
-            return Stream(INDIRECT if "форму indirect" in kwargs["messages"][0]["content"] else DIRECT)
+            return Stream(REACTION)
         choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(ENTRY)))
         return SimpleNamespace(choices=[choice], id="response")
 
@@ -238,7 +274,8 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
             response = await client.post(url + "/messages", json={"model": DEFAULT_MODEL, **data})
             assert response.status == 202
             number = (await response.json())["turn"]
-            async with client.get(url + "/events") as stream:
+            # Первый SSE-снимок содержит все ходы с полными промптами инспектора.
+            async with client.get(url + "/events", read_bufsize=1024 * 1024) as stream:
                 async with asyncio.timeout(6):
                     async for line in stream.content:
                         if line.startswith(b"data: "):
@@ -248,13 +285,15 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
                                 return turn
 
         turn = await send(text="Альбом")
-        assert turn["form"] == "direct" and turn["voice"] == "apples"
+        assert turn["mood"] == REACTION["mood"] and "form" not in turn and turn["voice"] == "apples"
         assert len(turn["steps"]) == 1 and payload["text"] in turn["steps"][0]["system"]
         assert not weather_http.get.called
         msg = turn["messages"][-1]
-        other = await send(menu=msg["id"], value=msg["buttons"][0]["value"])
-        assert other["form"] == "indirect"
-        assert (await client.post(url + "/messages", json={"menu": msg["id"], "value": "lisa:indirect"})).status == 409
+        assert not msg.get("buttons")
+        for button in ("lisa:direct", "lisa:indirect"):
+            stale = await client.post(url + "/messages", json={"menu": msg["id"], "value": button})
+            assert stale.status == 409
+        assert model.await_count == 1
         entry = await send(text="/liza")
         assert json.loads(entry["steps"][0]["input"][0]["content"]) == {}
         place = {"latitude": -33.44567, "longitude": 42.123456}
@@ -266,10 +305,10 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert "42.123456" not in str(step) and "Альбом" not in str(step)
         weather_http.response.status = 503
         failed = await send(text="/telo")
-        assert "Погода" in failed["messages"][0]["text"] and model.await_count == 4
+        assert "Погода" in failed["messages"][0]["text"] and model.await_count == 3
         assert (await client.put("/api/place", json={**place, "latitude": 99})).status == 400
         assert not (await send(text="/mirror"))["steps"]
-        assert model.await_count == 4
+        assert model.await_count == 3
     async with TestClient(TestServer(create_app("fresh", tmp_path))) as client:
         await client.post("/api/login", json={"key": "fresh"})
         catalog = await (await client.get("/api/catalog")).json()
@@ -280,8 +319,33 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
 
 
 @pytest.mark.asyncio
+async def test_old_chat_keeps_text_without_controls_or_callback_retry(tmp_path):
+    from bot.devweb.chat import now_ms
+    from bot.devweb.history import History, _pack
+
+    drafts = AppleDrafts(tmp_path / "settings.json")
+    history = History(tmp_path / "chats.sqlite3")
+    state = {"title": "Старая проба", "model": DEFAULT_MODEL, "next": 3, "renamed": False,
+             "menus": {"2": ["apples", DEFAULT_MODEL]},
+             "retry": {"update": {"callback_query": {"data": "lisa:direct"}}}}
+    turn = {"id": 1, "mask": "apples", "status": "ошибка", "retryable": True,
+            "messages": [{"id": 2, "text": "Старая реплика.", "buttons": [{"value": "lisa:direct"}]}]}
+    with history.db:
+        history.db.execute("INSERT INTO chats VALUES(?,?,?,NULL)", (87654, now_ms(), _pack(state)))
+        history.db.execute("INSERT INTO turns VALUES(?,?,?,NULL)", (87654, 1, _pack(turn)))
+    chat, = history.load(drafts)
+    try:
+        assert not chat.menus and chat.last_failure is None
+        assert not chat.turns[0].get("retryable")
+        assert chat.turns[0]["messages"] == [{"id": 2, "text": "Старая реплика."}]
+    finally:
+        await chat.bot.session.close()
+        history.db.close()
+        drafts.db.close()
+
+
+@pytest.mark.asyncio
 async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch):
-    from bot.devweb.apples import AppleDrafts
     from bot.devweb.lab import Job
     from bot.devweb.server import Studio
 
@@ -299,15 +363,16 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
             assert task == "lisa_reaction"
             assert json.loads(messages[1]["content"]) == {"message": payload["input"]}
             assert apples._source(apples.EXAMPLES_FILE).strip() in messages[0]["content"]
+            assert "direct" not in messages[0]["content"]
             if self.prepare_only:
-                self.chat.replays[1] = {"text": payload["input"], "domain": None, "task": "reaction"}
+                self.chat.replays[1] = {"text": payload["input"], "domain": None, "task": "reaction", "form": "direct"}
                 raise Prepared()
             self.turn["steps"].append({})
-            return SimpleNamespace(raw=json.dumps(DIRECT), model="local")
+            return SimpleNamespace(raw=json.dumps(REACTION), model="local")
 
         monkeypatch.setattr("bot.devweb.generation.Experiment.generate", complete)
         job = Job(studio, payload)
         await job.task
-        assert job.state["variants"][0]["answer"] == DIRECT["text"]
+        assert job.state["variants"][0]["answer"] == REACTION["text"]
     finally:
         await studio.shutdown(None)

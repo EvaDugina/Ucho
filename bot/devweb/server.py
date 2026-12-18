@@ -220,6 +220,8 @@ class Studio:
     async def submit(self, request):
         data = await body(request)
         chat = self.chat(request)
+        if self.single and "menu" in data:
+            raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
         if "retry" in data:
             number = data["retry"]
             if type(number) is not int or not chat.retry(self.dispatcher, number):
@@ -232,7 +234,7 @@ class Studio:
         button = None
         if "menu" in data:
             value, menu = data.get("value"), data["menu"]
-            variants = {"lisa:direct": "Ответь мне", "lisa:indirect": "Расскажи о себе"} if self.single else {
+            variants = {
                 f"ask:{d}": DOMAIN_LABELS.get(d, "Пусть бот выберет сам") for d in (*DOMAINS, "any")}
             if type(menu) is not int or value not in variants:
                 raise ValueError("Неизвестная кнопка.")

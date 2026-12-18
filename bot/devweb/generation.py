@@ -83,7 +83,6 @@ class Experiment:
         self.context = None
         self.exhibit = None
         self.apple_mode = None
-        self.apple_form = None
         self.apple_sections = None
         self.point = getattr(drafts, "point", None)
 
@@ -130,10 +129,10 @@ class Experiment:
             step["final"] = final
             if self.apple_mode:
                 task = self.apple_mode
-                self.turn.update(mood=data["mood"], form=data.get("form"))
+                self.turn["mood"] = data["mood"]
             rules = self.edition.speech_rules(task, self.voice)
             try:
-                checks = check(final, task, rules)
+                checks = check(final, "entry" if self.apple_mode else task, rules)
             except Exception:
                 # Диагностика стиля не должна блокировать реплику или сравнение.
                 checks = {"issues": ["Подсказки недоступны"], "sentences": 0, "words": len(final.split())}
@@ -162,8 +161,7 @@ class Experiment:
                 }
                 if self.apple_mode:
                     self.chat.replays[self.turn["id"]].update(
-                        text=json.loads(messages[1]["content"])["message"], form=self.apple_form,
-                        apples=True,
+                        text=json.loads(messages[1]["content"])["message"], apples=True,
                     )
                 if self.prepare_only:
                     raise Prepared()

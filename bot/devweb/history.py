@@ -198,15 +198,19 @@ class History:
             if isinstance(drafts.edition, apples.AppleEdition):
                 chat.reaction_mask = apples.MASK
                 chat.diary_enabled = False
+                chat.menus.clear()
                 for turn in chat.turns:
+                    for message in turn["messages"]:
+                        message.pop("buttons", None)
                     if turn.get("mask") != apples.MASK:
                         turn.pop("task", None)
                         turn.pop("retryable", None)
                         chat.replays.pop(turn["id"], None)
-                        for message in turn["messages"]:
-                            chat.menus.pop(message["id"], None)
-                            message.pop("buttons", None)
                 if not chat.turns or chat.turns[-1].get("mask") != apples.MASK:
+                    yield chat
+                    continue
+                if state.get("retry") and state["retry"]["update"].get("callback_query"):
+                    chat.turns[-1].pop("retryable", None)
                     yield chat
                     continue
             if chat.reaction_mask and chat.reaction_mask not in drafts.edition.available():

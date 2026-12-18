@@ -36,19 +36,8 @@ class PublicText(Reply):
 
 
 class LisaEntry(PublicText):
+    model_config = ConfigDict(extra="forbid")
     mood: Text
-
-
-class LisaReaction(LisaEntry):
-    form: Literal["direct", "indirect"]
-
-
-class LisaDirect(LisaReaction):
-    form: Literal["direct"]
-
-
-class LisaIndirect(LisaReaction):
-    form: Literal["indirect"]
 
 
 class Question(Reply):
@@ -152,8 +141,7 @@ class Week(Reply):
 
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
-    "lisa_entry": LisaEntry, "lisa_reaction": LisaReaction,
-    "lisa_direct": LisaDirect, "lisa_indirect": LisaIndirect,
+    "lisa_entry": LisaEntry, "lisa_reaction": LisaEntry,
     "ask": Question, "reaction": Reaction, "miniature": PublicText,
     "collector": CollectorReaction, "lisa-diary": PublicText, "collection-tour": PublicText,
     "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,

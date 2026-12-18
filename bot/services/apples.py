@@ -3,16 +3,17 @@ from __future__ import annotations
 
 import json
 from functools import lru_cache
+from hashlib import sha256
 from pathlib import Path
 
 from pydantic import model_validator
 
-from ..voice_config import SPEECH, TRAITS, Edition, Persona, ReactionOptions, check_speech
+from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
 MODES = ("reaction", "free", "weather")
-OPPOSITE = {"direct": "indirect", "indirect": "direct"}
 MASK = "apples"
+DESCRIPTION = "Лиза пишет о своём. Настроение меняет и предмет записи, и манеру речи."
 MASK_FILE = "masks/lisa-apples.md"
 EXAMPLES_FILE = "apples/examples.txt"
 PUBLICATION = PROMPTS / "published" / "apples.json"
@@ -26,6 +27,46 @@ SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в �
 LABELS = {**SHARED, **{path: title for title, path, _ in STEPS.values()}}
 OPTIONS = ReactionOptions(mood=False, auto_mask=False, process=False, profile=False, history=False,
                           previous=False, guidance=False, source=False, base=False)
+
+# Ключи и положение ползунков сохраняются в версиях и сравнениях студии.
+TRAITS = {
+    "warmth": ("Теплота", "Сдержанно", "Нежно", [
+        "Сохрани привязанность в тайне. Довольно одного наблюдения.",
+        "Позволь нежности промелькнуть в мелочи.", "",
+        "Дай почувствовать нежность в том, как ты о ком-нибудь заботишься.",
+        "Сегодня можешь быть сентиментальна до бесстыдства.",
+    ]),
+    "direct": ("Откровенность", "Намёком", "Без утайки", [
+        "Оставь от происшествия одну подробность. Само происшествие можно утаить.",
+        "Умолчи о причине своего поступка.", "",
+        "Позволь себе признаться в своём желании без обиняков.",
+        "Запиши о себе даже то, в чём тебе самой совестно признаться.",
+    ]),
+    "challenge": ("Своенравие", "Уступчиво", "Самовластно", [
+        "Сегодня тебе легко примириться с обстоятельствами.",
+        "Ты готова немного поступиться своей прихотью.", "",
+        "Сегодня ты особенно разборчива в том, что тебе угодно.",
+        "Тебе необходимо немедленно устроить всё по-своему, до последней мелочи.",
+    ]),
+}
+
+# Узнаём только неизменённые файлы прежних редакций. Авторские правки
+# в любом другом поле той же версии остаются на месте.
+_PREVIOUS_DEFAULTS = {
+    "core/lisa.md": {
+        "0712c26da3265757951441876a83066190fdb93f1767750037c95cbb765956c7",
+        "cebc756b3f873400aedb9410954c01f9404739fcb14575964853218f21493ba0",
+    },
+    MASK_FILE: {
+        "e0fd4c9362ee20797c848d6b89fe8aca48020d488afcc16de424fcd89a7feae8",
+        "ab6847f822e8e18ac0046ac075498dd487a38bb345c3e2cf28e0685f2a33c4d3",
+    },
+    "apples/format.md": {"58c7771b7264dbafe0adbd9e8e80e23308f42076a12f2a96cc892be1a9b0789f"},
+    "apples/reaction.md": {
+        "e7cab554753e7b33ae9f0a6792ac2f418cfb9f4dd51ddc752651e41950e04dc1",
+        "50112235fdf5733fd9537292917e8bc6a7be7b1633f7b3700ebdfe751b78bc99",
+    },
+}
 
 
 @lru_cache
@@ -71,9 +112,13 @@ class AppleEdition(Edition):
             raise ValueError("Сохраните 103 эталонные реплики, разделяя их пустыми строками.")
         if not any(line.startswith("## ") for line in corpus.splitlines()):
             self.prompts[EXAMPLES_FILE] = _with_headings(corpus)
-            original = _source(MASK_FILE)
-            if m.text.strip() == original.split("\n\n", 1)[0]:
-                m.text = self.prompts[MASK_FILE] = original
+        for path, hashes in _PREVIOUS_DEFAULTS.items():
+            text = self.prompts[path].replace("\r\n", "\n").strip()
+            if sha256(text.encode()).hexdigest() in hashes:
+                self.prompts[path] = _source(path)
+        m.text = self.prompts[MASK_FILE]
+        if m.description == "Лиза сама выбирает настроение и форму отклика.":
+            m.description = DESCRIPTION
         check_speech(self.speech)
         check_speech(self._configured_speech("reaction", MASK))
         options = self.reaction_options or OPTIONS
@@ -91,7 +136,7 @@ class AppleEdition(Edition):
         value = self.masks[MASK].temperature
         return self.temperatures.get(task, default) if value is None else value
 
-    def sections(self, task, mask=MASK, form=None):
+    def sections(self, task, mask=MASK):
         if mask not in self.available(task=task):
             raise ValueError("Выберите действие Лизы.")
         parts = {"Личность Лизы": self.prompts["core/lisa.md"].strip(), "Маска": self.masks[MASK].text.strip()}
@@ -100,7 +145,7 @@ class AppleEdition(Edition):
         if self.reaction.speech:
             parts["Речь"] = "\n".join(
                 f"{SPEECH[k][0]} — " + (" · ".join(v) if isinstance(v, list) else str(v))
-                for k, v in self.speech_rules(task, MASK).items() if v
+                for k, v in self.speech_rules(task, MASK).items() if v and k != "advice"
             )
         parts["Формат ответа"] = self.prompts["apples/format.md"].strip()
         parts["Эталоны речи"] = "# Эталоны речи Лизы в яблоках\n\n" + self.prompts[EXAMPLES_FILE].strip()
@@ -108,16 +153,18 @@ class AppleEdition(Edition):
             parts["Примеры"] = "Дополнительные образцы стиля\n" + json.dumps(
                 [{"ситуация": x.input, "реплика": x.answer} for x in self.examples], ensure_ascii=False)
         instruction = self.prompts[STEPS[task][1]].strip()
-        if form:
-            instruction += f"\nНа этот раз выбор уже сделан. Обязательно используй форму {form}."
-        parts["Задача"] = "Текущая задача\n\n" + instruction
+        # Правило действует и при повторе со старыми редакторскими инструкциями.
+        parts["Задача"] = (
+            "Текущая задача\n\n" + instruction +
+            "\n\nВо всех случаях пиши от себя без прямого обращения к читателю, советов, цитат и пересказа. "
+            "Верни только JSON с полями mood и text."
+        )
         return {k: v for k, v in parts.items() if v}
 
 
 def baseline():
     prompts = {path: _source(path) for path in LABELS}
-    mask = Persona(name="Лиза в яблоках", text=prompts[MASK_FILE],
-                   description="Лиза сама выбирает настроение и форму отклика.")
+    mask = Persona(name="Лиза в яблоках", text=prompts[MASK_FILE], description=DESCRIPTION)
     return AppleEdition(prompts=prompts, temperatures={}, masks={MASK: mask})
 
 
@@ -138,29 +185,26 @@ def validate_prompts():
     published()
 
 
-async def generate(mode: str, *, text: str = "", form: str | None = None,
-                   weather: dict | None = None) -> dict:
+async def generate(mode: str, *, text: str = "", weather: dict | None = None) -> dict:
     from .. import llm, model_context
 
     if mode not in MODES or (mode == "reaction") != bool(text.strip()):
         raise ValueError("Для реакции нужна одна запись")
-    if form is not None and (mode != "reaction" or form not in OPPOSITE):
-        raise ValueError("Неизвестный вариант реакции")
     if (mode == "weather") != (weather is not None):
         raise ValueError("Проверь погоду для выбранного режима")
 
     task = "lisa_entry"
     data = {}
     if mode == "reaction":
-        task = "lisa_" + (form or "reaction")
+        task = "lisa_reaction"
         data = {"message": text}
     elif mode == "weather":
         data = {"weather": weather}
     active = model_context.experiment.get()
     edition = active.edition if active and isinstance(getattr(active, "edition", None), AppleEdition) else published()
-    sections = edition.sections(mode, form=form)
+    sections = edition.sections(mode)
     if active and isinstance(getattr(active, "edition", None), AppleEdition):
-        active.apple_mode, active.apple_form, active.apple_sections = mode, form, sections
+        active.apple_mode, active.apple_sections = mode, sections
     system = "\n\n".join(sections.values())
     return await llm.generate_json(task, [
         {"role": "system", "content": system},

@@ -1,10 +1,11 @@
 """Редакция «Лиза в яблоках» для обычного чата, редактора и лаборатории."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from ..services import apples, louvre
-from ..voice_config import SPEECH, TRAITS
+from ..voice_config import SPEECH
 from .chat import RETENTION_MS, now_ms
 from .history import _pack, _unpack
 from .settings import Drafts
@@ -22,6 +23,10 @@ class AppleDrafts(Drafts):
         if row:
             self.edition = self.edition_type.model_validate_json(row["data"])
             self.revision = row["id"]
+            previous = json.loads(row["data"])
+            current = self.data
+            if any(previous[key] != current[key] for key in ("prompts", "masks")):
+                self.commit(current, "Характер Лизы и дневниковая речь")
         else:
             self.commit(self.project(), "Лиза в яблоках")
 
@@ -45,7 +50,7 @@ class AppleDrafts(Drafts):
             "revision": self.revision, "groups": groups,
             "shared": {k: list(apples.SHARED) for k, steps in groups.items() if steps},
             "steps": self.steps, "labels": self.labels, "base": self.base,
-            "scales": TRAITS, "fields": SPEECH, "versions": versions,
+            "scales": apples.TRAITS, "fields": {k: v for k, v in SPEECH.items() if k != "advice"}, "versions": versions,
             "manualReactions": [apples.MASK], "maskFacets": {}, "diaryFacets": {},
             "maskUsage": {apples.MASK: {task: self._mask_usage(apples.MASK, task) for task in self.steps}},
             "defaultMasks": self.baseline().model_dump()["masks"], "defaultSpeech": {}, "sources": {},
