@@ -1,0 +1,21 @@
+"""Форма дневниковой записи общая для схемы ответа, предпросмотра и инспектора."""
+import re
+
+from razdel import sentenize
+
+MAX_SENTENCES = 3
+
+# В дневнике «упала на пол. Лежу» и «Я. Опять я» встречаются в значении
+# полных фраз. Razdel иногда принимает их за сокращение и инициал.
+_MISSED_BREAK = re.compile(r"(?:\b(?:пол|ум|им|гор|ком|Я)\.|[!?]|[а-яё]{5,}\.)\s+(?=[А-ЯЁа-яё])")
+
+
+def paragraph(text: str) -> str:
+    return " ".join(text.split())
+
+
+def sentence_count(text: str) -> int:
+    # Пропущенный пробел после точки не должен скрывать четвёртую фразу.
+    # Саму пунктуацию автора при этом не редактируем.
+    spaced = re.sub(r"(?<=[.!?…])(?=[А-ЯЁA-Z])", " ", text)
+    return sum(1 + len(_MISSED_BREAK.findall(part.text)) for part in sentenize(spaced))

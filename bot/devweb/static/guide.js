@@ -81,7 +81,8 @@ function fieldList(id) {
       if (rule) {
         const kind = d.fields[rule][1];
         item.append(note(Array.isArray(kind) ? kind.join(" · ") :
-          kind==="list" ? "По одному выражению на строку, до 1 000 символов." : "От 1 до 100 предложений."),
+          kind==="list" ? "По одному выражению на строку, до 1 000 символов." :
+          rule==="minimum" ? "1 или 2 предложения." : "От 1 до 3 предложений."),
           paragraph("Общее значение в v"+d.revision+" · "+(d.speech[rule]!=null ? display(d.speech[rule]) : "не задано")));
         if (d.speech_enabled) item.append(usageTable("Маска",Object.keys(d.maskUsage).map(key=>
           [d.masks[key].name,...tasks.map(task=>speechValue(key,task,rule))])));

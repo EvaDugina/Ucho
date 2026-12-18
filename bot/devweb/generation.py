@@ -13,6 +13,7 @@ from jiter import from_json
 from .. import request_runtime, userctx
 from ..config import LLM_PROVIDER_NAME
 from ..errors import LLMUnavailable
+from ..lisa_text import MAX_SENTENCES, paragraph, sentence_count
 from ..llm_schema import Completion
 from ..services import apples
 from ..voice_config import STEPS
@@ -23,15 +24,20 @@ PRIVATE_STEPS = {"lisa-diary": "Дневник Лизы", "collection-tour": "Э
 
 
 def preview(task, raw):
-    # Декодер отдаёт только опознанное поле JSON, включая незавершённую строку.
+    # В дневнике ждём конца поля text. Оборванный фрагмент длинной записи
+    # не должен появиться в чате, пока модель готовит повтор.
+    entry = task in {"lisa_reaction", "lisa_entry"}
     try:
-        data = from_json(raw.encode(), partial_mode="trailing-strings")
+        data = from_json(raw.encode(), partial_mode=True if entry else "trailing-strings")
     except ValueError:
         return ""
-    field = "text" if task.startswith("lisa_") else "question" if task == "ask" else "reaction"
+    field = "text" if entry else "question" if task == "ask" else "reaction"
     value = data.get(field) if isinstance(data, dict) else None
     if not isinstance(value, str):
         return ""
+    if entry:
+        text = paragraph(value)
+        return text if sentence_count(text) <= MAX_SENTENCES else ""
     if task == "ask":
         return value
     # До финала показываем только завершённые предложения, сохраняя исходный текст.

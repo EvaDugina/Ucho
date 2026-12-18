@@ -289,10 +289,16 @@ async def generate_json(task: str, messages: list[dict], temperature: float, *, 
             active.format_error(retry=attempt == 1)
         if attempt == 2:
             raise LLMFormatError(task)
-        instruction = (
-            "\nПредыдущий ответ не соответствует формату. Верни только JSON по этой схеме:\n"
-            + json.dumps(schema.json_schema(), ensure_ascii=False)
-        )
+        if cause == "lisa_too_long":
+            instruction = (
+                "\nПредыдущая запись длиннее трёх предложений. Напиши короче, оставь одну мысль. "
+                "Одно или два предложения в одном абзаце. Верни только JSON с полями mood и text."
+            )
+        else:
+            instruction = (
+                "\nПредыдущий ответ не соответствует формату. Верни только JSON по этой схеме:\n"
+                + json.dumps(schema.json_schema(), ensure_ascii=False)
+            )
         messages = [{**messages[0], "content": messages[0]["content"] + instruction}, *messages[1:]]
 
 

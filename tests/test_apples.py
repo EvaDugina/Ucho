@@ -14,8 +14,11 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from bot import apple_telegram, llm, request_runtime, session, session_log, users
 from bot.devweb.apples import AppleDrafts, create_app
+from bot.devweb.generation import preview
 from bot.devweb.settings import DEFAULT_MODEL
 from bot.errors import LLMFormatError
+from bot.lisa_text import sentence_count
+from bot.llm_schema import LisaEntry
 from bot.services import apples, garden_weather, louvre
 
 OBSOLETE = {"mood": "зависть", "form": "direct", "text": "Как тебе везёт!"}
@@ -26,6 +29,7 @@ OLD_MASK = """О человеческих чувствах ты порой го�
 и пропустить имя жениха. Доверь читателю остальное. Если смешно,
 сохраняй полную серьёзность. Можешь закончить на самом происшествии."""
 ENTRY = {"mood": "каприз", "text": "Нужен кардинал."}
+LONG_ENTRY = {"mood": "досада", "text": "Нечего надеть!\nБедствую.\nОпять в одном и том же.\nТуфли протёрла."}
 
 
 def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
@@ -45,10 +49,23 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
     data["masks"][MASK]["text"] = data["prompts"][MASK_FILE] = OLD_MASK
     restored = apples.AppleEdition.model_validate(data)
     for mode in apples.MODES:
-        prompt = "\n\n".join(restored.sections(mode).values())
-        assert prompt.count(grouped.strip()) == 1
+        sections = restored.sections(mode)
+        prompt = "\n\n".join(sections.values())
+        corpus = sections["Эталоны речи"]
+        assert prompt.count(corpus) == 1
+        assert corpus.count("## ") == 13
+        assert apples.reference_lines(corpus.split("\n\n", 1)[1]) == [" ".join(s.split()) for s in entries]
+        assert "## Жажда близости и маленькие неприличия\nТолько интонация." in corpus
+        assert "## На волю, в гости, на чужую свадьбу\nТолько интонация." in corpus
+        assert "Её длину не повторяй" in corpus
+        assert "Дождь кончился. Пошли сухие плечи." in corpus
+        assert restored.prompts[EXAMPLES_FILE] == grouped
         assert "103 эталонные реплики" in prompt
         assert "без прямого обращения к читателю" in prompt
+        assert "Один абзац без переносов строк" in sections["Задача"]
+        assert "нет встреч, взаимодействия с людьми и телесной близости" in sections["Задача"]
+        assert "чтобы на мне кто-нибудь уснул" not in prompt and "трёх строк" not in prompt
+        assert "Какая у неё была безобразная походка. Весь день завидую." in sections["Личность Лизы"]
         assert "direct" not in prompt and '"form"' not in prompt
         for detail in (
             "неуёмное участие в чужих судьбах", "расточительная щедрость", "пристрастие к вещам",
@@ -72,6 +89,8 @@ def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
     previous["prompts"][apples.MASK_FILE] = previous["masks"]["apples"]["text"] = OLD_MASK
     previous["traits"]["challenge"] = 5
     previous["speech"]["advice"] = "допустимы"
+    previous["speech"].update(minimum=4, maximum=8)
+    previous["masks"]["apples"]["speech"] = {"maximum": 6}
     with drafts.db:
         drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(previous),))
     drafts.db.close()
@@ -82,6 +101,8 @@ def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
         assert json.loads(drafts.db.execute("SELECT data FROM versions WHERE id=1").fetchone()[0]) == previous
         assert drafts.edition.masks["apples"].text == apples.baseline().prompts[apples.MASK_FILE]
         assert drafts.edition.prompts["core/lisa.md"] == "Характер в моей редакции."
+        assert drafts.edition.speech == {"advice": "допустимы", "minimum": 2, "maximum": 3}
+        assert drafts.edition.masks["apples"].speech == {"maximum": 3}
         parts = drafts.edition.sections("reaction")
         assert "по-своему" in parts["Характер"] and "советы — допустимы" not in str(parts)
         drafts.db.close()
@@ -100,11 +121,50 @@ async def test_all_examples_for_each_request_and_format_retry(stub_completion):
     assert model.await_count == 4
     for i, call in enumerate(model.await_args_list):
         system, data = call.args[1]
-        assert apples._source(apples.EXAMPLES_FILE).strip() in system["content"]
+        assert apples.reference_prompt(apples._source(apples.EXAMPLES_FILE)) in system["content"]
         assert json.loads(data["content"]) == ({"message": "В парке"} if i < 2 else {})
     for mode, kwargs in [("free", {"text": "ввод"}), ("reaction", {}), ("weather", {}), ("other", {})]:
         with pytest.raises(ValueError):
             await apples.generate(mode, **kwargs)
+
+
+@pytest.mark.parametrize("raw,expected,count", [
+    (" Бедствую! ", "Бедствую!", 1),
+    ("Сегодня…\r\n\r\n  Кто?! \t Я.", "Сегодня… Кто?! Я.", 3),
+    ("Слышала А. С. Пушкина.\nКаков!", "Слышала А. С. Пушкина. Каков!", 2),
+    ("Я, т. е. моя тень.\u2028Какой нос!", "Я, т. е. моя тень. Какой нос!", 2),
+    ("Уже 3.15.\nИ что?!", "Уже 3.15. И что?!", 2),
+    ("Болит... и ладно.", "Болит... и ладно.", 1),
+    ("Легла на пол. И уснула.", "Легла на пол. И уснула.", 2),
+])
+def test_diary_paragraph_and_preview(raw, expected, count):
+    entry = {**ENTRY, "text": raw}
+    assert LisaEntry.model_validate(entry).text == expected
+    assert sentence_count(expected) == count
+    for task in ("lisa_entry", "lisa_reaction"):
+        assert preview(task, json.dumps(entry)) == expected
+        assert preview(task, json.dumps(LONG_ENTRY)[:-2]) == ""
+        assert preview(task, json.dumps(LONG_ENTRY)) == ""
+
+
+@pytest.mark.parametrize("text", ["Села на пол. Уснула. Опять. Болит.", "Я. Я. Я. Я.", "Что? где? когда? зачем?"])
+def test_four_short_sentences_never_reach_preview(text):
+    assert sentence_count(text) == 4
+    assert preview("lisa_reaction", json.dumps({**ENTRY, "text": text})) == ""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,kwargs", [
+    ("reaction", {"text": "Не знаю, что надеть."}), ("free", {}), ("weather", {"weather": {"season": "зима"}}),
+])
+async def test_long_entry_retries_with_shorter_request(mode, kwargs, stub_completion):
+    model = AsyncMock(side_effect=[LONG_ENTRY, {**ENTRY, "text": "Опять в шёлке.\nДо чего надоело!"}])
+    stub_completion(model)
+    reply = await apples.generate(mode, **kwargs)
+    assert reply == {**ENTRY, "text": "Опять в шёлке. До чего надоело!"}
+    first, retry = [call.args[1] for call in model.await_args_list]
+    assert first[1:] == retry[1:]
+    assert "Напиши короче" in retry[0]["content"] and LONG_ENTRY["text"] not in str(retry)
 
 
 @pytest.mark.asyncio
@@ -210,10 +270,14 @@ async def test_telegram_weather_and_free(tg, stub_completion, weather_http):
 
 
 @pytest.mark.asyncio
-async def test_pending_uses_only_original_message(tg, stub_completion):
-    model = AsyncMock(side_effect=[{}, {}, REACTION])
+@pytest.mark.parametrize("bad", [{}, LONG_ENTRY, {"mood": "злость", "text": "Что?!Я?Да.Ну и что!"}])
+async def test_pending_uses_only_original_message(tg, stub_completion, bad):
+    model = AsyncMock(side_effect=[bad, bad, REACTION])
     stub_completion(model)
     await tg.feed("Невеста")
+    assert model.await_count == 2
+    assert "дважды" in tg.calls[-1].text
+    assert [e["text"] for e in session_log.iter_events()] == ["Невеста"]
     event_id = session.get().pending_answer_event_id
     assert event_id and request_runtime.can_recover(tg.bot.id, event_id)
     session.restore_all(only_uid=tg.uid, restore_voice=False)
@@ -244,7 +308,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         task_input = json.loads(kwargs["messages"][1]["content"])
         if "message" in task_input:
             assert any(e["text"] == task_input["message"] for e in session_log.iter_events())
-            return Stream(REACTION)
+            return Stream({**REACTION, "text": "Сидела весь день.\n\nУстала."})
         choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(ENTRY)))
         return SimpleNamespace(choices=[choice], id="response")
 
@@ -289,6 +353,8 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert len(turn["steps"]) == 1 and payload["text"] in turn["steps"][0]["system"]
         assert not weather_http.get.called
         msg = turn["messages"][-1]
+        assert msg["text"] == turn["steps"][0]["result"]["text"] == "Сидела весь день. Устала."
+        assert turn["checks"]["sentences"] == 2
         assert not msg.get("buttons")
         for button in ("lisa:direct", "lisa:indirect"):
             stale = await client.post(url + "/messages", json={"menu": msg["id"], "value": button})
@@ -362,17 +428,17 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
 
             assert task == "lisa_reaction"
             assert json.loads(messages[1]["content"]) == {"message": payload["input"]}
-            assert apples._source(apples.EXAMPLES_FILE).strip() in messages[0]["content"]
+            assert apples.reference_prompt(apples._source(apples.EXAMPLES_FILE)) in messages[0]["content"]
             assert "direct" not in messages[0]["content"]
             if self.prepare_only:
                 self.chat.replays[1] = {"text": payload["input"], "domain": None, "task": "reaction", "form": "direct"}
                 raise Prepared()
             self.turn["steps"].append({})
-            return SimpleNamespace(raw=json.dumps(REACTION), model="local")
+            return SimpleNamespace(raw=json.dumps({**REACTION, "text": "Одна.\nИ хорошо!"}), model="local")
 
         monkeypatch.setattr("bot.devweb.generation.Experiment.generate", complete)
         job = Job(studio, payload)
         await job.task
-        assert job.state["variants"][0]["answer"] == REACTION["text"]
+        assert job.state["variants"][0]["answer"] == "Одна. И хорошо!"
     finally:
         await studio.shutdown(None)

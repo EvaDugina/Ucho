@@ -1,6 +1,8 @@
 """Проверяемые признаки речи. Стиль и уместность оценивает владелец."""
 import re
 
+from ..lisa_text import sentence_count
+
 SENTENCES = re.compile(r"[^.!?…？]+(?:[.!?…？]+|$)")
 MARKS = {"dots": r"…|\.{3}", "dash": r"[—–]|\s-\s", "emoji": r"[☀-➿\U0001F300-\U0001FAFF]",
          "profanity": r"(?i)\b(?:хуй|бля(?:ть|дь)|пизд\w*|ебать)\b"}
@@ -13,7 +15,7 @@ def check(text, task, rules):
         issues.append("В /ask нужен ровно один вопрос")
     if task == "reaction" and questions:
         issues.append("Встречный вопрос в реакции")
-    count = sum(bool(s.strip()) for s in SENTENCES.findall(text))
+    count = sentence_count(text) if task == "entry" else sum(bool(s.strip()) for s in SENTENCES.findall(text))
     if not rules.get("minimum", 1) <= count <= rules.get("maximum", 10000):
         issues.append("Количество предложений вне диапазона")
     for key in ("ban", "replace", "cliches"):

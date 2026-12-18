@@ -5,9 +5,11 @@ from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator
+from pydantic_core import PydanticCustomError
 
 from . import about, moods
 from .config import DOMAINS
+from .lisa_text import MAX_SENTENCES, paragraph, sentence_count
 from .voice import MaskProposal
 
 Text = Annotated[str, StringConstraints(pattern=r"\S")]
@@ -38,6 +40,14 @@ class PublicText(Reply):
 class LisaEntry(PublicText):
     model_config = ConfigDict(extra="forbid")
     mood: Text
+
+    @field_validator("text")
+    @classmethod
+    def diary_entry(cls, text: str) -> str:
+        text = paragraph(text)
+        if sentence_count(text) > MAX_SENTENCES:
+            raise PydanticCustomError("lisa_too_long", "Больше трёх предложений в записи Лизы")
+        return text
 
 
 class Question(Reply):

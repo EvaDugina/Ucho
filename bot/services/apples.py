@@ -8,6 +8,7 @@ from pathlib import Path
 
 from pydantic import model_validator
 
+from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
@@ -33,8 +34,8 @@ TRAITS = {
     "warmth": ("Теплота", "Сдержанно", "Нежно", [
         "Сохрани привязанность в тайне. Довольно одного наблюдения.",
         "Позволь нежности промелькнуть в мелочи.", "",
-        "Дай почувствовать нежность в том, как ты о ком-нибудь заботишься.",
-        "Сегодня можешь быть сентиментальна до бесстыдства.",
+        "Ты можешь побранить кого-нибудь от избытка беспокойства за его судьбу.",
+        "Сегодня можешь быть сентиментальна до бесстыдства по поводу самой ничтожной вещицы.",
     ]),
     "direct": ("Откровенность", "Намёком", "Без утайки", [
         "Оставь от происшествия одну подробность. Само происшествие можно утаить.",
@@ -54,15 +55,23 @@ TRAITS = {
 # в любом другом поле той же версии остаются на месте.
 _PREVIOUS_DEFAULTS = {
     "core/lisa.md": {
+        "5314655e3770161f29b4bf287aaaeaef4d0fc45e0475b8bfe8fe51690a2bb391",
         "0712c26da3265757951441876a83066190fdb93f1767750037c95cbb765956c7",
         "cebc756b3f873400aedb9410954c01f9404739fcb14575964853218f21493ba0",
     },
     MASK_FILE: {
+        "fd39a43ea8b2878905c3c1d34237aae303e1b6c35b9f31e6e981bc2bb16227bc",
         "e0fd4c9362ee20797c848d6b89fe8aca48020d488afcc16de424fcd89a7feae8",
         "ab6847f822e8e18ac0046ac075498dd487a38bb345c3e2cf28e0685f2a33c4d3",
     },
-    "apples/format.md": {"58c7771b7264dbafe0adbd9e8e80e23308f42076a12f2a96cc892be1a9b0789f"},
+    "apples/format.md": {
+        "58c7771b7264dbafe0adbd9e8e80e23308f42076a12f2a96cc892be1a9b0789f",
+        "d7b270f412c085636e7d10611376667becdb3c9215738fdb332fd34dc0d91ee5",
+    },
+    "apples/free.md": {"a49317937c876c817a32dbba8fa6380a4260a23071204443ed8a87a04f2f6cc3"},
+    "apples/weather.md": {"9785b017769eec67dd6642339e8d866905fcba1ee17c9d52a302f3d92afd8fc0"},
     "apples/reaction.md": {
+        "6c0771e92ad3a4bfdb5f4a50f6d97b30967d2388ceca6de19617d191a5dbcea9",
         "e7cab554753e7b33ae9f0a6792ac2f418cfb9f4dd51ddc752651e41950e04dc1",
         "50112235fdf5733fd9537292917e8bc6a7be7b1633f7b3700ebdfe751b78bc99",
     },
@@ -85,6 +94,26 @@ def _with_headings(text):
 def reference_lines(text):
     blocks = [block.strip() for block in text.strip().split("\n\n")]
     return [block for block in blocks if block and not block.startswith("## ")]
+
+
+def reference_prompt(text):
+    """В редакторе остаётся оригинал. Пояснения относятся к заголовкам, а не к репликам."""
+    guidance = {
+        "## Перед зеркалом. Наряды, стыд и самолюбование":
+            "У записи «Нечего надеть» бери только интонацию. Её длину не повторяй.",
+        "## Жажда близости и маленькие неприличия":
+            "Только интонация. Оставь за пределами записи желания общения, заботы и прикосновений.",
+        "## Художественные затеи":
+            "В затеях с участием других людей бери только интонацию. Предметом затеи может стать сама вещь.",
+        "## На волю, в гости, на чужую свадьбу":
+            "Только интонация. Не переноси в свою запись мечты о встречах, гостях и совместных занятиях.",
+    }
+    blocks = ["# Эталоны речи Лизы в яблоках"]
+    for block in text.strip().replace("\r\n", "\n").split("\n\n"):
+        line = paragraph(block)
+        if line:
+            blocks.append(line + "\n" + guidance[line] if line in guidance else line)
+    return "\n\n".join(blocks)
 
 
 class AppleEdition(Edition):
@@ -121,6 +150,12 @@ class AppleEdition(Edition):
             m.description = DESCRIPTION
         check_speech(self.speech)
         check_speech(self._configured_speech("reaction", MASK))
+        # Старые общие и локальные настройки позволяли требовать до 100 предложений.
+        for rules in (self.speech, m.speech):
+            if "minimum" in rules:
+                rules["minimum"] = min(rules["minimum"], 2)
+            if "maximum" in rules:
+                rules["maximum"] = min(rules["maximum"], MAX_SENTENCES)
         options = self.reaction_options or OPTIONS
         self.reaction_options = OPTIONS.model_copy(update={k: getattr(options, k) for k in ("traits", "speech", "examples")})
         self.mood_enabled = False
@@ -148,15 +183,18 @@ class AppleEdition(Edition):
                 for k, v in self.speech_rules(task, MASK).items() if v and k != "advice"
             )
         parts["Формат ответа"] = self.prompts["apples/format.md"].strip()
-        parts["Эталоны речи"] = "# Эталоны речи Лизы в яблоках\n\n" + self.prompts[EXAMPLES_FILE].strip()
+        parts["Эталоны речи"] = reference_prompt(self.prompts[EXAMPLES_FILE])
         if task == "reaction" and self.reaction.examples and self.examples:
             parts["Примеры"] = "Дополнительные образцы стиля\n" + json.dumps(
-                [{"ситуация": x.input, "реплика": x.answer} for x in self.examples], ensure_ascii=False)
+                [{"ситуация": x.input, "реплика": paragraph(x.answer)} for x in self.examples], ensure_ascii=False)
         instruction = self.prompts[STEPS[task][1]].strip()
         # Правило действует и при повторе со старыми редакторскими инструкциями.
         parts["Задача"] = (
-            "Текущая задача\n\n" + instruction +
-            "\n\nВо всех случаях пиши от себя без прямого обращения к читателю, советов, цитат и пересказа. "
+            f"Текущая задача\n\n{instruction}\n\n"
+            "Во всех случаях пиши от себя без прямого обращения к читателю, советов, цитат и пересказа. "
+            "Если в примере есть мечта об общении, чужой заботе или прикосновении, бери только интонацию. "
+            "В твоих желаниях нет встреч, взаимодействия с людьми и телесной близости. "
+            "Один абзац без переносов строк. Одно или два предложения. Третье лишь в виде редкого исключения. "
             "Верни только JSON с полями mood и text."
         )
         return {k: v for k, v in parts.items() if v}

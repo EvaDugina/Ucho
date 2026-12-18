@@ -116,7 +116,8 @@ function speechEditor(rules, maskKey=null) {
     let n;
     if(kind==="list") n=input(value?.join("\n"),inherited||"По одному на строку","area");
     else if(kind==="count"){
-      n=input(value,hint,"number");n.min=1;n.max=100;
+      n=input(value,hint,"number");n.min=1;
+      n.max=ui.data.masks.apples ? (key==="minimum" ? 2 : 3) : 100;
     } else n=select({"":hint,...Object.fromEntries(kind.map(x=>[x,x]))},value);
     n.name=key;
     const original=JSON.stringify(value)===JSON.stringify(defaults?.[key]);
