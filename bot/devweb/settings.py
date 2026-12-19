@@ -153,6 +153,8 @@ class Drafts:
         previous = None
         for row in self.db.execute("SELECT * FROM versions ORDER BY id"):
             data = self.edition_type.model_validate_json(row["data"]).model_dump()
+            if name not in data["prompts"]:
+                continue
             content = (data["prompts"][name], data["temperatures"].get(step))
             if content != previous:
                 versions.append({"id": row["id"], "name": row["name"], "created": row["created"],

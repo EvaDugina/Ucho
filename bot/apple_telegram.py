@@ -41,10 +41,12 @@ def variant_buttons(current: str) -> InlineKeyboardMarkup:
         "artist": "Самодурка", "romance": "Романтичка", "mischief": "Озорная",
         "isolation": "Изоляция", "happiness": "Счастье", "pride": "Гордость",
         "appetite": "Ненасытная", "faith": "Бог", "plain": "Как есть",
+        "holiday": "Праздник", "gifts": "Подарки", "shade": "Оттенок",
+        "spite": "Назло", "memory": "Помню", "at_once": "Всё сразу",
     }
     options = [
         InlineKeyboardButton(text=("✓ " if key == current else "") + labels[key], callback_data=data)
-        for data, key in apples.VARIANTS.items() if key
+        for data, key in apples.active_edition().variants.items() if key
     ]
     auto = InlineKeyboardButton(text=apples.ANOTHER_LABEL, callback_data=apples.ANOTHER)
     return InlineKeyboardMarkup(inline_keyboard=[
@@ -91,7 +93,8 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         weather = active.turn.get("weather", weather)
         chosen = active.turn.get("disposition", chosen)
     pending = current.pending_voice or {}
-    if event and pending.get("event_id") == event["event_id"] and pending.get("lisa_mask") in apples.MOODS:
+    if (event and pending.get("event_id") == event["event_id"]
+            and pending.get("lisa_mask") in apples.active_edition().moods):
         chosen = pending["lisa_mask"]
 
     def save_choice(mask):
@@ -233,7 +236,8 @@ async def another(callback: CallbackQuery):
     def valid():
         nonlocal last
         last = _last_entry()
-        return last and isinstance(callback.message, Message) and last[0] == callback.message.message_id
+        return (last and isinstance(callback.message, Message) and last[0] == callback.message.message_id
+                and callback.data in apples.active_edition().variants)
 
     async def work():
         _, previous, original = last

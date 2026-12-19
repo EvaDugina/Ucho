@@ -29,10 +29,11 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-def variant_buttons():
+def variant_buttons(edition):
     # В студии достаточно места для полных названий из редактора промптов.
-    return [{"label": apples.MOODS[key][0] if key else apples.ANOTHER_LABEL, "value": data, "mood": key}
-            for data, key in apples.VARIANTS.items()]
+    moods = edition.moods
+    return [{"label": moods[key][0] if key else apples.ANOTHER_LABEL, "value": data, "mood": key}
+            for data, key in edition.variants.items()]
 
 
 class LocalTransport(BaseSession):
@@ -74,7 +75,7 @@ class LocalTransport(BaseSession):
         if name == "sendPhoto":
             output["photo"] = "/start-mirror.png"
         if method.reply_markup:
-            output["buttons"] = variant_buttons() if turn.get("disposition") in apples.MOODS else [
+            output["buttons"] = variant_buttons(active.edition) if turn.get("disposition") in apples.MOODS else [
                 {"label": b.text, "value": b.callback_data}
                 for row in method.reply_markup.inline_keyboard for b in row
             ]
@@ -154,6 +155,16 @@ class Chat:
     def changed(self, turn):
         if any(item is turn for item in self.turns):
             self.emit("turn", turn)
+
+    def refresh_variants(self, edition):
+        # При восстановлении другой редакции остаётся видна уже написанная реплика.
+        if not self.menus:
+            return
+        for turn in reversed(self.turns):
+            for message in turn["messages"]:
+                if message["id"] in self.menus and turn.get("disposition") in apples.MOODS:
+                    message["buttons"] = variant_buttons(edition)
+                    self.changed(turn)
 
     def remove_output(self, number):
         if self.menus.pop(number, None) is not None:

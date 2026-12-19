@@ -204,7 +204,7 @@ class History:
                         if (message["id"] in menus and turn.get("disposition") in apples.MOODS
                                 and any(b.get("value") == apples.ANOTHER for b in message.get("buttons", []))):
                             chat.menus[message["id"]] = menus[message["id"]]
-                            message["buttons"] = variant_buttons()
+                            message["buttons"] = variant_buttons(drafts.edition)
                         else:
                             message.pop("buttons", None)
                     if turn.get("mask") != apples.MASK:

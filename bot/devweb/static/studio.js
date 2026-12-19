@@ -93,7 +93,7 @@ export async function preview(data, key="apples", task="reaction", disposition="
     output.replaceChildren();
     for (const [name, text] of Object.entries(sections)) {
       const part = details(name, pre(text));
-      part.open = ["Характер","Речь","Примеры","Расположение духа","Избранные эталоны","Выбор настроения"].includes(name);
+      part.open = ["Характер","Речь","Язык и пунктуация","Примеры","Расположение духа","Избранные эталоны","Выбор настроения"].includes(name);
       output.append(part);
     }
     output.append(details("Весь промпт", pre(Object.values(sections).join("\n\n"))));
@@ -194,7 +194,7 @@ function moodEditor(config) {
   selectMood.oninput=e=>e.stopPropagation();
   selectMood.onchange=draw;
   draw();
-  return group("mask-editor",title("Девять расположений духа"),
+  return group("mask-editor",title("Расположения духа · "+Object.keys(ui.data.dispositions).length),
     note("Лиза выбирает настроение сама. Здесь можно изменить инструкцию выбора и каждую маску. Общие правила и все эталоны сохраняются."),
     field("Промпт для редактирования",selectMood),pane);
 }
@@ -354,7 +354,17 @@ function maskEditor(body, config, key="apples", task="reaction") {
   editor.append(group("mask-state",group("spread",onlyReaction ? note("Реакции и самостоятельные записи") : mode,activeLabel),
     group("mask-hint",status,composition)),
     field("Название",name),field("Описание",desc),note("Название и описание видны в студии. В промпт маски они не входят."),
-    field("Манера речи",tone), referenceExamples(config));
+    field("Манера речи",tone));
+  const language = "apples/language.md";
+  if (config.prompts[language]) {
+    const rules = input(config.prompts[language],"","area");
+    rules.required = true;
+    rules.className = "large";
+    rules.oninput = () => {config.prompts[language] = rules.value;};
+    editor.append(field(ui.data.labels[language], rules),
+      note("Общая инструкция для всех масок действует и при выключенных речевых привычках."));
+  }
+  editor.append(referenceExamples(config));
   if (facets) editor.append(facets);
   editor.append(advanced("Тонкая настройка маски",grid(field("Температура",temp,{article:"masks",origin:m.temperature==null?"Унаследовано":"Изменено вручную"}),onlyReaction ? null : autoLabel),
       ...(onlyReaction ? [] : [field("Условия автовыбора",rules),autoNote]),field("Промпт маски",text),
@@ -388,7 +398,8 @@ async function history(body) {
   const reload = () => page("versions");
   const restore = async id => {
     const result = await ui.api("versions/" + id);
-    const path = select({"":"Вся конфигурация", ...ui.data.labels});
+    const available = Object.entries(ui.data.labels).filter(([key])=>Object.hasOwn(result.edition.prompts,key));
+    const path = select({"":"Вся конфигурация", ...Object.fromEntries(available)});
     modal("Восстановить v" + id, field("Компонент",path),note("Будет создана новая версия. История сохранится."),
       button("Восстановить",async () => {
         const game = ui.data.manualReactions.find(key=>path.value==="masks/lisa-"+key+".md");

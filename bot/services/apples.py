@@ -17,6 +17,7 @@ MODES = ("reaction", "free", "weather")
 MASK = "apples"
 DESCRIPTION = "Лиза пишет о своём. Настроение меняет и предмет записи, и манеру речи."
 MASK_FILE = "masks/lisa-apples.md"
+LANGUAGE_FILE = "apples/language.md"
 EXAMPLES_FILE = "apples/examples.txt"
 ORIGINAL_COUNT = 103
 REFERENCE_COUNT = 105
@@ -43,7 +44,7 @@ _DIARY_MOODS = {
     "plain": ("Лиза как есть", "Обыкновенный день, домашние дела, случайное воспоминание", (4, 15, 9, 5, 10, 39, 12, 11, 14, 7, 48)),
 }
 # Номера записей в авторском собрании, начиная с единицы. Текст берём из самой версии.
-MOODS = {
+_HOUSE_MOODS = {
     "artist": ("Художественная самодурка", "Срочная затея, страсть распоряжаться и беспощадный глаз художницы",
                (91, 94, 36, 95, 69, 96, 70)),
     "romance": ("Порочная романтичка", "Светские приличия, разгаданная тайна и удовольствие от собственного греха",
@@ -63,13 +64,30 @@ MOODS = {
     "plain": ("Лиза как есть", "Обыкновенный день, невольная привычка всё примечать, короткая весть о себе",
               (4, 9, 5, 15, 39, 10, 11, 50, 7, 14, 48)),
 }
+MOODS = {
+    **_HOUSE_MOODS,
+    "holiday": ("Тайный праздник", "Сама придумала, что проделать наедине с собой, и продлила удовольствие",
+                (20, 23, 28, 60, 61, 64, 104, 105)),
+    "gifts": ("Несостоявшиеся подарки", "Кому бы что подарить. Размах щедрости и унижение оттого, что дарить нечего",
+              (23, 30, 62, 68, 70, 78, 85, 101)),
+    "shade": ("Точный оттенок", "Нужно верно передать увиденное. Ради оттенка или поворота лица прервёт признание",
+              (9, 11, 15, 36, 39, 54, 69, 95)),
+    "spite": ("Назло", "У великолепной затеи есть тайная причина. Какое удовольствие кому-нибудь досадить",
+              (1, 56, 67, 77, 79, 91, 93, 94)),
+    "memory": ("Пока я помню", "Страх утратить увиденное, спешка записать подробность или счастье вспомнить её",
+               (10, 12, 41, 44, 49, 54, 55, 60, 63, 65, 105)),
+    "at_once": ("Всё сразу", "Два совершенно разных дела одинаково неотложны. Переходит от одного к другому",
+                (35, 36, 39, 45, 53, 54, 55, 69, 73, 79)),
+}
 # None оставляет выбор Лизе. Кнопка конкретной маски разрешает и прежнее настроение.
 VARIANTS = {ANOTHER: None, **{f"apples:mood:{key}": key for key in MOODS}}
 MOOD_FILES = {key: f"apples/moods/{key}.md" for key in MOODS}
 MOOD_LABELS = {CHOOSER: "Выбор настроения", **{path: MOODS[k][0] for k, path in MOOD_FILES.items()}}
-SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках",
+SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках", LANGUAGE_FILE: "Язык и пунктуация",
           "apples/format.md": "Формат ответа", EXAMPLES_FILE: "Эталонные реплики"}
 LABELS = {**SHARED, **MOOD_LABELS, **{path: title for title, path, _ in STEPS.values()}}
+_LEGACY_MOOD_PATHS = (CHOOSER, *(MOOD_FILES[key] for key in _HOUSE_MOODS))
+_LEGACY_PATHS = (LABELS.keys() - MOOD_LABELS.keys() - {LANGUAGE_FILE}) | set(_LEGACY_MOOD_PATHS)
 OPTIONS = ReactionOptions(mood=False, auto_mask=False, process=False, profile=False, history=False,
                           previous=False, guidance=False, source=False, base=False)
 
@@ -201,18 +219,33 @@ class AppleEdition(Edition):
     """Снимок редактора с одним голосом. Импорт и Arena подчиняются тем же правилам."""
 
     # В старых снимках и экспортах студии такого поля ещё не было.
-    mood_set: Literal["diary", "house"] = "diary"
+    mood_set: Literal["diary", "house", "letters"] = "diary"
 
     @property
     def moods(self):
+        if self.mood_set == "letters":
+            return MOODS
         if self.mood_set == "diary":
             return _DIARY_MOODS
         # Поздние добавления не должны менять запросы сохранённых версий.
         count = len(reference_lines(self.prompts[EXAMPLES_FILE]))
         if count == REFERENCE_COUNT:
-            return MOODS
+            return _HOUSE_MOODS
         return {key: (name, hint, tuple(i for i in indices if i <= count))
-                for key, (name, hint, indices) in MOODS.items()}
+                for key, (name, hint, indices) in _HOUSE_MOODS.items()}
+
+    @property
+    def variants(self):
+        moods = self.moods
+        return {data: key for data, key in VARIANTS.items() if key is None or key in moods}
+
+    @property
+    def hidden_speech(self):
+        return {"advice", "dots", "dash", "emoji"} if self.mood_set == "letters" else {"advice"}
+
+    def speech_rules(self, task, mask):
+        hidden = self.hidden_speech
+        return {k: v for k, v in super().speech_rules(task, mask).items() if k not in hidden}
 
     @model_validator(mode="before")
     @classmethod
@@ -220,16 +253,17 @@ class AppleEdition(Edition):
         # Дополняем старый снимок целиком. Удаление части нового комплекта — ошибка.
         if isinstance(data, dict) and isinstance(data.get("prompts"), dict):
             prompts = data["prompts"]
-            if not prompts.keys() & MOOD_LABELS.keys():
-                return {**data, "prompts": {**prompts, **{path: _source(path) for path in MOOD_LABELS}}}
+            if data.get("mood_set", "diary") == "diary" and not prompts.keys() & MOOD_LABELS.keys():
+                return {**data, "prompts": {**prompts, **{path: _source(path) for path in _LEGACY_MOOD_PATHS}}}
         return data
 
     @model_validator(mode="after")
     def valid(self):
-        if self.masks.keys() != {MASK} or self.prompts.keys() != LABELS.keys() or self.temperatures.keys() - STEPS.keys():
+        paths = LABELS.keys() if self.mood_set == "letters" else _LEGACY_PATHS
+        if self.masks.keys() != {MASK} or self.prompts.keys() != paths or self.temperatures.keys() - STEPS.keys():
             raise ValueError("Доступна только редакция «Лиза в яблоках».")
-        if any(not self.prompts[path].strip() for path in MOOD_LABELS):
-            raise ValueError("Заполните промпты девяти настроений и выбора.")
+        if any(not self.prompts[path].strip() for path in paths if path in MOOD_LABELS or path == LANGUAGE_FILE):
+            raise ValueError("Заполните инструкции выбора, настроений и языка этой версии.")
         m = self.masks[MASK]
         if not m.active or m.archived or m.auto or m.facets or m.text != self.prompts[MASK_FILE]:
             raise ValueError("Оставьте активной маску «Лиза в яблоках» без автовыбора.")
@@ -238,7 +272,10 @@ class AppleEdition(Edition):
         if any(x.mask != MASK or x.task != "reaction" for x in self.examples):
             raise ValueError("Примеры доступны для реакций Лизы.")
         corpus = self.prompts[EXAMPLES_FILE]
-        if len(reference_lines(corpus)) not in (ORIGINAL_COUNT, REFERENCE_COUNT):
+        count = len(reference_lines(corpus))
+        if self.mood_set == "letters" and count != REFERENCE_COUNT:
+            raise ValueError(f"Сохраните все {REFERENCE_COUNT} эталонных реплик, разделяя их пустыми строками.")
+        if count not in (ORIGINAL_COUNT, REFERENCE_COUNT):
             raise ValueError(f"Сохраните {REFERENCE_COUNT} эталонных реплик или прежние {ORIGINAL_COUNT}, "
                              "разделяя их пустыми строками.")
         if not any(line.startswith("## ") for line in corpus.splitlines()):
@@ -273,13 +310,22 @@ class AppleEdition(Edition):
         value = self.masks[MASK].temperature
         return self.temperatures.get(task, default) if value is None else value
 
+    def choices(self, exclude=None):
+        # Один и тот же набор определяет подсказки и допустимые значения ответа.
+        return {k: mood for k, mood in self.moods.items() if k != exclude}
+
     def chooser(self, mode, exclude=None):
-        choices = [f"{k} — {name}. {hint}" for k, (name, hint, _) in self.moods.items() if k != exclude]
+        choices = [f"{k} — {name}. {hint}" for k, (name, hint, _) in self.choices(exclude).items()]
+        heading = "## Доступные маски\n"
+        if self.mood_set == "letters":
+            heading += ("Все настроения равноправны. Если подходят несколько, выбери по причине, "
+                        "которая заставила Лизу взяться за перо. Один предмет может вызвать разные чувства.\n")
         return {"Выбор настроения": self.prompts[CHOOSER].strip(), "Режим": "## " + STEPS[mode][0],
-                "Доступные маски": "## Доступные маски\n" + "\n".join(choices)}
+                "Доступные маски": heading + "\n".join(choices)}
 
     def sections(self, task, mask=MASK, *, disposition="plain"):
-        if mask not in self.available(task=task) or disposition not in MOODS:
+        moods = self.moods
+        if mask not in self.available(task=task) or disposition not in moods:
             raise ValueError("Выберите действие Лизы.")
         parts = {"Личность Лизы": self.prompts["core/lisa.md"].strip(), "Маска": self.masks[MASK].text.strip()}
         if self.reaction.traits:
@@ -287,10 +333,12 @@ class AppleEdition(Edition):
         if self.reaction.speech:
             parts["Речь"] = "\n".join(
                 f"{SPEECH[k][0]} — " + (" · ".join(v) if isinstance(v, list) else str(v))
-                for k, v in self.speech_rules(task, MASK).items() if v and k != "advice"
+                for k, v in self.speech_rules(task, MASK).items() if v
             )
+        if LANGUAGE_FILE in self.prompts:
+            parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
         parts["Формат ответа"] = self.prompts["apples/format.md"].strip()
-        name, _, indices = self.moods[disposition]
+        name, _, indices = moods[disposition]
         parts["Расположение духа"] = f"## {name}\n\n" + self.prompts[MOOD_FILES[disposition]].strip()
         instruction = self.prompts[STEPS[task][1]].strip()
         # Общие границы остаются и в авторских редакциях отдельных инструкций.
@@ -319,7 +367,7 @@ class AppleEdition(Edition):
 def baseline():
     prompts = {path: _source(path) for path in LABELS}
     mask = Persona(name="Лиза в яблоках", text=prompts[MASK_FILE], description=DESCRIPTION)
-    return AppleEdition(prompts=prompts, temperatures={}, masks={MASK: mask}, mood_set="house")
+    return AppleEdition(prompts=prompts, temperatures={}, masks={MASK: mask}, mood_set="letters")
 
 
 def load_project(path=PUBLICATION):
@@ -339,11 +387,16 @@ def validate_prompts():
     published()
 
 
-@lru_cache(maxsize=10)
-def _choice_schema(exclude):
-    # Предыдущей маски нет и в списке выбора, и в допустимых значениях JSON.
-    choices = tuple(k for k in MOODS if k != exclude)
+@lru_cache(maxsize=32)
+def _choice_schema(choices):
     return TypeAdapter(create_model("LisaChoice", mask=(Literal[choices], ...), __config__=ConfigDict(extra="forbid")))
+
+
+def active_edition():
+    from .. import model_context
+
+    edition = getattr(model_context.experiment.get(), "edition", None)
+    return edition if isinstance(edition, AppleEdition) else published()
 
 
 async def generate(mode: str, *, text: str = "", weather: dict | None = None,
@@ -364,7 +417,7 @@ async def generate(mode: str, *, text: str = "", weather: dict | None = None,
         data = {"weather": weather}
     active = model_context.experiment.get()
     studio = active if isinstance(getattr(active, "edition", None), AppleEdition) else None
-    edition = studio.edition if studio else published()
+    edition = active_edition()
 
     async def call(step, sections, temperature, **kwargs):
         if studio:
@@ -378,12 +431,13 @@ async def generate(mode: str, *, text: str = "", weather: dict | None = None,
     if studio and studio.prepare_only:
         chosen = "plain"
     if not chosen:
-        choice = await call(CHOOSE_TASK, edition.chooser(mode, exclude), 1.0, schema=_choice_schema(exclude))
+        choices = tuple(edition.choices(exclude))
+        choice = await call(CHOOSE_TASK, edition.chooser(mode, exclude), 1.0, schema=_choice_schema(choices))
         chosen = choice["mask"]
         if on_choice:
             on_choice(chosen)
     if studio:
-        studio.turn.update(disposition=chosen, dispositionName=MOODS[chosen][0])
+        studio.turn.update(disposition=chosen, dispositionName=edition.moods[chosen][0])
     result = await call(task, edition.sections(mode, disposition=chosen), edition.temperature(mode, MASK, 0.85))
     return {**result, "mask": chosen}
 

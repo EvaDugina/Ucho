@@ -2,6 +2,7 @@
 import asyncio
 import itertools
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -90,10 +91,18 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
     assert apples.reference_lines(custom.prompts[EXAMPLES_FILE]) == ["Моя редакция.", *entries[1:]]
 
 
+def _nine_masks(data):
+    data["mood_set"] = "house"
+    for key in ("holiday", "gifts", "shade", "spite", "memory", "at_once"):
+        del data["prompts"][apples.MOOD_FILES[key]]
+    del data["prompts"][apples.LANGUAGE_FILE]
+    return data
+
+
 def test_archive_before_two_new_examples_keeps_its_own_selection(tmp_path):
     drafts = AppleDrafts(tmp_path / "trials.json")
     try:
-        data = drafts.data
+        data = _nine_masks(drafts.data)
         original = apples.reference_lines(data["prompts"][apples.EXAMPLES_FILE])[:103]
         data["prompts"][apples.EXAMPLES_FILE] = "\n\n".join(original)
         drafts.commit(data, "До добавления двух эталонов")
@@ -113,14 +122,27 @@ def test_archive_before_two_new_examples_keeps_its_own_selection(tmp_path):
 
 def test_mood_prompts_and_anchors():
     edition = apples.baseline()
-    assert len(apples.MOODS) == 9
-    assert len(set(edition.prompts[path] for path in apples.MOOD_FILES.values())) == 9
+    assert edition.mood_set == "letters"
+    assert len(apples.MOODS) == 15
+    assert len(set(edition.prompts[path] for path in apples.MOOD_FILES.values())) == 15
+    assert {k: apples.MOODS[k][2] for k in list(apples.MOODS)[9:]} == {
+        "holiday": (20, 23, 28, 60, 61, 64, 104, 105),
+        "gifts": (23, 30, 62, 68, 70, 78, 85, 101),
+        "shade": (9, 11, 15, 36, 39, 54, 69, 95),
+        "spite": (1, 56, 67, 77, 79, 91, 93, 94),
+        "memory": (10, 12, 41, 44, 49, 54, 55, 60, 63, 65, 105),
+        "at_once": (35, 36, 39, 45, 53, 54, 55, 69, 73, 79),
+    }
     entries = apples.reference_lines(edition.prompts[apples.EXAMPLES_FILE])
     for k, (name, _, chosen) in apples.MOODS.items():
-        schema = apples._choice_schema(k).json_schema()["properties"]["mask"]
+        choices = tuple(edition.choices(k))
+        schema = apples._choice_schema(choices).json_schema()["properties"]["mask"]
         assert set(schema["enum"]) == set(apples.MOODS) - {k}
         for mode in apples.MODES:
+            assert name in edition.chooser(mode)["Доступные маски"]
+            assert name not in edition.chooser(mode, k)["Доступные маски"]
             parts = edition.sections(mode, disposition=k)
+            assert parts["Язык и пунктуация"] == edition.prompts[apples.LANGUAGE_FILE].strip()
             assert name in parts["Расположение духа"]
             system = "\n\n".join(parts.values())
             assert [p for p in apples.MOOD_FILES.values() if edition.prompts[p].strip() in system] == [
@@ -141,6 +163,23 @@ def test_mood_prompts_and_anchors():
     assert entries[105-1] in edition.sections("free", disposition="appetite")["Избранные эталоны"]
 
 
+def test_language_applies_even_without_optional_speech_rules():
+    edition = apples.baseline()
+    edition.speech.update(dash="часто", dots="часто", favorite=["Дорогая моя."])
+    edition.masks[apples.MASK].speech.update(emoji="часто")
+    for enabled in (True, False):
+        edition.speech_enabled = enabled
+        for mode in apples.MODES:
+            parts = edition.sections(mode)
+            rules = parts["Язык и пунктуация"]
+            assert "без сокращений" in rules and "сленга" in rules
+            assert "Запятую, точку, восклицательный и вопросительный знаки" in rules
+            assert "Не пользуйся многоточиями" in rules
+            assert ("Дорогая моя." in parts.get("Речь", "")) == enabled
+            assert "часто" not in parts.get("Речь", "")
+            assert "Живу в испуге и радости, что живу…" in parts["Эталоны речи"]
+
+
 def test_diary_has_no_museum_description_outside_the_examples():
     edition = apples.baseline()
     for mode in apples.MODES:
@@ -157,7 +196,7 @@ def test_diary_has_no_museum_description_outside_the_examples():
 def test_mood_selection_and_examples_belong_to_the_saved_version(tmp_path):
     path = tmp_path / "trials.json"
     drafts = AppleDrafts(path)
-    previous = drafts.data
+    previous = _nine_masks(drafts.data)
     previous.pop("mood_set")
     previous["prompts"][apples.CHOOSER] = "Старая инструкция выбора."
     with drafts.db:
@@ -168,7 +207,7 @@ def test_mood_selection_and_examples_belong_to_the_saved_version(tmp_path):
     old = drafts.edition
     assert drafts.view()["dispositions"]["romance"]["indices"][0] == 68
     assert "незаконченные дела" in old.chooser("free")["Доступные маски"]
-    drafts.commit(drafts.project(), "Хозяйка в неволе")
+    drafts.commit(drafts.project(), "Пятнадцать настроений")
     drafts.db.close()
 
     drafts = AppleDrafts(path)
@@ -185,11 +224,44 @@ def test_mood_selection_and_examples_belong_to_the_saved_version(tmp_path):
     drafts.db.close()
 
 
+@pytest.mark.asyncio
+async def test_house_snapshot_keeps_nine_choices_and_its_speech(tmp_path, stub_completion, monkeypatch):
+    drafts = AppleDrafts(tmp_path / "trials.json")
+    try:
+        data = _nine_masks(drafts.data)
+        data["speech"]["dots"] = "редко"
+        drafts.commit(data, "Маленькие удовольствия")
+        house = drafts.edition
+        view = drafts.view()
+        assert view["referenceCount"] == 105 and len(view["dispositions"]) == 9
+        assert "dots" in view["fields"] and "Многоточия — редко" in house.sections("free")["Речь"]
+        assert apples.LANGUAGE_FILE not in view["labels"]
+        assert apples.MOOD_FILES["shade"] not in view["shared"]["Запись"]
+        assert "Язык и пунктуация" not in house.sections("weather")
+        assert "Точный оттенок" not in house.chooser("reaction")["Доступные маски"]
+        with pytest.raises(ValueError):
+            house.sections("free", disposition="shade")
+        monkeypatch.setattr(apples, "published", lambda: house)
+        rows = apple_telegram.variant_buttons("artist").inline_keyboard
+        assert [len(row) for row in rows] == [1, 3, 3, 3]
+        model = AsyncMock(side_effect=[{"mask": "shade"}, CHOSEN, ENTRY])
+        stub_completion(model)
+        assert (await apples.generate("free"))["mask"] == "plain"
+        assert model.await_count == 3
+        drafts.commit(apples.baseline().model_dump(), "Письма")
+        assert len(drafts.view()["dispositions"]) == 15
+        assert drafts.snapshot(2).edition.model_dump() == data
+        assert [v["id"] for v in drafts.prompt_history(apples.MOOD_FILES["shade"])] == [1]
+    finally:
+        drafts.db.close()
+
+
 def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
     path = tmp_path / "trials.json"
     drafts = AppleDrafts(path)
-    previous = drafts.data
-    for name in apples.MOOD_LABELS:
+    previous = _nine_masks(drafts.data)
+    previous.pop("mood_set")
+    for name in apples.MOOD_LABELS.keys() & previous["prompts"].keys():
         previous["prompts"].pop(name)
     previous["prompts"]["core/lisa.md"] = "Характер в моей редакции."
     previous["prompts"][apples.MASK_FILE] = previous["masks"]["apples"]["text"] = OLD_MASK
@@ -204,7 +276,7 @@ def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
     for _ in range(2):
         drafts = AppleDrafts(path)
         assert drafts.revision == 2
-        assert apples.MOOD_LABELS.keys() <= drafts.edition.prompts.keys()
+        assert len(drafts.edition.moods) == 9 and apples.CHOOSER in drafts.edition.prompts
         assert json.loads(drafts.db.execute("SELECT data FROM versions WHERE id=1").fetchone()[0]) == previous
         assert drafts.edition.masks["apples"].text == apples.baseline().prompts[apples.MASK_FILE]
         assert drafts.edition.prompts["core/lisa.md"] == "Характер в моей редакции."
@@ -388,7 +460,11 @@ async def test_another_keeps_input_and_previous_answers(tg, stub_completion, wea
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source,key", [("Увидела море.", "artist"), ("/liza", "plain"), ("/telo", "isolation")])
+@pytest.mark.parametrize("source,key", [
+    ("Увидела море.", "artist"), ("/liza", "plain"), ("/telo", "isolation"),
+    ("Фарфор", "gifts"), ("/liza", "holiday"), ("/telo", "shade"),
+    ("Передумала.", "spite"), ("/liza", "memory"), ("/telo", "at_once"),
+])
 async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completion, weather_http, source, key):
     model = AsyncMock(side_effect=[CHOSEN, REACTION, ENTRY, {"mask": "faith"}, REACTION])
     stub_completion(model)
@@ -397,7 +473,8 @@ async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completi
     mid = 1000 + len(tg.calls)
     rows = tg.calls[-1].reply_markup.inline_keyboard
     buttons = {b.callback_data: b.text for row in rows for b in row}
-    assert len(buttons) == 10 and buttons[apples.ANOTHER] == "Ещё вариант"
+    assert [len(row) for row in rows] == [1, 3, 3, 3, 3, 3]
+    assert len(buttons) == 16 and buttons[apples.ANOTHER] == "Ещё вариант"
     assert buttons["apples:mood:plain"].startswith("✓")
     assert all(f"apples:mood:{k}" in buttons for k in apples.MOODS)
     data = f"apples:mood:{key}"
@@ -507,8 +584,10 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert settings["labels"][apples.EXAMPLES_FILE] == "Эталонные реплики · 105"
         assert not settings["reaction_options"]["history"]
         assert set(settings["dispositions"]) == set(apples.MOODS)
+        assert not {"dots", "dash", "emoji"} & settings["fields"].keys()
+        assert apples.LANGUAGE_FILE in settings["shared"]["Запись"]
         assert settings["chooser"] in settings["shared"]["Запись"]
-        for path in (apples.CHOOSER, apples.MOOD_FILES["faith"]):
+        for path in (apples.CHOOSER, apples.MOOD_FILES["faith"], apples.LANGUAGE_FILE, apples.MOOD_FILES["gifts"]):
             data = {"revision": settings["revision"], "path": path, "text": settings["prompts"][path]+"\nПравка."}
             settings = await (await client.put("/api/settings", json=data)).json()
             assert "Правка." in settings["prompts"][path]
@@ -556,6 +635,26 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert other["variant"] and other["disposition"] == "faith"
         assert other["input"] == turn["input"] and other["messages"][0]["text"] == msg["text"]
         assert other["steps"][-1]["input"] == turn["steps"][-1]["input"]
+        manual = await send(menu=other["messages"][-1]["id"], value="apples:mood:gifts")
+        assert manual["manualDisposition"] and manual["dispositionName"] == "Несостоявшиеся подарки"
+        assert len(manual["steps"]) == 1 and manual["steps"][0]["system"].count("Правка.") == 2
+        assert model.await_count == 5
+        current = (await (await client.get(f"/api/versions/{settings['revision']}")).json())["edition"]
+        for old, expected in ((True, 10), (False, 16)):
+            version = _nine_masks(deepcopy(current)) if old else current
+            payload = {"revision": settings["revision"], "edition": version}
+            settings = await (await client.put("/api/settings", json=payload)).json()
+            async with client.get(url + "/events", read_bufsize=1024 * 1024) as stream:
+                async with asyncio.timeout(6):
+                    async for line in stream.content:
+                        if line.startswith(b"data: "):
+                            last = json.loads(line[6:])["turns"][-1]["messages"][-1]
+                            break
+            assert len(last["buttons"]) == expected and last["text"] == manual["messages"][-1]["text"]
+            if old:
+                action = {"menu": last["id"], "value": "apples:mood:holiday"}
+                assert (await client.post(url + "/messages", json=action)).status == 409
+        assert model.await_count == 5
         stale = await client.post(url + "/messages", json={"menu": msg["id"], "value": apples.ANOTHER})
         assert stale.status == 409
         entry = await send(text="/liza")
@@ -567,12 +666,13 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert json.loads(step["input"][0]["content"])["weather"]["season"] == "лето"
         assert step["result"] == ENTRY
         assert "42.123456" not in str(step) and "Альбом" not in str(step)
+        completed = model.await_count
         weather_http.response.status = 503
         failed = await send(text="/telo")
-        assert "Погода" in failed["messages"][0]["text"] and model.await_count == 8
+        assert "Погода" in failed["messages"][0]["text"] and model.await_count == completed
         assert (await client.put("/api/place", json={**place, "latitude": 99})).status == 400
         assert not (await send(text="/mirror"))["steps"]
-        assert model.await_count == 8
+        assert model.await_count == completed
     async with TestClient(TestServer(create_app("fresh", tmp_path))) as client:
         await client.post("/api/login", json={"key": "fresh"})
         catalog = await (await client.get("/api/catalog")).json()

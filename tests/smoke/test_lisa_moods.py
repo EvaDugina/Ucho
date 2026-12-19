@@ -16,7 +16,7 @@ from bot.services.apples import ANOTHER
 @pytest.mark.asyncio
 async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
     replies = iter([
-        {"mask": "artist"}, {"mood": "замысел", "text": "Есть мысль."},
+        {"mask": "shade"}, {"mood": "сомнение", "text": "Нет, всё же лиловое."},
         {"mask": "faith"}, {}, {}, {"mood": "надежда", "text": "Молилась."},
         {}, {}, {"mood": "озорство", "text": "Я такая свинья!"},
     ])
@@ -47,7 +47,7 @@ async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
         url = "/api/chats/" + chat["id"]
         first = await send(client, {"text": "/liza"})
         mid = first["messages"][-1]["id"]
-        assert first["disposition"] == "artist"
+        assert first["disposition"] == "shade"
     async with TestClient(TestServer(create_app("local", tmp_path))) as client:
         await client.post("/api/login", json={"key": "local"})
         failed = await send(client, {"menu": mid, "value": ANOTHER})

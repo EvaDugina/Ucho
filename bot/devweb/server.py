@@ -222,7 +222,7 @@ class Studio:
         chat = self.chat(request)
         if self.single and "menu" in data:
             menu, value = data["menu"], data.get("value")
-            if (not isinstance(value, str) or value not in apples.VARIANTS or type(menu) is not int
+            if (not isinstance(value, str) or value not in self.drafts.edition.variants or type(menu) is not int
                     or menu not in chat.menus or chat.tasks):
                 raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
             source = next(t for t in reversed(chat.turns) if any(m["id"] == menu for m in t["messages"]))
@@ -336,7 +336,11 @@ class Studio:
             data = await body(request)
             if data.get("revision") != self.drafts.revision:
                 raise web.HTTPConflict(text="Черновик изменился в другой вкладке. Откройте редактор заново.")
+            before = self.drafts.edition
             self.drafts.save(data)
+            if self.single and before.variants != self.drafts.edition.variants:
+                for chat in self.chats.values():
+                    chat.refresh_variants(self.drafts.edition)
         return web.json_response(self.drafts.view())
 
     async def diff(self, request):

@@ -121,7 +121,8 @@ function live(id) {
           .filter(([id])=>m.facets[id]).map(([,f])=>line(f.name,f.text+"\n\n"+f.example)))));
     }
     if (d.dispositions) {
-      box.append(title("Девять расположений духа"),details("Выбор настроения",pre(d.prompts[d.chooser])));
+      if (d.prompts["apples/language.md"]) box.append(details("Язык и пунктуация",pre(d.prompts["apples/language.md"])));
+      box.append(title("Расположения духа · "+Object.keys(d.dispositions).length),details("Выбор настроения",pre(d.prompts[d.chooser])));
       for (const m of Object.values(d.dispositions)) box.append(details(m.name,pre(d.prompts[m.path])));
     }
   }
