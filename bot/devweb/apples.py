@@ -43,6 +43,7 @@ class AppleDrafts(Drafts):
 
     def view(self):
         project = self.project()
+        count = len(apples.reference_lines(self.edition.prompts[apples.EXAMPLES_FILE]))
         groups = {"Запись": ["reaction"], "/liza": ["free"], "/telo": ["weather"], "/mylouvre": []}
         versions = [dict(row) for row in self.db.execute(
             "SELECT id,name,comment,created FROM versions ORDER BY id DESC")]
@@ -51,8 +52,9 @@ class AppleDrafts(Drafts):
             "shared": {k: [*apples.SHARED, *apples.MOOD_LABELS] for k, steps in groups.items() if steps},
             "chooser": apples.CHOOSER,
             "dispositions": {k: {"name": name, "path": apples.MOOD_FILES[k], "indices": ids}
-                             for k, (name, _, ids) in apples.MOODS.items()},
-            "steps": self.steps, "labels": self.labels, "base": self.base,
+                             for k, (name, _, ids) in self.edition.moods.items()},
+            "steps": self.steps, "referenceCount": count, "base": self.base,
+            "labels": {**self.labels, apples.EXAMPLES_FILE: f"Эталонные реплики · {count}"},
             "scales": apples.TRAITS, "fields": {k: v for k, v in SPEECH.items() if k != "advice"}, "versions": versions,
             "manualReactions": [apples.MASK], "maskFacets": {}, "diaryFacets": {},
             "maskUsage": {apples.MASK: {task: self._mask_usage(apples.MASK, task) for task in self.steps}},

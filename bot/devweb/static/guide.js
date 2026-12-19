@@ -54,7 +54,7 @@ function maskUsage(key, m) {
   const rows = [
     ["Температура", ...values(task=>usage[task].temperature + (m.temperature == null ? " · шаг" : " · маска")),
       maskFields["Температура"]],
-    ["Эталонные реплики", ...values(()=>103)],
+    ["Эталонные реплики", ...values(()=>d.referenceCount)],
     ["Дополнительные примеры", ...values(task=>task==="reaction" && d.reaction_options?.examples===false ? "Выключены" :
       d.examples.filter(x=>x.mask===key && x.task===task).length),
       maskFields["Эталонные примеры"]],
@@ -112,7 +112,7 @@ function live(id) {
   }
   if(id==="masks"){
     box.append(title("Что получит модель в версии v"+d.revision),
-      note("Здесь показаны настройки реакций и самостоятельных записей. В запрос всегда входят 103 исходных образца."));
+      note("Здесь показаны настройки реакций и самостоятельных записей. В запрос входят все эталоны выбранной версии."));
     for (const [key,m] of Object.entries(d.masks)) {
       const status = d.dispositions ? "общая манера речи" : m.archived ? "в архиве" : !m.active ? "выключена" : m.auto ? "автовыбор" : "вручную";
       box.append(details(m.name+" · "+status,paragraph(m.description),

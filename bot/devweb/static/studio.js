@@ -167,7 +167,7 @@ function referenceExamples(config) {
     const [heading, ...entries] = part.trim().split(/\n\n+/);
     return details(heading + " · " + entries.length, pre(entries.join("\n\n")));
   });
-  return details("103 эталонные реплики", ...sections);
+  return details(ui.data.labels["apples/examples.txt"], ...sections);
 }
 
 function moodEditor(config) {
@@ -195,7 +195,7 @@ function moodEditor(config) {
   selectMood.onchange=draw;
   draw();
   return group("mask-editor",title("Девять расположений духа"),
-    note("Лиза выбирает настроение сама. Здесь можно изменить инструкцию выбора и каждую маску. Общие правила и все 103 эталона остаются при ней."),
+    note("Лиза выбирает настроение сама. Здесь можно изменить инструкцию выбора и каждую маску. Общие правила и все эталоны сохраняются."),
     field("Промпт для редактирования",selectMood),pane);
 }
 

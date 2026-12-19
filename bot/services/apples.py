@@ -18,6 +18,8 @@ MASK = "apples"
 DESCRIPTION = "Лиза пишет о своём. Настроение меняет и предмет записи, и манеру речи."
 MASK_FILE = "masks/lisa-apples.md"
 EXAMPLES_FILE = "apples/examples.txt"
+ORIGINAL_COUNT = 103
+REFERENCE_COUNT = 105
 PUBLICATION = PROMPTS / "published" / "apples.json"
 STEPS = {
     "reaction": ("Реакция Лизы", "apples/reaction.md", 0.85),
@@ -28,9 +30,8 @@ CHOOSER = "apples/choose.md"
 CHOOSE_TASK = "lisa_choose"
 ANOTHER = "apples:another"
 ANOTHER_LABEL = "Ещё вариант"
-# Номера записей в авторском собрании, начиная с единицы. В каждой версии
-# примеры выбираются из её собственного текста, без второй копии в файлах.
-MOODS = {
+# Снимки «Своей жизни» должны получать прежние подсказки и подборки даже в сравнении.
+_DIARY_MOODS = {
     "artist": ("Художественная самодурка", "Чего не хватает для затеи, что и у кого пустить в дело", (94, 69, 91, 95, 96, 70)),
     "romance": ("Порочная романтичка", "Чужие тайны, нескромные подробности, удовольствие от греха", (68, 90, 79, 31, 93, 77, 28, 49)),
     "mischief": ("Озорная Лиза", "Вольности с собственной особой, признания и небылицы", (1, 24, 17, 2, 29, 19, 18, 33, 34)),
@@ -41,12 +42,33 @@ MOODS = {
     "faith": ("Лиза и Господь Бог", "Частные дела с Богом, благодарность, сомнение и обида", (71, 74, 80, 78, 75, 81, 73, 76, 47)),
     "plain": ("Лиза как есть", "Обыкновенный день, домашние дела, случайное воспоминание", (4, 15, 9, 5, 10, 39, 12, 11, 14, 7, 48)),
 }
+# Номера записей в авторском собрании, начиная с единицы. Текст берём из самой версии.
+MOODS = {
+    "artist": ("Художественная самодурка", "Срочная затея, страсть распоряжаться и беспощадный глаз художницы",
+               (91, 94, 36, 95, 69, 96, 70)),
+    "romance": ("Порочная романтичка", "Светские приличия, разгаданная тайна и удовольствие от собственного греха",
+                (66, 31, 79, 93, 28, 77)),
+    "mischief": ("Озорная Лиза", "Вольности с собственной репутацией, невозмутимые небылицы",
+                 (1, 24, 2, 17, 29, 18, 21, 19, 34)),
+    "isolation": ("Лиза в изоляции", "Неволя стала невыносимой. Пропущенная жизнь, бессонница, ужас и отчаяние",
+                  (8, 58, 42, 63, 54, 41, 44, 46)),
+    "happiness": ("Стыдно, что счастлива", "Восторг оттого, что жива, точный счёт часам счастья",
+                  (57, 23, 60, 35, 61, 20, 64, 104, 37)),
+    "pride": ("Уязвлённая гордость", "Оскорблённое достоинство, болезненная зависть, отвращение к жалости",
+              (67, 3, 22, 56, 70, 62)),
+    "appetite": ("Ненасытная Лиза", "Телесная жажда жизни, расточительность и точность желания",
+                 (82, 84, 27, 85, 32, 65, 99, 105, 83)),
+    "faith": ("Лиза и Господь Бог", "Сомнение, торг, обида, надежда и благодарность в личных делах с Богом",
+              (71, 74, 72, 78, 75, 81, 76, 73, 59)),
+    "plain": ("Лиза как есть", "Обыкновенный день, невольная привычка всё примечать, короткая весть о себе",
+              (4, 9, 5, 15, 39, 10, 11, 50, 7, 14, 48)),
+}
 # None оставляет выбор Лизе. Кнопка конкретной маски разрешает и прежнее настроение.
 VARIANTS = {ANOTHER: None, **{f"apples:mood:{key}": key for key in MOODS}}
 MOOD_FILES = {key: f"apples/moods/{key}.md" for key in MOODS}
 MOOD_LABELS = {CHOOSER: "Выбор настроения", **{path: MOODS[k][0] for k, path in MOOD_FILES.items()}}
 SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках",
-          "apples/format.md": "Формат ответа", EXAMPLES_FILE: "103 эталонные реплики"}
+          "apples/format.md": "Формат ответа", EXAMPLES_FILE: "Эталонные реплики"}
 LABELS = {**SHARED, **MOOD_LABELS, **{path: title for title, path, _ in STEPS.values()}}
 OPTIONS = ReactionOptions(mood=False, auto_mask=False, process=False, profile=False, history=False,
                           previous=False, guidance=False, source=False, base=False)
@@ -136,8 +158,17 @@ def _source(path):
 def _with_headings(text):
     """В старых снимках между репликами нет заголовков. Сохраняем правки редактора."""
     template = _source(EXAMPLES_FILE).strip().split("\n\n")
-    entries = iter(reference_lines(text))
-    parts = [block if block.startswith("## ") else next(entries, "") for block in template]
+    entries = reference_lines(text)
+    parts = []
+    n = 0
+    for block in template:
+        if n == len(entries):
+            break
+        if block.startswith("## "):
+            parts.append(block)
+        else:
+            parts.append(entries[n])
+            n += 1
     return "\n\n".join(parts) + "\n"
 
 
@@ -169,6 +200,20 @@ def reference_prompt(text):
 class AppleEdition(Edition):
     """Снимок редактора с одним голосом. Импорт и Arena подчиняются тем же правилам."""
 
+    # В старых снимках и экспортах студии такого поля ещё не было.
+    mood_set: Literal["diary", "house"] = "diary"
+
+    @property
+    def moods(self):
+        if self.mood_set == "diary":
+            return _DIARY_MOODS
+        # Поздние добавления не должны менять запросы сохранённых версий.
+        count = len(reference_lines(self.prompts[EXAMPLES_FILE]))
+        if count == REFERENCE_COUNT:
+            return MOODS
+        return {key: (name, hint, tuple(i for i in indices if i <= count))
+                for key, (name, hint, indices) in MOODS.items()}
+
     @model_validator(mode="before")
     @classmethod
     def read_legacy(cls, data):
@@ -193,8 +238,9 @@ class AppleEdition(Edition):
         if any(x.mask != MASK or x.task != "reaction" for x in self.examples):
             raise ValueError("Примеры доступны для реакций Лизы.")
         corpus = self.prompts[EXAMPLES_FILE]
-        if len(reference_lines(corpus)) != 103:
-            raise ValueError("Сохраните 103 эталонные реплики, разделяя их пустыми строками.")
+        if len(reference_lines(corpus)) not in (ORIGINAL_COUNT, REFERENCE_COUNT):
+            raise ValueError(f"Сохраните {REFERENCE_COUNT} эталонных реплик или прежние {ORIGINAL_COUNT}, "
+                             "разделяя их пустыми строками.")
         if not any(line.startswith("## ") for line in corpus.splitlines()):
             self.prompts[EXAMPLES_FILE] = _with_headings(corpus)
         for path, hashes in _PREVIOUS_DEFAULTS.items():
@@ -228,7 +274,7 @@ class AppleEdition(Edition):
         return self.temperatures.get(task, default) if value is None else value
 
     def chooser(self, mode, exclude=None):
-        choices = [f"{k} — {name}. {hint}" for k, (name, hint, _) in MOODS.items() if k != exclude]
+        choices = [f"{k} — {name}. {hint}" for k, (name, hint, _) in self.moods.items() if k != exclude]
         return {"Выбор настроения": self.prompts[CHOOSER].strip(), "Режим": "## " + STEPS[mode][0],
                 "Доступные маски": "## Доступные маски\n" + "\n".join(choices)}
 
@@ -244,7 +290,7 @@ class AppleEdition(Edition):
                 for k, v in self.speech_rules(task, MASK).items() if v and k != "advice"
             )
         parts["Формат ответа"] = self.prompts["apples/format.md"].strip()
-        name, _, indices = MOODS[disposition]
+        name, _, indices = self.moods[disposition]
         parts["Расположение духа"] = f"## {name}\n\n" + self.prompts[MOOD_FILES[disposition]].strip()
         instruction = self.prompts[STEPS[task][1]].strip()
         # Общие границы остаются и в авторских редакциях отдельных инструкций.
@@ -273,7 +319,7 @@ class AppleEdition(Edition):
 def baseline():
     prompts = {path: _source(path) for path in LABELS}
     mask = Persona(name="Лиза в яблоках", text=prompts[MASK_FILE], description=DESCRIPTION)
-    return AppleEdition(prompts=prompts, temperatures={}, masks={MASK: mask})
+    return AppleEdition(prompts=prompts, temperatures={}, masks={MASK: mask}, mood_set="house")
 
 
 def load_project(path=PUBLICATION):
@@ -287,8 +333,8 @@ def published():
 
 def validate_prompts():
     samples = reference_lines(_source(EXAMPLES_FILE))
-    if len(samples) != 103 or len(set(samples)) != 103:
-        raise ValueError("Нужны все 103 эталонные реплики без повторов")
+    if len(samples) != REFERENCE_COUNT or len(set(samples)) != REFERENCE_COUNT:
+        raise ValueError(f"Нужны все {REFERENCE_COUNT} эталонных реплик без повторов")
     baseline()
     published()
 

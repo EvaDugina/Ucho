@@ -39,8 +39,12 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
     edition = apples.baseline()
     grouped = edition.prompts[EXAMPLES_FILE]
     entries = apples.reference_lines(grouped)
-    assert len(entries) == len(set(entries)) == 103
-    assert grouped.count("## ") == 13
+    assert len(entries) == len(set(entries)) == 105
+    assert grouped.count("## ") == 14
+    assert entries[-2:] == [
+        "Надела парадные туфли и ходила по ковру на цыпочках. Стыдно сказать, до чего мне с собой весело!",
+        "Нашла в подоле засохшую вишнёвую косточку. До самого обеда держала за щекой.",
+    ]
     assert "Ревела белугой весь день!" in entries
     assert "Ревела белугой. Весь день!" in entries
     assert "Дождь кончился.\nПошли сухие плечи." in entries
@@ -54,14 +58,14 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
         prompt = "\n\n".join(sections.values())
         corpus = sections["Эталоны речи"]
         assert prompt.count(corpus) == 1
-        assert corpus.count("## ") == 13
+        assert corpus.count("## ") == 14
         assert apples.reference_lines(corpus.split("\n\n", 1)[1]) == [" ".join(s.split()) for s in entries]
         assert "## Жажда близости и маленькие неприличия\nТолько интонация." in corpus
         assert "## На волю, в гости, на чужую свадьбу\nТолько интонация." in corpus
         assert "Её длину не повторяй" in corpus
         assert "Дождь кончился. Пошли сухие плечи." in corpus
         assert restored.prompts[EXAMPLES_FILE] == grouped
-        assert "103 эталонные реплики" in prompt
+        assert "Все эталонные реплики ниже" in prompt
         assert "без прямого обращения к читателю" in prompt
         assert "Один абзац без переносов строк" in sections["Задача"]
         assert "нет встреч, взаимодействия с людьми и телесной близости" in sections["Задача"]
@@ -74,7 +78,8 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
         for detail in (
             "неуёмное участие в чужих судьбах", "расточительная щедрость", "пристрастие к вещам",
             "художественное самодурство", "бесцеремонная нежность", "эмоциональная неумеренность",
-            "страх перед свободой", "беспорядочность письма", "нежная антикварность", "простонародность",
+            "страх перед свободой", "беспорядочность письма", "нежная антикварность", "дворянка",
+            "привычки хозяйки", "заключённой", "тюрьмой", "без нарочитых архаизмов и деревенского говора",
             "противоречить себе", "чешутся лопатки", "а с пола видно море!", "сидела весь день.",
         ):
             assert detail in prompt.lower()
@@ -83,6 +88,27 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
     custom = apples.AppleEdition.model_validate(data)
     assert custom.masks[MASK].text == "Свой голос."
     assert apples.reference_lines(custom.prompts[EXAMPLES_FILE]) == ["Моя редакция.", *entries[1:]]
+
+
+def test_archive_before_two_new_examples_keeps_its_own_selection(tmp_path):
+    drafts = AppleDrafts(tmp_path / "trials.json")
+    try:
+        data = drafts.data
+        original = apples.reference_lines(data["prompts"][apples.EXAMPLES_FILE])[:103]
+        data["prompts"][apples.EXAMPLES_FILE] = "\n\n".join(original)
+        drafts.commit(data, "До добавления двух эталонов")
+        view = drafts.view()
+        assert view["referenceCount"] == 103
+        assert view["labels"][apples.EXAMPLES_FILE] == "Эталонные реплики · 103"
+        assert view["prompts"][apples.EXAMPLES_FILE].count("## ") == 13
+        for mood in ("happiness", "appetite"):
+            indices = view["dispositions"][mood]["indices"]
+            assert len(indices) == 8
+            parts = drafts.edition.sections("free", disposition=mood)
+            assert parts["Избранные эталоны"].split("\n\n")[1:] == [
+                apples.paragraph(original[n - 1]) for n in indices]
+    finally:
+        drafts.db.close()
 
 
 def test_mood_prompts_and_anchors():
@@ -108,6 +134,11 @@ def test_mood_prompts_and_anchors():
     isolation = edition.sections("reaction", disposition="isolation")
     assert "Сегодня стекло запотело с моей стороны." in isolation["Эталоны речи"]
     assert "К обеду должна была черешня поспеть." in isolation["Избранные эталоны"]
+    assert entries[58-1] in isolation["Избранные эталоны"]
+    assert entries[66-1] in edition.sections("free", disposition="romance")["Избранные эталоны"]
+    assert entries[37-1] in edition.sections("weather", disposition="happiness")["Избранные эталоны"]
+    assert entries[104-1] in edition.sections("free", disposition="happiness")["Избранные эталоны"]
+    assert entries[105-1] in edition.sections("free", disposition="appetite")["Избранные эталоны"]
 
 
 def test_diary_has_no_museum_description_outside_the_examples():
@@ -119,8 +150,39 @@ def test_diary_has_no_museum_description_outside_the_examples():
             parts.pop("Эталоны речи")
             parts.pop("Избранные эталоны")
             instructions = "\n".join([chooser, *parts.values()]).lower()
-            for word in ("лувр", "джоконд", "музе", "пуленепробиваем", "веронезе"):
+            for word in ("лувр", "джоконд", "музе", "пуленепробиваем", "веронезе", "простонародность"):
                 assert word not in instructions
+
+
+def test_mood_selection_and_examples_belong_to_the_saved_version(tmp_path):
+    path = tmp_path / "trials.json"
+    drafts = AppleDrafts(path)
+    previous = drafts.data
+    previous.pop("mood_set")
+    previous["prompts"][apples.CHOOSER] = "Старая инструкция выбора."
+    with drafts.db:
+        drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(previous),))
+    drafts.db.close()
+
+    drafts = AppleDrafts(path)
+    old = drafts.edition
+    assert drafts.view()["dispositions"]["romance"]["indices"][0] == 68
+    assert "незаконченные дела" in old.chooser("free")["Доступные маски"]
+    drafts.commit(drafts.project(), "Хозяйка в неволе")
+    drafts.db.close()
+
+    drafts = AppleDrafts(path)
+    assert drafts.revision == 2
+    assert drafts.view()["dispositions"]["romance"]["indices"][0] == 66
+    assert "бессонница" in drafts.edition.chooser("free")["Доступные маски"]
+    restored = drafts.snapshot(1).edition
+    assert restored.chooser("free") == old.chooser("free")
+    before = old.sections("reaction", disposition="romance")
+    assert restored.sections("reaction", disposition="romance") == before
+    after = drafts.edition.sections("reaction", disposition="romance")
+    assert before["Эталоны речи"] == after["Эталоны речи"]
+    assert "Как я жила!" in before["Избранные эталоны"] and "Как я жила!" not in after["Избранные эталоны"]
+    drafts.db.close()
 
 
 def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):
@@ -441,6 +503,8 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert set(catalog["commands"]) == {"mylouvre", "liza", "telo"}
         settings = await (await client.get("/api/settings")).json()
         assert set(settings["masks"]) == {"apples"}
+        assert settings["referenceCount"] == 105
+        assert settings["labels"][apples.EXAMPLES_FILE] == "Эталонные реплики · 105"
         assert not settings["reaction_options"]["history"]
         assert set(settings["dispositions"]) == set(apples.MOODS)
         assert settings["chooser"] in settings["shared"]["Запись"]
