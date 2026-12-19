@@ -67,7 +67,8 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
         assert "нет встреч, взаимодействия с людьми и телесной близости" in sections["Задача"]
         assert "чтобы на мне кто-нибудь уснул" not in prompt and "трёх строк" not in prompt
         assert "Пиши, пока обида ещё свежа." not in prompt
-        assert "за пуленепробиваемым стеклом" in sections["Личность Лизы"]
+        assert "видишь издали" in sections["Личность Лизы"]
+        assert "ни одна оброненная вещь до тебя не докатится" in sections["Личность Лизы"]
         assert "Лиза как есть" in sections["Расположение духа"]
         assert "direct" not in prompt and '"form"' not in prompt
         for detail in (
@@ -98,9 +99,28 @@ def test_mood_prompts_and_anchors():
             system = "\n\n".join(parts.values())
             assert [p for p in apples.MOOD_FILES.values() if edition.prompts[p].strip() in system] == [
                 apples.MOOD_FILES[k]]
-            assert len(apples.reference_lines(parts["Эталоны речи"].split("\n\n", 1)[1])) == 103
+            assert list(parts)[-2:] == ["Эталоны речи", "Избранные эталоны"]
+            assert apples.reference_lines(parts["Эталоны речи"].split("\n\n", 1)[1]) == [
+                apples.paragraph(entry) for entry in entries]
             assert parts["Избранные эталоны"].split("\n\n")[1:] == [
                 apples.paragraph(entries[n-1]) for n in chosen]
+
+    isolation = edition.sections("reaction", disposition="isolation")
+    assert "Сегодня стекло запотело с моей стороны." in isolation["Эталоны речи"]
+    assert "К обеду должна была черешня поспеть." in isolation["Избранные эталоны"]
+
+
+def test_diary_has_no_museum_description_outside_the_examples():
+    edition = apples.baseline()
+    for mode in apples.MODES:
+        chooser = "\n".join(edition.chooser(mode).values())
+        for key in apples.MOODS:
+            parts = edition.sections(mode, disposition=key)
+            parts.pop("Эталоны речи")
+            parts.pop("Избранные эталоны")
+            instructions = "\n".join([chooser, *parts.values()]).lower()
+            for word in ("лувр", "джоконд", "музе", "пуленепробиваем", "веронезе"):
+                assert word not in instructions
 
 
 def test_upgrade_studio_keeps_edits_and_original_version(tmp_path):

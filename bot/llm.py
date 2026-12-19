@@ -294,7 +294,7 @@ async def generate_json(task: str, messages: list[dict], temperature: float, *, 
         if cause == "lisa_too_long":
             instruction = (
                 "\nПредыдущая запись длиннее трёх предложений. Напиши короче, оставь одну мысль. "
-                "Одно или два предложения в одном абзаце. Верни только JSON с полями mood и text."
+                "Обычно достаточно одного предложения. Один абзац. Верни только JSON с полями text и mood."
             )
         else:
             instruction = (

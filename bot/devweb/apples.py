@@ -26,7 +26,7 @@ class AppleDrafts(Drafts):
             previous = json.loads(row["data"])
             current = self.data
             if any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
-                self.commit(current, "Лиза в яблоках · Девять расположений духа")
+                self.commit(current, "Лиза в яблоках · Дневник для себя")
         else:
             self.commit(self.project(), "Лиза в яблоках")
 
