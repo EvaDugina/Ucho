@@ -20,6 +20,7 @@ def test_exact_command_list_and_removed_handlers_absent():
         "liza",
         "telo",
         "mylouvre",
+        "pebble",
     ]
     for name in (
         "cmd_about",

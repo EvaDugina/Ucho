@@ -48,7 +48,7 @@ class AppleDrafts(Drafts):
         labels[apples.EXAMPLES_FILE] = f"Эталонные реплики · {count}"
         shared = [path for path in labels if path in apples.SHARED or path in apples.MOOD_LABELS]
         fields = {k: v for k, v in SPEECH.items() if k not in self.edition.hidden_speech}
-        groups = {"Запись": ["reaction"], "/liza": ["free"], "/telo": ["weather"], "/mylouvre": []}
+        groups = {"Запись": ["reaction"], "/liza": ["free"], "/telo": ["weather"], "/mylouvre": [], "/pebble": []}
         versions = [dict(row) for row in self.db.execute(
             "SELECT id,name,comment,created FROM versions ORDER BY id DESC")]
         return {

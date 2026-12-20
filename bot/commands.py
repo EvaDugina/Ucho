@@ -14,10 +14,11 @@ from .config import OWNER_TELEGRAM_ID
 
 log = logging.getLogger(__name__)
 MENU_NETWORK_ERRORS = (ConnectionError, TimeoutError, TelegramNetworkError, TelegramServerError)
+PEBBLE = BotCommand(command="pebble", description="Бросить камень")
 
 # Совместимость с архивным редактором. Меню действующего бота ниже.
 STUDIO_COMMANDS = [
-    BotCommand(command="pebble", description="Бросить камень"),
+    PEBBLE,
     BotCommand(command="telo", description="Получить миниатюру Лизы"),
     BotCommand(command="mylouvre", description="Выбрать место для сада Лизы"),
     BotCommand(command="whereismylouvre", description="Где живёт Лиза"),
@@ -33,6 +34,7 @@ BOT_COMMANDS = [
     BotCommand(command="liza", description="Свободная запись Лизы"),
     BotCommand(command="telo", description="Запись по погоде"),
     BotCommand(command="mylouvre", description="Выбрать место на карте"),
+    PEBBLE,
 ]
 
 

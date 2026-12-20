@@ -397,6 +397,29 @@ async def tg(as_user, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_pebble_only_sends_text_to_private_owner(tg, stub_completion):
+    model = AsyncMock()
+    stub_completion(model)
+    await tg.feed("/pebble", uid=tg.uid + 1)
+    await tg.feed({"text": "/pebble", "chat": {"id": -1, "type": "group"}})
+    tg.bot.session.assert_not_awaited()
+
+    await tg.feed("/pebble")
+    tg.bot.session.assert_awaited_once()
+    reply, = tg.calls
+    assert reply.chat_id == tg.uid and reply.text == "Больно." and reply.reply_markup is None
+    model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_pebble_in_telegram_hints(tg):
+    await tg.feed("/start")
+    assert "/pebble — Бросить камень" in tg.calls[-1].text
+    await tg.feed("/unknown")
+    assert "/pebble" in tg.calls[-1].text
+
+
+@pytest.mark.asyncio
 async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_completion, weather_http):
     steps = []
 
@@ -577,8 +600,10 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert "Что обсудим?" in html and 'data-panel="masks"' in html and 'data-panel="arena"' in html
         catalog = await (await client.get("/api/catalog")).json()
         assert catalog["masks"] == {"apples": "Лиза в яблоках"}
-        assert set(catalog["commands"]) == {"mylouvre", "liza", "telo"}
+        assert set(catalog["commands"]) == {"mylouvre", "liza", "telo", "pebble"}
+        assert catalog["commands"]["pebble"] == "Бросить камень"
         settings = await (await client.get("/api/settings")).json()
+        assert settings["groups"]["/pebble"] == []
         assert set(settings["masks"]) == {"apples"}
         assert settings["referenceCount"] == 105
         assert settings["labels"][apples.EXAMPLES_FILE] == "Эталонные реплики · 105"
@@ -613,6 +638,11 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
                             turn = value["turns"][-1] if "turns" in value else value
                             if turn.get("id") == number and turn.get("status") == "готово":
                                 return turn
+
+        pebble = await send(text="/pebble")
+        assert [m["text"] for m in pebble["messages"]] == ["Больно."]
+        assert pebble["steps"] == []
+        model.assert_not_awaited()
 
         turn = await send(text="Альбом")
         assert turn["mood"] == REACTION["mood"] and "form" not in turn and turn["voice"] == "apples"

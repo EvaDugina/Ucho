@@ -15,9 +15,9 @@ from . import (
     users,
     vault,
 )
-from .commands import set_owner_commands
+from .commands import BOT_COMMANDS, set_owner_commands
 from .errors import LLMError
-from .handlers import cmd_louvre, on_louvre_location
+from .handlers import cmd_louvre, cmd_pebble, on_louvre_location
 from .middleware import AccessMiddleware
 from .services import apples, garden_weather, louvre, session_messages
 from .services.conversation_service import prepare_probe_answer
@@ -28,9 +28,10 @@ router = Router()
 router.message.outer_middleware(AccessMiddleware())
 router.callback_query.outer_middleware(AccessMiddleware())
 
+COMMAND_HELP = "\n".join(f"/{item.command} — {item.description}" for item in BOT_COMMANDS)
 INTRO = (
     "На каждую запись Лиза откликается страницей своего дневника.\n\n"
-    "/liza — свободная запись\n/telo — запись по погоде\n/mylouvre — выбрать место на карте\n\n"
+    f"{COMMAND_HELP}\n\n"
     "Погода от https://open-meteo.com/ (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/)."
 )
 
@@ -175,13 +176,16 @@ async def start(message: Message):
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work)
 
 
-@router.message(Command("liza", "telo", "mylouvre"))
+@router.message(Command("liza", "telo", "mylouvre", "pebble"))
 async def command(message: Message, command: CommandObject):
     if command.args:
         await message.answer("Отправь команду отдельно, без дополнительного текста.")
         return
 
     async def work():
+        if command.command == "pebble":
+            await cmd_pebble(message)
+            return
         if command.command == "mylouvre":
             await cmd_louvre(message, command)
             return
@@ -198,7 +202,7 @@ router.message.register(on_louvre_location, F.location)
 
 @router.message(F.text.startswith("/"))
 async def unknown(message: Message):
-    await message.answer("Доступны /liza, /telo и /mylouvre.")
+    await message.answer("Доступны " + ", ".join(f"/{item.command}" for item in BOT_COMMANDS) + ".")
 
 
 @router.message(F.text)

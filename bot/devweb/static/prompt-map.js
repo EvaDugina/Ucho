@@ -12,8 +12,9 @@ const scenarios = {reaction:"Реакция", free:"/liza", weather:"/telo", ser
 function scenario(key, config) {
   if (key === "service") return {
     intro:"Служебные действия",
-    local:[["/mylouvre","Выбор места для погодной записи."],["/start","Подсказка по командам."]],
-    foot:"При выборе точки модель не вызывается."
+    local:[["/mylouvre","Выбор места для погодной записи."],["/pebble","Бросить камень. Ответ Лизы — «Больно.»"],
+      ["/start","Подсказка по командам."]],
+    foot:"Эти команды работают без обращения к модели."
   };
   const options = config.reaction_options;
   const system = [["Личность Лизы"],["Лиза в яблоках","Манера речи"],
