@@ -11,6 +11,7 @@ from pydantic import ConfigDict, TypeAdapter, create_model, model_validator
 
 from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
+from . import garden_time
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
 MODES = ("reaction", "free", "weather")
@@ -53,7 +54,7 @@ _HOUSE_MOODS = {
                  (1, 24, 2, 17, 29, 18, 21, 19, 34)),
     "isolation": ("Тоска", "Неволя стала невыносимой. Пропущенная жизнь, бессонница, ужас и отчаяние",
                   (8, 58, 42, 63, 54, 41, 44, 46)),
-    "happiness": ("Счастье", "Восторг оттого, что жива, точный счёт часам счастья",
+    "happiness": ("Счастье", "Восторг оттого, что жива, радость от собственного общества",
                   (57, 23, 60, 35, 61, 20, 64, 104, 37)),
     "pride": ("Зависть", "Оскорблённое достоинство, болезненная зависть, отвращение к жалости",
               (67, 3, 22, 56, 70, 62)),
@@ -136,6 +137,7 @@ TRAITS = {
 # в любом другом поле той же версии остаются на месте.
 _PREVIOUS_DEFAULTS = {
     "core/lisa.md": {
+        "522d5ae7d5ba3d5fdfab5324e3a0cfc15166742f54f1e595e13472f99139008c",
         "a284acc1e8c307f7c74a097e5a1f04d1f56b5cad9f19067b89c4e5b051f46bea",
         "096a604ac983be86c10b7185754cd5db83e8f54a4a1a57c24321c8f4a1e02234",
         "424f5265c150c50fb322f4cf760805e2bcab6a68ca31eba7cef1b058860edfbd",
@@ -144,6 +146,7 @@ _PREVIOUS_DEFAULTS = {
         "cebc756b3f873400aedb9410954c01f9404739fcb14575964853218f21493ba0",
     },
     MASK_FILE: {
+        "7d8f782bdc15805a95e8b3c483090d90c30e7bc772cdb5cde748819ae81218b3",
         "2ef11f60dcd86447f645feecbc83454b51a89149ed9cc82e6628f1ddf28d9ae1",
         "4726dd135865dd1554d9632d78126b1f4d03b1d6632fbeb4f12fc4fdca41dff5",
         "fd39a43ea8b2878905c3c1d34237aae303e1b6c35b9f31e6e981bc2bb16227bc",
@@ -162,6 +165,7 @@ _PREVIOUS_DEFAULTS = {
         "a49317937c876c817a32dbba8fa6380a4260a23071204443ed8a87a04f2f6cc3",
     },
     "apples/weather.md": {
+        "41aabe78b4b42ee04326c2a9b574b8753abef6e584a6e2c9aa322f452570f047",
         "ecb824e8a45a17ea8caa152f7f1b0f0e925b89f9f0e78668ab2cfe9f9416e0bd",
         "bf056308c65859a8f2ca5fb922655e3d8e2cbe5ceb7af63cde845274cdb39bb0",
         "9785b017769eec67dd6642339e8d866905fcba1ee17c9d52a302f3d92afd8fc0",
@@ -175,17 +179,28 @@ _PREVIOUS_DEFAULTS = {
         "50112235fdf5733fd9537292917e8bc6a7be7b1633f7b3700ebdfe751b78bc99",
     },
     CHOOSER: {
+        "5fbfc225aa988da02d3f2b5fe9a9fb101b0db18aab5686c28bd7af421e23a26a",
         "66b376aa3e63d9a333817e303aedb7eb8fe05a43177b9db23b6265d1a971b5f6",
         "ec004249da653bb2acaaad6bc3385f2ca42eeb405ca96fe117a8027c7eac93bb",
     },
     "apples/moods/artist.md": {"e1218de7b7ed8f16581ff683ad3f4004e84248bceb6757f59eeca7b84e55f948"},
     "apples/moods/romance.md": {"b15c184b021688e4d9254a9e854a7c561a0ab588394424655bb12a0a2a77ec1e"},
     "apples/moods/mischief.md": {"9116589b745176fef7f48d5fecf30ed7438763436c878b55d791615ef6ae59d8"},
-    "apples/moods/isolation.md": {"1308b0beced02e7ed4f669d5a073142b457bd9e85d7968e97a11d81cf656f4af"},
-    "apples/moods/happiness.md": {"f0b9c25e6c6799b12d6451b23c41486a9969c566c858cf1b6c37f40bcbc379ab"},
+    "apples/moods/isolation.md": {
+        "1308b0beced02e7ed4f669d5a073142b457bd9e85d7968e97a11d81cf656f4af",
+        "f6e52f7a9ae5ed8fb3d2ad44741f07bd85218d87c279445c1578b252dba466c8",
+    },
+    "apples/moods/happiness.md": {
+        "f0b9c25e6c6799b12d6451b23c41486a9969c566c858cf1b6c37f40bcbc379ab",
+        "169d166082e09f2223a672d3d7aef8ac68cdc31ede93ad8e82aee3bf73dd8b9a",
+    },
     "apples/moods/pride.md": {"040485e7d80373695a3f340079ff9b6d3e82a3109f1802d935681e3bdb26b3a1"},
     "apples/moods/appetite.md": {"a08e1f03a9b95bb5e84e571113d596c601a02db103da0720ff6dbc8d77e048ff"},
-    "apples/moods/faith.md": {"675e140fbb89980e20bd6e2f2383550dc759860a4cf412af78c215b5f3de848c"},
+    "apples/moods/faith.md": {
+        "675e140fbb89980e20bd6e2f2383550dc759860a4cf412af78c215b5f3de848c",
+        "bed6c2d13fea6c5bbc14297c63956b3192a3696f41bd951c444149ea5f03900f",
+    },
+    "apples/moods/holiday.md": {"439d7f353798be4e3f413d38484dbe18a6c96fc6a1c8f66de265f6d408a3b9cd"},
     "apples/moods/plain.md": {"35e65f628b15701aaf8dae89ba326ecae1f6db4621fdb422a6f836fee5e0cd5d"},
 }
 
@@ -314,9 +329,9 @@ class AppleEdition(Edition):
                              "разделяя их пустыми строками.")
         if not any(line.startswith("## ") for line in corpus.splitlines()):
             self.prompts[EXAMPLES_FILE] = _with_headings(corpus)
-        for path, hashes in _PREVIOUS_DEFAULTS.items():
+        for path in self.prompts.keys() & _PREVIOUS_DEFAULTS.keys():
             text = self.prompts[path].replace("\r\n", "\n").strip()
-            if sha256(text.encode()).hexdigest() in hashes:
+            if sha256(text.encode()).hexdigest() in _PREVIOUS_DEFAULTS[path]:
                 self.prompts[path] = _source(path)
         m.text = self.prompts[MASK_FILE]
         if m.description == "Лиза сама выбирает настроение и форму отклика.":
@@ -381,6 +396,13 @@ class AppleEdition(Edition):
         # Общие границы остаются и в авторских редакциях отдельных инструкций.
         parts["Задача"] = (
             f"Текущая задача\n\n{instruction}\n\n"
+            "В day_part указана часть суток в Саду. Обычно оставь её за кадром. "
+            "Если время важно, у тебя есть только сегодня. Утром можно предвкушать вечер, "
+            "вечером вспоминать утро. О том, что ещё впереди, не пиши как о случившемся. "
+            "Свободно говори о сезонах. Уместны «сегодня», «сейчас», «опять», «давно», «целую вечность», "
+            "«весь день», когда так чувствуется. Не начинай ими каждую запись. "
+            "Даже вслед за читателем или эталоном не называй часы, минуты, точные сроки, даты, "
+            "месяцы и дни недели. Обходись без «вчера», «завтра» и привязок к другим дням.\n\n"
             "Пиши от себя, без прямого обращения к читателю, советов, цитат и пересказа. "
             "В твоих желаниях нет встреч, взаимодействия с людьми и телесной близости. "
             "Из примеров с такими желаниями или мечтами о чужой заботе бери только интонацию. "
@@ -395,7 +417,7 @@ class AppleEdition(Edition):
         entries = reference_lines(self.prompts[EXAMPLES_FILE])
         parts["Избранные эталоны"] = (
             "Эти записи особенно близки по интонации. Послушай, о чём ты умолчала и где остановилась. "
-            "Прежние оговорки о желаниях и длине действуют и здесь.\n\n"
+            "Оговорки о желаниях, времени и длине действуют и здесь.\n\n"
             + "\n\n".join(paragraph(entries[n - 1]) for n in indices)
         )
         return {k: v for k, v in parts.items() if v}
@@ -436,7 +458,7 @@ def active_edition():
     return edition if isinstance(edition, AppleEdition) else published()
 
 
-async def generate(mode: str, *, text: str = "", weather: dict | None = None,
+async def generate(mode: str, *, day_part: str, text: str = "", weather: dict | None = None,
                    exclude=None, chosen=None, on_choice=None) -> dict:
     from .. import llm, model_context
 
@@ -445,13 +467,21 @@ async def generate(mode: str, *, text: str = "", weather: dict | None = None,
     if (mode == "weather") != (weather is not None):
         raise ValueError("Проверь погоду для выбранного режима")
 
+    if day_part not in garden_time.PARTS:
+        raise ValueError("Проверь часть суток в Саду")
     task = "lisa_entry"
-    data = {}
+    data = {"day_part": day_part}
     if mode == "reaction":
         task = "lisa_reaction"
-        data = {"message": text}
+        data["message"] = text
     elif mode == "weather":
-        data = {"weather": weather}
+        # Карта и повторы сохраняют полный снимок. В запрос не попадут дата
+        # провайдера и неизвестные поля из старой версии снимка.
+        fields = ("season", "condition", "temperature_c", "feels_like_c", "precipitation_mm", "wind_m_s")
+        conditions = {k: weather[k] for k in fields if k in weather}
+        if "is_day" in weather:
+            conditions["light"] = "светло" if weather["is_day"] else "темно"
+        data["weather"] = conditions
     active = model_context.experiment.get()
     studio = active if isinstance(getattr(active, "edition", None), AppleEdition) else None
     edition = active_edition()

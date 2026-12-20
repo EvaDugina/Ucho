@@ -19,7 +19,7 @@ from .commands import BOT_COMMANDS, set_owner_commands
 from .errors import LLMError
 from .handlers import cmd_louvre, cmd_pebble, on_louvre_location
 from .middleware import AccessMiddleware
-from .services import apples, garden_weather, louvre, session_messages
+from .services import apples, garden_time, garden_weather, louvre, session_messages
 from .services.conversation_service import prepare_probe_answer
 from .services.telegram_voices import remove_buttons
 from .validation import safe_user_text
@@ -84,9 +84,15 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         await remove_buttons(bot, uid, old_button)
     details = previous["metadata"] if previous else {}
     weather = details.get("weather")
+    day_part = details.get("day_part") or (event and event["metadata"].get("day_part"))
     if active and active.is_retry:
         weather = active.turn.get("weather", weather)
         chosen = active.turn.get("disposition", chosen)
+        day_part = active.turn.get("day_part", day_part)
+    if day_part not in garden_time.PARTS:
+        day_part = garden_time.from_weather(weather) or garden_time.current()
+    if active:
+        active.turn["day_part"] = day_part
     pending = current.pending_voice or {}
     if (event and pending.get("event_id") == event["event_id"]
             and pending.get("lisa_mask") in apples.active_edition().moods):
@@ -110,7 +116,7 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
     if active and weather:
         active.turn["weather"] = weather
     try:
-        result = await apples.generate(mode, text=event["text"] if event else "", weather=weather,
+        result = await apples.generate(mode, day_part=day_part, text=event["text"] if event else "", weather=weather,
                                        exclude=None if chosen else details.get("lisa_mask"),
                                        chosen=chosen, on_choice=save_choice)
     except LLMError as exc:
@@ -120,7 +126,7 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         await bot.send_message(uid, exc.user_message)
         return
     await request_runtime.finish_waiting()
-    metadata = {"mode": mode, "lisa_mask": result["mask"]}
+    metadata = {"mode": mode, "lisa_mask": result["mask"], "day_part": day_part}
     if weather:
         metadata["weather"] = weather
     if previous:
@@ -212,6 +218,8 @@ async def react(message: Message):
         old = _new_entry()
         prepared = prepare_probe_answer(
             text, message_id=message.message_id, at=message.date, event_kind="note",
+            # Восстановление возможно даже при сбое до выбора маски.
+            metadata={"day_part": garden_time.current()},
             reply_to_message_id=message.reply_to_message.message_id if message.reply_to_message else None,
         )
         prepared["old_button"] = old

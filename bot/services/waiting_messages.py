@@ -12,34 +12,46 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 
 from .. import request_runtime
 from ..config import PROMPTS_DIR
+from . import garden_time
 
 log = logging.getLogger(__name__)
 INTERVAL = 2.0
 API_TIMEOUT = 2.0
-_decks: dict[tuple[int, int], tuple[list[str], str | None]] = {}
+_decks: dict[tuple[int, int], tuple[list[int], int | None]] = {}
 
 
 @lru_cache(maxsize=1)
-def phrases() -> tuple[str, ...]:
+def _by_part() -> dict[str, tuple[str, ...]]:
     items = json.loads((PROMPTS_DIR / "diary" / "waiting-phrases.json").read_text("utf-8"))
-    if (not isinstance(items, list) or len(items) != 100
-            or any(not isinstance(item, str) or not item.strip() for item in items)
-            or len(set(items)) != 100):
-        raise ValueError("Ожидаются 100 уникальных непустых реплик")
-    return tuple(items)
+    if not isinstance(items, list) or len(items) != 100:
+        raise ValueError("Ожидаются 100 реплик ожидания")
+    result = {}
+    for part in garden_time.PARTS:
+        lines = tuple(item.get(part, item.get("иначе")) if isinstance(item, dict) else item for item in items)
+        if any(not isinstance(line, str) or not line.strip() for line in lines) or len(set(lines)) != 100:
+            raise ValueError(f"Ожидаются 100 уникальных непустых реплик для части суток «{part}»")
+        result[part] = lines
+    return result
+
+
+def phrases(day_part: str = "утро") -> tuple[str, ...]:
+    return _by_part()[day_part]
 
 
 def next_phrase(bot_id: int, uid: int) -> str:
+    # Перемешиваем номера. При смене части суток колода продолжится с
+    # прежнего места, а у очередной фразы уже будет подходящий текст.
+    lines = phrases(garden_time.current())
     key = (bot_id, uid)
     deck, previous = _decks.get(key, ([], None))
     if not deck:
-        deck = list(phrases())
+        deck = list(range(len(lines)))
         random.shuffle(deck)
         if deck[-1] == previous:
             deck[0], deck[-1] = deck[-1], deck[0]
     value = deck.pop()
     _decks[key] = (deck, value)
-    return value
+    return lines[value]
 
 
 async def cleanup(bot, uid: int, *, owner: str | None = None) -> bool:

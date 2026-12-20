@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 
 from .. import llm, model_context, session, session_log, userctx, vault
 from ..errors import LLMUnavailable
-from ..services import apples, conversation_service, session_messages
+from ..services import apples, conversation_service, garden_time, session_messages
 from ..services.answer_service import apply_processed
 from ..voice_config import TRAITS
 from .chat import Chat
@@ -76,7 +76,7 @@ def restore_files(root, files):
         target.write_bytes(zlib.decompress(content))
 
 
-async def prepare(case, selection, steps, source=None):
+async def prepare(case, selection, steps, source=None, *, day_part=None):
     """Одинаковый состав данных позволяет подготовить один снимок на несколько вариантов."""
     snap, item = selection
     async with isolated() as chat:
@@ -90,7 +90,7 @@ async def prepare(case, selection, steps, source=None):
             if isinstance(snap.edition, apples.AppleEdition):
                 session.start()
                 conversation_service.prepare_probe_answer(case["input"], event_kind="note", message_id=number)
-                await apples.generate("reaction", text=case["input"])
+                await apples.generate("reaction", text=case["input"], day_part=day_part)
             if source:
                 files = source["files"]
                 if source.get("before") is not None:
@@ -182,7 +182,7 @@ async def generate(snapshot, selection, turn, notify):
         try:
             task = snapshot["task"]
             if isinstance(snap.edition, apples.AppleEdition):
-                data = await apples.generate("reaction", text=snapshot["text"])
+                data = await apples.generate("reaction", text=snapshot["text"], day_part=snapshot["day_part"])
                 turn.update(answer=data["text"], domain="everyday", status="готово", preview="")
                 return
             messages = [{"role": "system", "content": llm._system(task, item["mask"])},
@@ -289,6 +289,15 @@ class Job:
             self.case = {"input": self.snapshot["text"], "task": self.snapshot["task"]}
         else:
             self.case = scenario(payload)
+        # Изолированные чаты вариантов не знают точки студии. Закрепляем
+        # один момент за сравнением, даже если между вызовами наступит полночь.
+        self.day_part = None
+        if studio.single:
+            self.day_part = (self.snapshot or {}).get("day_part")
+            if self.day_part not in garden_time.PARTS:
+                self.day_part = garden_time.at_point(studio.drafts.point())
+                if self.snapshot:
+                    self.snapshot = {**self.snapshot, "day_part": self.day_part}
         # У повтора задачу определяет снимок, у прогона — каждый отмеченный сценарий.
         if any(case["task"] == "ask" for case in self.cases or [self.case]):
             for snap, item in self.choices:
@@ -348,7 +357,7 @@ class Job:
                     if self.source and key == self.source_key:
                         snapshot = self.snapshot
                     else:
-                        snapshot = await prepare(self.case, selection, steps, self.snapshot)
+                        snapshot = await prepare(self.case, selection, steps, self.snapshot, day_part=self.day_part)
                     self.prepared[key] = snapshot, steps
                 if not self.source:
                     self.snapshot = self.variant_snapshot(0)
@@ -388,7 +397,7 @@ class Job:
             turn = blank(selection[1])
             row = {"case": case, "answer": "", "issues": [], "words": 0}
             try:
-                snapshot = await prepare(case, selection, [])
+                snapshot = await prepare(case, selection, [], day_part=self.day_part)
                 await generate(snapshot, selection, turn, lambda: None)
                 row.update(turn["checks"], answer=turn["answer"])
                 for word in case.get("avoid", "").splitlines():

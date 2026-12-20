@@ -170,8 +170,9 @@ class Experiment:
                     "before": self.before, "context": self.context,
                 }
                 if self.apple_mode:
+                    data = json.loads(messages[1]["content"])
                     self.chat.replays[self.turn["id"]].update(
-                        text=json.loads(messages[1]["content"])["message"], apples=True,
+                        text=data["message"], day_part=data["day_part"], apples=True,
                     )
                 if self.prepare_only:
                     raise Prepared()

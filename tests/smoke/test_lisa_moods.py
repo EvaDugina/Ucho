@@ -10,11 +10,13 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from bot import llm
 from bot.devweb.apples import create_app
+from bot.services import garden_time
 from bot.services.apples import ANOTHER
 
 
 @pytest.mark.asyncio
 async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(garden_time, "current", lambda: "вечер")
     replies = iter([
         {"mask": "shade"}, {"mood": "сомнение", "text": "Нет, всё же лиловое."},
         {"mask": "faith"}, {}, {}, {"mood": "надежда", "text": "Молилась."},
@@ -50,6 +52,7 @@ async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
         assert first["disposition"] == "shade" and first["dispositionName"] == "Наваждение"
         assert "свет, оттенок, точность" in first["steps"][0]["system"]
         assert "свет, оттенок, точность" not in first["steps"][1]["system"]
+    monkeypatch.setattr(garden_time, "current", lambda: "ночь")
     async with TestClient(TestServer(create_app("local", tmp_path))) as client:
         await client.post("/api/login", json={"key": "local"})
         failed = await send(client, {"menu": mid, "value": ANOTHER})
@@ -73,5 +76,7 @@ async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
         assert manual["variant"] and manual["manualDisposition"] and manual["input"] == "/liza"
         assert manual["disposition"] == "mischief" and manual["messages"][-1]["text"] == "Я такая свинья!"
         assert len(manual["steps"]) == 1 and model.await_count == 9
+        for call in model.await_args_list:
+            assert json.loads(call.kwargs["messages"][1]["content"]) == {"day_part": "вечер"}
         assert (await client.post(url+"/messages", json=choice)).status == 409
         assert (await client.post("/api/logout", json={})).status == 200

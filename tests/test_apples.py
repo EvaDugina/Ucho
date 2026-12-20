@@ -20,7 +20,7 @@ from bot.devweb.settings import DEFAULT_MODEL
 from bot.errors import LLMFormatError
 from bot.lisa_text import sentence_count
 from bot.llm_schema import LisaEntry
-from bot.services import apples, garden_weather, louvre
+from bot.services import apples, garden_time, garden_weather, louvre
 
 CHOSEN = {"mask": "plain"}
 OBSOLETE = {"mood": "зависть", "form": "direct", "text": "Как тебе везёт!"}
@@ -250,6 +250,34 @@ def test_old_publication_and_draft_get_tags_once(tmp_path):
     assert json.loads(publication.read_text(encoding="utf-8")) == old
 
 
+def test_time_upgrade_keeps_custom_edits_and_old_report(tmp_path):
+    path = tmp_path / "trials.json"
+    drafts = AppleDrafts(path)
+    original = drafts.data
+    del original["mood_tags"]
+    original["prompts"]["apples/weather.md"] = (
+        "Дай времени года, местному часу, свету и погоде повлиять на то, чем ты сегодня занята. "
+        "В дневнике от них может остаться одно ощущение или прихоть. Обойдись без прогнозов, "
+        "сводок и догадок о месте жительства читателя."
+    )
+    original["prompts"][apples.CHOOSER] = "Выбор владельца."
+    with drafts.db:
+        drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(original),))
+    drafts.record("report", {"revision": 1, "status": "готово"})
+    drafts.db.close()
+    for _ in range(2):
+        drafts = AppleDrafts(path)
+        try:
+            assert drafts.revision == 2 and drafts.preview()["report"] is None
+            assert drafts.records("report")[0]["revision"] == 1
+            assert drafts.edition.prompts[apples.CHOOSER] == "Выбор владельца."
+            assert drafts.edition.mood_tags == apples.baseline().mood_tags
+            assert "местному часу" not in drafts.edition.prompts["apples/weather.md"]
+            assert json.loads(drafts.db.execute("SELECT data FROM versions WHERE id=1").fetchone()[0]) == original
+        finally:
+            drafts.db.close()
+
+
 def test_mood_selection_and_examples_belong_to_the_saved_version(tmp_path):
     path = tmp_path / "trials.json"
     drafts = AppleDrafts(path)
@@ -306,7 +334,7 @@ async def test_house_snapshot_keeps_nine_choices_and_its_speech(tmp_path, stub_c
         assert [len(row) for row in rows] == [1, 3, 3, 3]
         model = AsyncMock(side_effect=[{"mask": "shade"}, CHOSEN, ENTRY])
         stub_completion(model)
-        assert (await apples.generate("free"))["mask"] == "plain"
+        assert (await apples.generate("free", day_part="утро"))["mask"] == "plain"
         assert model.await_count == 3
         drafts.commit(apples.baseline().model_dump(), "Письма")
         assert len(drafts.view()["dispositions"]) == 15
@@ -352,20 +380,21 @@ async def test_all_examples_for_each_request_and_format_retry(stub_completion):
     apples.validate_prompts()
     model = AsyncMock(side_effect=[CHOSEN, OBSOLETE, REACTION, CHOSEN, {}, {}])
     stub_completion(model)
-    result = await apples.generate("reaction", text="В парке")
+    result = await apples.generate("reaction", text="В парке", day_part="утро")
     assert result == {**REACTION, **CHOSEN}
     assert model.await_count == 3
     with pytest.raises(LLMFormatError):
-        await apples.generate("free")
+        await apples.generate("free", day_part="ночь")
     assert model.await_count == 6
     for i, call in enumerate(model.await_args_list):
         system, data = call.args[1]
         contains_corpus = apples.reference_prompt(apples._source(apples.EXAMPLES_FILE)) in system["content"]
         assert contains_corpus == (i not in {0, 3})
-        assert json.loads(data["content"]) == ({"message": "В парке"} if i < 3 else {})
+        assert json.loads(data["content"]) == ({"message": "В парке", "day_part": "утро"}
+                                               if i < 3 else {"day_part": "ночь"})
     for mode, kwargs in [("free", {"text": "ввод"}), ("reaction", {}), ("weather", {}), ("other", {})]:
         with pytest.raises(ValueError):
-            await apples.generate(mode, **kwargs)
+            await apples.generate(mode, day_part="день", **kwargs)
 
 
 @pytest.mark.parametrize("raw,expected,count", [
@@ -400,7 +429,7 @@ def test_four_short_sentences_never_reach_preview(text):
 async def test_long_entry_retries_with_shorter_request(mode, kwargs, stub_completion):
     model = AsyncMock(side_effect=[CHOSEN, LONG_ENTRY, {**ENTRY, "text": "Опять в шёлке.\nДо чего надоело!"}])
     stub_completion(model)
-    reply = await apples.generate(mode, **kwargs)
+    reply = await apples.generate(mode, day_part="вечер", **kwargs)
     assert reply == {**CHOSEN, **ENTRY, "text": "Опять в шёлке. До чего надоело!"}
     assert [c.args[0] for c in model.await_args_list].count(apples.CHOOSE_TASK) == 1
     first, retry = [call.args[1] for call in model.await_args_list[1:]]
@@ -480,7 +509,8 @@ async def test_pebble_in_telegram_hints(tg):
 
 
 @pytest.mark.asyncio
-async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_completion, weather_http):
+async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_completion, weather_http, monkeypatch):
+    monkeypatch.setattr(garden_time, "current", lambda: "утро")
     steps = []
 
     async def answer(task, messages, **_):
@@ -510,18 +540,21 @@ async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_compl
         await tg.feed(button, tap=mid)
     assert session_log.iter_events() == events and len(steps) == 1
     await tg.feed("Вторая")
-    assert steps == [("lisa_reaction", {"message": "Первая"}), ("lisa_reaction", {"message": "Вторая"})]
+    assert steps == [("lisa_reaction", {"message": text, "day_part": "утро"}) for text in ("Первая", "Вторая")]
     assert len([e for e in session_log.iter_events() if e["role"] == "user"]) == 2
     assert not weather_http.get.called
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source", ["Увидела море.", "/liza", "/telo"])
-async def test_another_keeps_input_and_previous_answers(tg, stub_completion, weather_http, source):
+async def test_another_keeps_input_and_previous_answers(tg, stub_completion, weather_http, source, monkeypatch):
+    monkeypatch.setattr(garden_time, "current", lambda: "вечер")
     model = AsyncMock(side_effect=[CHOSEN, REACTION, CHOSEN, {"mask": "artist"}, ENTRY])
     stub_completion(model)
     await tg.feed(source)
     initial = session_log.session_events(session.get().id)
+    assert initial[-1]["metadata"]["day_part"] == "вечер"
+    monkeypatch.setattr(garden_time, "current", lambda: "ночь")
     mid = 1000 + len(tg.calls)
     await tg.feed(apples.ANOTHER, tap=mid, uid=tg.uid+1)
     assert model.await_count == 2
@@ -584,11 +617,12 @@ async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completi
 
 
 @pytest.mark.asyncio
-async def test_telegram_weather_and_free(tg, stub_completion, weather_http):
+async def test_telegram_weather_and_free(tg, stub_completion, weather_http, monkeypatch):
+    monkeypatch.setattr(garden_time, "at_point", lambda point: "ночь" if point == louvre.PETERSBURG else "день")
     model = AsyncMock(side_effect=[CHOSEN, ENTRY, CHOSEN, ENTRY])
     stub_completion(model)
     await tg.feed("/liza")
-    assert model.await_args.args[1][1]["content"] == "{}"
+    assert json.loads(model.await_args.args[1][1]["content"]) == {"day_part": "ночь"}
     assert tg.calls[-1].text == ENTRY["text"] and not weather_http.get.called
     location = {"location": {"latitude": -33.44567, "longitude": 42.123456}}
     await tg.feed(location)
@@ -597,7 +631,11 @@ async def test_telegram_weather_and_free(tg, stub_completion, weather_http):
     await tg.feed(location)
     await tg.feed("/telo")
     assert weather_http.get.call_args.kwargs["params"]["latitude"] == "-33.45"
-    assert json.loads(model.await_args.args[1][1]["content"])["weather"]["season"] == "лето"
+    for call in model.await_args_list[-2:]:
+        data = json.loads(call.args[1][1]["content"])
+        assert data["day_part"] == "день" and data["weather"]["season"] == "лето"
+        assert data["weather"]["light"] == "темно" and data["weather"]["temperature_c"] == -2.4
+        assert "is_day" not in data["weather"] and "local_time" not in data["weather"]
     assert "42.123456" not in str(session_log.iter_events()) + str(model.await_args)
     weather_http.response.status = 503
     await tg.feed("/telo")
@@ -605,8 +643,26 @@ async def test_telegram_weather_and_free(tg, stub_completion, weather_http):
 
 
 @pytest.mark.asyncio
+async def test_recovery_before_choice_uses_part_from_raw(tg, stub_completion, monkeypatch):
+    monkeypatch.setattr(garden_time, "current", lambda: "вечер")
+    model = AsyncMock(side_effect=[{}, {}, CHOSEN, REACTION])
+    stub_completion(model)
+    text = "Завтра в семь я выхожу замуж"
+    await tg.feed(text)
+    assert session.get().pending_voice is None
+    assert session_log.iter_events()[-1]["text"] == text
+    monkeypatch.setattr(garden_time, "current", lambda: "ночь")
+    session.restore_all(only_uid=tg.uid, restore_voice=False)
+    await apple_telegram.restore_reaction(tg.bot)
+    assert not session.get().pending_answer_event_id and model.await_count == 4
+    for call in model.await_args_list:
+        assert json.loads(call.args[1][1]["content"]) == {"message": text, "day_part": "вечер"}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("bad", [{}, LONG_ENTRY, {"mood": "злость", "text": "Что?!Я?Да.Ну и что!"}])
-async def test_pending_uses_only_original_message(tg, stub_completion, bad):
+async def test_pending_uses_only_original_message(tg, stub_completion, bad, monkeypatch):
+    monkeypatch.setattr(garden_time, "current", lambda: "вечер")
     model = AsyncMock(side_effect=[CHOSEN, bad, bad, REACTION])
     stub_completion(model)
     await tg.feed("Невеста")
@@ -615,12 +671,13 @@ async def test_pending_uses_only_original_message(tg, stub_completion, bad):
     assert [e["text"] for e in session_log.iter_events()] == ["Невеста"]
     event_id = session.get().pending_answer_event_id
     assert event_id and request_runtime.can_recover(tg.bot.id, event_id)
+    monkeypatch.setattr(garden_time, "current", lambda: "ночь")
     session.restore_all(only_uid=tg.uid, restore_voice=False)
     await apple_telegram.restore_reaction(tg.bot)
     assert not session.get().pending_answer_event_id
     assert model.await_count == 4
     assert model.await_args.args[0] == "lisa_reaction"
-    assert json.loads(model.await_args.args[1][1]["content"]) == {"message": "Невеста"}
+    assert json.loads(model.await_args.args[1][1]["content"]) == {"message": "Невеста", "day_part": "вечер"}
     assert tg.calls[-1].text == REACTION["text"]
 
 
@@ -663,6 +720,7 @@ async def test_edit_tags_preview_compare_publish_and_reload(tmp_path):
 
 @pytest.mark.asyncio
 async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_http):
+    monkeypatch.setattr(garden_time, "at_point", lambda point: "утро" if point == louvre.PETERSBURG else "вечер")
     class Stream:
         def __init__(self, result):
             self.data = json.dumps(result)
@@ -680,7 +738,8 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         task_input = json.loads(kwargs["messages"][1]["content"])
         system = kwargs["messages"][0]["content"]
         if "message" in task_input and kwargs.get("stream"):
-            assert any(e["text"] == task_input["message"] for e in session_log.iter_events())
+            if not comparing:
+                assert any(e["text"] == task_input["message"] for e in session_log.iter_events())
             return Stream({**REACTION, "text": "Сидела весь день.\n\nУстала."})
         answer = ENTRY
         if "Выбери одно преобладающее настроение" in system:
@@ -688,6 +747,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(answer)))
         return SimpleNamespace(choices=[choice], id="response")
 
+    comparing = False
     model = AsyncMock(side_effect=complete)
     monkeypatch.setattr(llm._client.chat.completions, "create", model)
     async with TestClient(TestServer(create_app("key", tmp_path))) as client:
@@ -785,11 +845,12 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         stale = await client.post(url + "/messages", json={"menu": msg["id"], "value": apples.ANOTHER})
         assert stale.status == 409
         entry = await send(text="/liza")
-        assert json.loads(entry["steps"][0]["input"][0]["content"]) == {}
+        assert json.loads(entry["steps"][0]["input"][0]["content"]) == {"day_part": "утро"}
         place = {"latitude": -33.44567, "longitude": 42.123456}
         assert (await client.put("/api/place", json=place)).status == 200
         weather = await send(text="/telo")
         step = weather["steps"][-1]
+        assert json.loads(step["input"][0]["content"])["day_part"] == "вечер"
         assert json.loads(step["input"][0]["content"])["weather"]["season"] == "лето"
         assert step["result"] == ENTRY
         assert "42.123456" not in str(step) and "Альбом" not in str(step)
@@ -805,6 +866,22 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         catalog = await (await client.get("/api/catalog")).json()
         assert len(catalog["chats"]) == 1 and catalog["chats"][0]["reactionMask"] == "apples"
         assert (await (await client.get("/api/place")).json())["point"] == place
+        # После смены Сада и перезапуска сравниваем именно утреннюю реакцию.
+        comparing = True
+        response = await client.post("/api/jobs", json={
+            "source": {"chat": chat["id"], "turn": turn["id"]},
+            "variants": [{"mask": "apples", "model": DEFAULT_MODEL}],
+        })
+        assert response.status == 202
+        job = await response.json()
+        async with asyncio.timeout(5), client.get(f"/api/jobs/{job['id']}/events", read_bufsize=2**20) as stream:
+            async for line in stream.content:
+                if line.startswith(b"data: "):
+                    job = json.loads(line[6:])
+        comparison, = job["variants"]
+        assert comparison["status"] == "готово"
+        for step in comparison["steps"]:
+            assert json.loads(step["input"][0]["content"]) == {"message": "Альбом", "day_part": "утро"}
         monkeypatch.setattr("bot.devweb.server.now_ms", lambda: chat["lastAt"] + 31 * 86_400_000)
         assert not (await (await client.get("/api/catalog")).json())["chats"]
 
@@ -846,6 +923,8 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
     from bot.devweb.server import Studio
 
     drafts = AppleDrafts(tmp_path / "settings.json")
+    drafts.location.write_text('{"latitude": 40.74, "longitude": -74}', encoding="utf-8")
+    monkeypatch.setattr(garden_time, "at_point", lambda point: "утро" if point.longitude == -74 else "вечер")
     studio = Studio("key", drafts)
     try:
         payload = {"task": "reaction", "input": "Новая запись", "context": "Запрещённая история",
@@ -869,11 +948,13 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
                 self.turn["steps"].append({})
                 return SimpleNamespace(raw=json.dumps(CHOSEN), model="local")
             assert task == "lisa_reaction"
-            assert json.loads(messages[1]["content"]) == {"message": payload["input"]}
+            assert json.loads(messages[1]["content"]) == {"message": payload["input"], "day_part": "утро"}
             assert apples.reference_prompt(apples._source(apples.EXAMPLES_FILE)) in messages[0]["content"]
             assert "direct" not in messages[0]["content"]
             if self.prepare_only:
-                self.chat.replays[1] = {"text": payload["input"], "domain": None, "task": "reaction", "form": "direct"}
+                self.chat.replays[1] = {"text": payload["input"], "domain": None, "task": "reaction",
+                                        "day_part": json.loads(messages[1]["content"])["day_part"]}
+                monkeypatch.setattr(garden_time, "at_point", lambda point: "день")
                 raise Prepared()
             self.turn["steps"].append({})
             return SimpleNamespace(raw=json.dumps({**REACTION, "text": "Одна.\nИ хорошо!"}), model="local")
