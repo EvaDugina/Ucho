@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 from .. import game_traits
 from ..atomic import atomic_write_json
+from ..services import apples
 from ..voice_config import (
     EXTRA_FILES,
     GROUPS,
@@ -41,6 +42,11 @@ def digest(data):
 
 def compare(left, right):
     def lines(obj):
+        if "mood_tags" in obj:
+            # У списка на нескольких строках имя маски часто остаётся за границей отличий.
+            obj = {**obj, "mood_tags": {
+                apples.MOODS[k][0]: ", ".join(tags) for k, tags in obj["mood_tags"].items()
+            }}
         return json.dumps(obj, indent=2, sort_keys=True, ensure_ascii=False).splitlines()
     return "\n".join(difflib.unified_diff(lines(left), lines(right), "было", "стало", lineterm=""))
 

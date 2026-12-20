@@ -93,7 +93,7 @@ export async function preview(data, key="apples", task="reaction", disposition="
     output.replaceChildren();
     for (const [name, text] of Object.entries(sections)) {
       const part = details(name, pre(text));
-      part.open = ["Характер","Речь","Язык и пунктуация","Примеры","Расположение духа","Избранные эталоны","Выбор настроения"].includes(name);
+      part.open = ["Характер","Речь","Язык и пунктуация","Примеры","Расположение духа","Избранные эталоны","Выбор настроения","Доступные маски"].includes(name);
       output.append(part);
     }
     output.append(details("Весь промпт", pre(Object.values(sections).join("\n\n"))));
@@ -176,12 +176,26 @@ function moodEditor(config) {
   const pane = group("");
   const entries = config.prompts["apples/examples.txt"].trim().split(/\r?\n\r?\n/).filter(s=>!s.startsWith("## "));
   const draw = () => {
-    const {path,indices} = options[selectMood.value];
+    const key = selectMood.value;
+    const {path,indices} = options[key];
+    pane.replaceChildren();
+    if (indices) {
+      const tags = input(config.mood_tags[key].join(", "), "Слова через запятую", "area");
+      tags.required = true;
+      tags.className = "mood-tags";
+      tags.oninput = () => {
+        config.mood_tags[key] = tags.value.split(/[,\n]/).map(word=>word.trim()).filter(Boolean);
+        tags.setCustomValidity(config.mood_tags[key].length ? "" : "Укажи хотя бы один тег.");
+      };
+      pane.append(field("Теги для автовыбора",tags),
+        group("spread",note("Разделяй слова запятыми. Теги нужны только для выбора маски."),
+          button("Посмотреть автовыбор",()=>preview(config,"apples","reaction","choose"),"link")));
+    }
     const prompt = input(config.prompts[path],"","area");
     prompt.required=true;
     prompt.className="large";
     prompt.oninput=()=>{config.prompts[path]=prompt.value;};
-    pane.replaceChildren(field(indices ? "Промпт настроения" : "Как Лиза выбирает настроение",prompt));
+    pane.append(field(indices ? "Промпт настроения" : "Как Лиза выбирает настроение",prompt));
     if (indices) pane.append(details("Избранные эталоны · "+indices.length,
       pre(indices.map(i=>entries[i-1]).join("\n\n"))));
     pane.append(row(button("Сохранить",()=>save(config,"Лиза · "+options[selectMood.value].name),"primary"),
@@ -195,7 +209,7 @@ function moodEditor(config) {
   selectMood.onchange=draw;
   draw();
   return group("mask-editor",title("Расположения духа · "+Object.keys(ui.data.dispositions).length),
-    note("Лиза выбирает настроение сама. Здесь можно изменить инструкцию выбора и каждую маску. Общие правила и все эталоны сохраняются."),
+    note("Выбери маску, чтобы изменить её теги и промпт. Все правки сохранятся одной версией."),
     field("Промпт для редактирования",selectMood),pane);
 }
 

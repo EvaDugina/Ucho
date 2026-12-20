@@ -74,7 +74,7 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
         assert "Пиши, пока обида ещё свежа." not in prompt
         assert "видишь издали" in sections["Личность Лизы"]
         assert "ни одна оброненная вещь до тебя не докатится" in sections["Личность Лизы"]
-        assert "Лиза как есть" in sections["Расположение духа"]
+        assert "## Будничность\n" in sections["Расположение духа"]
         assert "direct" not in prompt and '"form"' not in prompt
         for detail in (
             "неуёмное участие в чужих судьбах", "расточительная щедрость", "пристрастие к вещам",
@@ -95,6 +95,7 @@ def _nine_masks(data):
     data["mood_set"] = "house"
     for key in ("holiday", "gifts", "shade", "spite", "memory", "at_once"):
         del data["prompts"][apples.MOOD_FILES[key]]
+        del data["mood_tags"][key]
     del data["prompts"][apples.LANGUAGE_FILE]
     return data
 
@@ -103,6 +104,7 @@ def test_archive_before_two_new_examples_keeps_its_own_selection(tmp_path):
     drafts = AppleDrafts(tmp_path / "trials.json")
     try:
         data = _nine_masks(drafts.data)
+        del data["mood_tags"]
         original = apples.reference_lines(data["prompts"][apples.EXAMPLES_FILE])[:103]
         data["prompts"][apples.EXAMPLES_FILE] = "\n\n".join(original)
         drafts.commit(data, "До добавления двух эталонов")
@@ -124,6 +126,11 @@ def test_mood_prompts_and_anchors():
     edition = apples.baseline()
     assert edition.mood_set == "letters"
     assert len(apples.MOODS) == 15
+    assert [mood[0] for mood in edition.moods.values()] == [
+        "Прихоть", "Искушение", "Озорство", "Тоска", "Счастье", "Зависть", "Жажда", "Вера",
+        "Будничность", "Услада", "Щедрость", "Наваждение", "Злорадство", "Трепет", "Сумятица",
+    ]
+    assert sum(map(len, edition.mood_tags.values())) == 102
     assert len(set(edition.prompts[path] for path in apples.MOOD_FILES.values())) == 15
     assert {k: apples.MOODS[k][2] for k in list(apples.MOODS)[9:]} == {
         "holiday": (20, 23, 28, 60, 61, 64, 104, 105),
@@ -139,8 +146,10 @@ def test_mood_prompts_and_anchors():
         schema = apples._choice_schema(choices).json_schema()["properties"]["mask"]
         assert set(schema["enum"]) == set(apples.MOODS) - {k}
         for mode in apples.MODES:
-            assert name in edition.chooser(mode)["Доступные маски"]
-            assert name not in edition.chooser(mode, k)["Доступные маски"]
+            listing = edition.chooser(mode)["Доступные маски"].splitlines()
+            line, = [line for line in listing if line.startswith(f"{k} — {name}.")]
+            assert ", ".join(edition.mood_tags[k]) in line
+            assert edition.chooser(mode, k)["Доступные маски"].splitlines() == [s for s in listing if s != line]
             parts = edition.sections(mode, disposition=k)
             assert parts["Язык и пунктуация"] == edition.prompts[apples.LANGUAGE_FILE].strip()
             assert name in parts["Расположение духа"]
@@ -193,11 +202,60 @@ def test_diary_has_no_museum_description_outside_the_examples():
                 assert word not in instructions
 
 
+@pytest.mark.parametrize("mode", apples.MODES)
+def test_tags_change_only_the_available_choice(mode):
+    original = apples.baseline()
+    changed = apples.baseline()
+    changed.mood_tags["pride"].append("соперничество")
+    assert "соперничество" in changed.chooser(mode)["Доступные маски"]
+    assert changed.chooser(mode, "pride") == original.chooser(mode, "pride")
+    for key in original.moods:
+        assert changed.sections(mode, disposition=key) == original.sections(mode, disposition=key)
+
+
+@pytest.mark.parametrize("tags", [{}, {"pride": []}, {"other": ["смятение"]},
+                                   {"pride": ["   "]}, {"pride": ["зависть\nрадость"]}])
+def test_invalid_tag_lists_are_rejected(tags):
+    data = apples.baseline().model_dump()
+    data["mood_tags"] = {**data["mood_tags"], **tags} if tags else {}
+    with pytest.raises(ValueError, match="теги"):
+        apples.AppleEdition.model_validate(data)
+
+
+def test_old_publication_and_draft_get_tags_once(tmp_path):
+    path = tmp_path / "trials.json"
+    publication = tmp_path / "apples.json"
+    drafts = AppleDrafts(path, publication)
+    old = drafts.data
+    del old["mood_tags"]
+    old["prompts"][apples.MOOD_FILES["pride"]] = "Мой текст об уязвлённой гордости."
+    old["prompts"][apples.CHOOSER] = "Собственная инструкция выбора."
+    publication.write_text(json.dumps(old), encoding="utf-8")
+    with drafts.db:
+        drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(old),))
+    drafts.record("report", {"revision": 1, "status": "готово"})
+    drafts.db.close()
+
+    for _ in range(2):
+        drafts = AppleDrafts(path, publication)
+        try:
+            assert drafts.revision == 2 and drafts.preview()["report"] is None
+            assert drafts.data == drafts.project() == drafts.snapshot(1).edition.model_dump()
+            assert drafts.edition.prompts == old["prompts"]
+            assert "Зависть" in drafts.edition.chooser("free")["Доступные маски"]
+            assert drafts.edition.mood_tags == apples.baseline().mood_tags
+            assert json.loads(drafts.db.execute("SELECT data FROM versions WHERE id=1").fetchone()[0]) == old
+        finally:
+            drafts.db.close()
+    assert json.loads(publication.read_text(encoding="utf-8")) == old
+
+
 def test_mood_selection_and_examples_belong_to_the_saved_version(tmp_path):
     path = tmp_path / "trials.json"
     drafts = AppleDrafts(path)
     previous = _nine_masks(drafts.data)
     previous.pop("mood_set")
+    previous.pop("mood_tags")
     previous["prompts"][apples.CHOOSER] = "Старая инструкция выбора."
     with drafts.db:
         drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(previous),))
@@ -205,13 +263,15 @@ def test_mood_selection_and_examples_belong_to_the_saved_version(tmp_path):
 
     drafts = AppleDrafts(path)
     old = drafts.edition
+    assert old.mood_tags.keys() == old.moods.keys() and len(old.mood_tags) == 9
+    assert old.moods["pride"][0] == "Зависть"
     assert drafts.view()["dispositions"]["romance"]["indices"][0] == 68
     assert "незаконченные дела" in old.chooser("free")["Доступные маски"]
     drafts.commit(drafts.project(), "Пятнадцать настроений")
     drafts.db.close()
 
     drafts = AppleDrafts(path)
-    assert drafts.revision == 2
+    assert drafts.revision == 3
     assert drafts.view()["dispositions"]["romance"]["indices"][0] == 66
     assert "бессонница" in drafts.edition.chooser("free")["Доступные маски"]
     restored = drafts.snapshot(1).edition
@@ -238,7 +298,7 @@ async def test_house_snapshot_keeps_nine_choices_and_its_speech(tmp_path, stub_c
         assert apples.LANGUAGE_FILE not in view["labels"]
         assert apples.MOOD_FILES["shade"] not in view["shared"]["Запись"]
         assert "Язык и пунктуация" not in house.sections("weather")
-        assert "Точный оттенок" not in house.chooser("reaction")["Доступные маски"]
+        assert "Наваждение" not in house.chooser("reaction")["Доступные маски"]
         with pytest.raises(ValueError):
             house.sections("free", disposition="shade")
         monkeypatch.setattr(apples, "published", lambda: house)
@@ -498,8 +558,8 @@ async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completi
     buttons = {b.callback_data: b.text for row in rows for b in row}
     assert [len(row) for row in rows] == [1, 3, 3, 3, 3, 3]
     assert len(buttons) == 16 and buttons[apples.ANOTHER] == "Ещё вариант"
-    assert buttons["apples:mood:plain"].startswith("✓")
-    assert all(f"apples:mood:{k}" in buttons for k in apples.MOODS)
+    for k, (name, _, _) in apples.MOODS.items():
+        assert buttons[f"apples:mood:{k}"] == ("✓ " if k == "plain" else "") + name
     data = f"apples:mood:{key}"
     await tg.feed(data, tap=mid, uid=tg.uid+1)
     await tg.feed("apples:mood:solar", tap=mid)
@@ -562,6 +622,43 @@ async def test_pending_uses_only_original_message(tg, stub_completion, bad):
     assert model.await_args.args[0] == "lisa_reaction"
     assert json.loads(model.await_args.args[1][1]["content"]) == {"message": "Невеста"}
     assert tg.calls[-1].text == REACTION["text"]
+
+
+@pytest.mark.asyncio
+async def test_edit_tags_preview_compare_publish_and_reload(tmp_path):
+    async with TestClient(TestServer(create_app("local", tmp_path))) as client:
+        await client.post("/api/login", json={"key": "local"})
+        original = (await (await client.get("/api/versions/1")).json())["edition"]
+        edited = deepcopy(original)
+        edited["mood_tags"]["pride"].remove("тщеславие")
+        edited["mood_tags"]["pride"].append("соперничество")
+
+        async def preview_request(data, choose):
+            payload = {"edition": data, "task": "reaction", "mask": "apples",
+                       "disposition": "pride", "chooser": choose}
+            return await (await client.post("/api/sections", json=payload)).json()
+
+        listing = await preview_request(edited, True)
+        assert "соперничество" in listing["Доступные маски"]
+        assert await preview_request(edited, False) == await preview_request(original, False)
+        saved = await (await client.put("/api/settings", json={"revision": 1, "edition": edited})).json()
+        assert saved["revision"] == 2 and saved["pending"]
+        assert saved["mood_tags"] == edited["mood_tags"]
+        versions = await (await client.get("/api/versions/1?other=2")).json()
+        assert versions["edition"] == original
+        assert "Зависть" in versions["diff"] and "соперничество" in versions["diff"]
+        release = await (await client.get("/api/publication")).json()
+        assert release["diff"] == versions["diff"]
+        assert (await client.post("/api/publication", json={"token": release["token"]})).status == 200
+
+    async with TestClient(TestServer(create_app("restart", tmp_path))) as client:
+        await client.post("/api/login", json={"key": "restart"})
+        settings = await (await client.get("/api/settings")).json()
+        assert settings["revision"] == 2 and not settings["pending"]
+        assert settings["published"] == edited
+        assert (await (await client.get("/api/versions/1")).json())["edition"] == original
+        assert (await (await client.get("/api/versions/2")).json())["edition"] == edited
+        assert apples.load_project(tmp_path / "published" / "apples.json").chooser("reaction") == listing
 
 
 @pytest.mark.asyncio
@@ -666,7 +763,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert other["input"] == turn["input"] and other["messages"][0]["text"] == msg["text"]
         assert other["steps"][-1]["input"] == turn["steps"][-1]["input"]
         manual = await send(menu=other["messages"][-1]["id"], value="apples:mood:gifts")
-        assert manual["manualDisposition"] and manual["dispositionName"] == "Несостоявшиеся подарки"
+        assert manual["manualDisposition"] and manual["dispositionName"] == "Щедрость"
         assert len(manual["steps"]) == 1 and manual["steps"][0]["system"].count("Правка.") == 2
         assert model.await_count == 5
         current = (await (await client.get(f"/api/versions/{settings['revision']}")).json())["edition"]
@@ -718,11 +815,14 @@ async def test_old_chat_keeps_text_without_controls_or_callback_retry(tmp_path):
     from bot.devweb.history import History, _pack
 
     drafts = AppleDrafts(tmp_path / "settings.json")
+    drafts.commit(_nine_masks(drafts.data))
     history = History(tmp_path / "chats.sqlite3")
     state = {"title": "Старая проба", "model": DEFAULT_MODEL, "next": 3, "renamed": False,
              "menus": {"2": ["apples", DEFAULT_MODEL]},
              "retry": {"update": {"callback_query": {"data": "lisa:direct"}}}}
     turn = {"id": 1, "mask": "apples", "status": "ошибка", "retryable": True,
+            "disposition": "memory", "dispositionName": "Пока я помню", "mood": "радость",
+            "steps": [{"system": "## Пока я помню", "hash": "старый"}],
             "messages": [{"id": 2, "text": "Старая реплика.", "buttons": [{"value": "lisa:direct"}]}]}
     with history.db:
         history.db.execute("INSERT INTO chats VALUES(?,?,?,NULL)", (87654, now_ms(), _pack(state)))
@@ -731,6 +831,8 @@ async def test_old_chat_keeps_text_without_controls_or_callback_retry(tmp_path):
     try:
         assert not chat.menus and chat.last_failure is None
         assert not chat.turns[0].get("retryable")
+        assert chat.turns[0]["dispositionName"] == "Трепет" and chat.turns[0]["mood"] == "радость"
+        assert chat.turns[0]["steps"] == turn["steps"]
         assert chat.turns[0]["messages"] == [{"id": 2, "text": "Старая реплика."}]
     finally:
         await chat.bot.session.close()
@@ -751,9 +853,17 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
         with pytest.raises(ValueError):
             Job(studio, {**payload, "variants": [{"model": DEFAULT_MODEL, "mask": "solar"}]})
 
+        edited = drafts.data
+        edited["mood_tags"]["plain"].append("сосредоточенность")
+        drafts.commit(edited)
+        payload["variants"] = [dict(payload["variants"][0], revision=n) for n in (1, 2)]
+        prompts = {}
+
         async def complete(self, client, task, messages, temp):
             from bot.devweb.generation import Prepared
 
+            if not self.prepare_only:
+                prompts[self.revision, task] = messages[0]["content"]
             if task == apples.CHOOSE_TASK:
                 assert not self.prepare_only
                 self.turn["steps"].append({})
@@ -772,5 +882,8 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
         job = Job(studio, payload)
         await job.task
         assert job.state["variants"][0]["answer"] == "Одна. И хорошо!"
+        assert "сосредоточенность" not in prompts[1, apples.CHOOSE_TASK]
+        assert "сосредоточенность" in prompts[2, apples.CHOOSE_TASK]
+        assert prompts[1, "lisa_reaction"] == prompts[2, "lisa_reaction"]
     finally:
         await studio.shutdown(None)

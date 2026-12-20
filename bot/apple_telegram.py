@@ -37,17 +37,11 @@ INTRO = (
 
 
 def variant_buttons(current: str) -> InlineKeyboardMarkup:
-    # В Telegram три короткие подписи в ряд помещаются и на телефоне.
-    labels = {
-        "artist": "Самодурка", "romance": "Романтичка", "mischief": "Озорная",
-        "isolation": "Изоляция", "happiness": "Счастье", "pride": "Гордость",
-        "appetite": "Ненасытная", "faith": "Бог", "plain": "Как есть",
-        "holiday": "Праздник", "gifts": "Подарки", "shade": "Оттенок",
-        "spite": "Назло", "memory": "Помню", "at_once": "Всё сразу",
-    }
+    edition = apples.active_edition()
+    moods = edition.moods
     options = [
-        InlineKeyboardButton(text=("✓ " if key == current else "") + labels[key], callback_data=data)
-        for data, key in apples.active_edition().variants.items() if key
+        InlineKeyboardButton(text=("✓ " if key == current else "") + moods[key][0], callback_data=data)
+        for data, key in edition.variants.items() if key
     ]
     auto = InlineKeyboardButton(text=apples.ANOTHER_LABEL, callback_data=apples.ANOTHER)
     return InlineKeyboardMarkup(inline_keyboard=[

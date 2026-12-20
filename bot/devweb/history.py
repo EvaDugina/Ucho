@@ -200,6 +200,9 @@ class History:
                 chat.diary_enabled = False
                 menus, chat.menus = chat.menus, {}
                 for turn in chat.turns:
+                    # Подпись берём по ключу из полного словаря. Запросы в инспекторе остаются подлинными.
+                    if turn.get("disposition") in apples.MOODS:
+                        turn["dispositionName"] = apples.MOODS[turn["disposition"]][0]
                     for message in turn["messages"]:
                         if (message["id"] in menus and turn.get("disposition") in apples.MOODS
                                 and any(b.get("value") == apples.ANOTHER for b in message.get("buttons", []))):

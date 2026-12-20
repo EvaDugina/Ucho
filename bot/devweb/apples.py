@@ -25,7 +25,10 @@ class AppleDrafts(Drafts):
             self.revision = row["id"]
             previous = json.loads(row["data"])
             current = self.data
-            if any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
+            if "mood_tags" not in previous:
+                # Проверки прежней версии относятся к автовыбору без тегов.
+                self.commit(current, "Лиза в яблоках · Теги для автовыбора")
+            elif any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
                 self.commit(current, "Лиза в яблоках · Дневник для себя")
         else:
             self.commit(self.project(), "Лиза в яблоках")

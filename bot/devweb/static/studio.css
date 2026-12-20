@@ -40,6 +40,9 @@ button.link:hover{text-decoration:underline}
 .studio :is(input,progress){accent-color:var(--accent)}
 .studio input[type=range],.studio progress{width:100%;margin:12px 0 2px}
 .studio textarea{resize:vertical;min-height:86px}
+.studio textarea.mood-tags{min-height:62px}
+.studio .mask-editor .field:has(.mood-tags)+.spread{gap:4px 12px;margin:4px 0 13px}
+.studio .mask-editor .field:has(.mood-tags)+.spread .muted{margin:0}
 .studio textarea.large{min-height:230px;line-height:1.65}
 .studio :is(textarea,select,input):disabled,.studio fieldset:disabled{opacity:.7}
 .studio .check{display:flex;gap:8px;align-items:flex-start;cursor:pointer}

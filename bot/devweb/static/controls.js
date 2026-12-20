@@ -84,7 +84,7 @@ export function modal(name, ...items) {
 }
 export function close() { $("dialog").close(); }
 export const edition = (s = ui.data) => structuredClone(Object.fromEntries(
-  ["format", "mood_set", "mood_enabled", "speech_enabled", "reaction_options", "lisa_diary", "prompts", "temperatures", "traits", "speech", "masks", "examples"]
+  ["format", "mood_set", "mood_tags", "mood_enabled", "speech_enabled", "reaction_options", "lisa_diary", "prompts", "temperatures", "traits", "speech", "masks", "examples"]
     .map(k => [k, s[k]])));
 export const manualReaction = key => ui.data.manualReactions.includes(key);
 export const masks = (data = ui.data, task = "reaction") => Object.fromEntries(Object.entries(data.masks)

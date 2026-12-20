@@ -123,7 +123,9 @@ function live(id) {
     if (d.dispositions) {
       if (d.prompts["apples/language.md"]) box.append(details("Язык и пунктуация",pre(d.prompts["apples/language.md"])));
       box.append(title("Расположения духа · "+Object.keys(d.dispositions).length),details("Выбор настроения",pre(d.prompts[d.chooser])));
-      for (const m of Object.values(d.dispositions)) box.append(details(m.name,pre(d.prompts[m.path])));
+      for (const [key,m] of Object.entries(d.dispositions)) {
+        box.append(details(m.name,line("Теги для автовыбора",d.mood_tags[key].join(", ")),pre(d.prompts[m.path])));
+      }
     }
   }
   if(id==="mood") box.append(line("Анализ настроения", !d.mood_enabled ? "Выключен" :

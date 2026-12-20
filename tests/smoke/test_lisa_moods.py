@@ -47,7 +47,9 @@ async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
         url = "/api/chats/" + chat["id"]
         first = await send(client, {"text": "/liza"})
         mid = first["messages"][-1]["id"]
-        assert first["disposition"] == "shade"
+        assert first["disposition"] == "shade" and first["dispositionName"] == "Наваждение"
+        assert "свет, оттенок, точность" in first["steps"][0]["system"]
+        assert "свет, оттенок, точность" not in first["steps"][1]["system"]
     async with TestClient(TestServer(create_app("local", tmp_path))) as client:
         await client.post("/api/login", json={"key": "local"})
         failed = await send(client, {"menu": mid, "value": ANOTHER})
@@ -57,9 +59,11 @@ async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch):
         final = await send(client, {"retry": failed["id"]})
         assert final["messages"][-1]["text"] == "Молилась."
         assert final["disposition"] == "faith" and model.await_count == 6
+        assert final["dispositionName"] == "Вера" and final["mood"] == "надежда"
+        assert "## Вера\n" in final["steps"][0]["system"]
         assert (await client.post(url+"/messages", json={"menu": mid, "value": ANOTHER})).status == 409
         message = final["messages"][-1]
-        button = next(b for b in message["buttons"] if b["label"] == "Озорная Лиза")
+        button = next(b for b in message["buttons"] if b["label"] == "Озорство")
         choice = {"menu": message["id"], "value": button["value"]}
         failed = await send(client, choice)
         assert failed["retryable"] and failed["disposition"] == "mischief" and model.await_count == 8
