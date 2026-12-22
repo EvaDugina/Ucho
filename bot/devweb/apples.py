@@ -25,7 +25,9 @@ class AppleDrafts(Drafts):
             self.revision = row["id"]
             previous = json.loads(row["data"])
             current = self.data
-            if "mood_tags" not in previous:
+            if apples.POEM_FILE not in previous["prompts"]:
+                self.commit(current, "Лиза в яблоках · Визуальная поэзия")
+            elif "mood_tags" not in previous:
                 # Проверки прежней версии относятся к автовыбору без тегов.
                 self.commit(current, "Лиза в яблоках · Теги для автовыбора")
             elif any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
@@ -51,12 +53,16 @@ class AppleDrafts(Drafts):
         labels[apples.EXAMPLES_FILE] = f"Эталонные реплики · {count}"
         shared = [path for path in labels if path in apples.SHARED or path in apples.MOOD_LABELS]
         fields = {k: v for k, v in SPEECH.items() if k not in self.edition.hidden_speech}
-        groups = {"Запись": ["reaction"], "/liza": ["free"], "/telo": ["weather"], "/mylouvre": [], "/pebble": []}
+        groups = {"Запись": ["reaction"], **{f"/{cmd}": [mode] for cmd, mode in apples.COMMAND_MODES.items()},
+                  "/mylouvre": [], "/pebble": []}
+        related = {k: shared for k, steps in groups.items() if steps}
+        related["/poem"] = [path for path in shared if path in apples.MOOD_LABELS
+                            or path in {"core/lisa.md", apples.MASK_FILE}]
         versions = [dict(row) for row in self.db.execute(
             "SELECT id,name,comment,created FROM versions ORDER BY id DESC")]
         return {
             "revision": self.revision, "groups": groups,
-            "shared": {k: shared for k, steps in groups.items() if steps},
+            "shared": related,
             "chooser": apples.CHOOSER,
             "dispositions": {k: {"name": name, "path": apples.MOOD_FILES[k], "indices": ids}
                              for k, (name, _, ids) in self.edition.moods.items()},

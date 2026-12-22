@@ -4,7 +4,7 @@ from __future__ import annotations
 import html
 
 from aiogram import Bot
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity
 
 from .. import model_context, request_runtime, session, session_log
 from ..validation import safe_chat_html
@@ -83,16 +83,19 @@ async def send_question(
     standalone: bool = False,
     reply_markup: InlineKeyboardMarkup | None = None,
 ) -> Message:
+    details = dict(metadata or {})
+    poem = plain and details.get("mode") == "poem"
     overhead = 0 if plain else len(format_q(q_num, domain))
-    parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=True)
+    parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=not poem)
     current = session.get()
     delivered: list[Message] = []
-    details = dict(metadata or {})
     # Самостоятельная запись не открывает следующий вопрос и не предлагает сменить голос.
     selectable = not standalone and plain and model_context.minimal() and details.get("answer_to")
     try:
         for i, part in enumerate(parts):
-            if plain:
+            if poem:
+                body = part
+            elif plain:
                 body = safe_chat_html(part)
             elif not i:
                 body = format_q(q_num, domain, part)
@@ -101,13 +104,17 @@ async def send_question(
             if i == len(parts) - 1:
                 body += suffix
             request_runtime.check()
-            kwargs = {}
+            kwargs = {"parse_mode": "HTML"}
+            if poem:
+                # Отмечаем весь рисунок без HTML. Telegram считает длину в единицах UTF-16.
+                entity = MessageEntity(type="pre", offset=0, length=len(part.encode("utf-16-le")) // 2)
+                kwargs.update(parse_mode=None, entities=[entity])
             if reply_markup and i == len(parts) - 1:
                 kwargs["reply_markup"] = reply_markup
             elif selectable and i == len(parts) - 1:
                 mask = details.get("variant") or details["voice"]["mask"]
                 kwargs["reply_markup"] = voice_buttons(mask)
-            delivered.append(await bot.send_message(chat_id, body, parse_mode="HTML", **kwargs))
+            delivered.append(await bot.send_message(chat_id, body, **kwargs))
     finally:
         # Отмена и обрыв между частями не должны скрыть уже отправленные сообщения.
         if current is not None and delivered:

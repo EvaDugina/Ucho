@@ -285,7 +285,7 @@ function renderTurn(turn) {
       element("small", "status", "Ответ прерван"));
   }
   for (const message of turn.messages) {
-    const answer = element("div", "answer");
+    const answer = element("div", message.preformatted ? "answer poem" : "answer");
     if (message.photo) {
       const photo = element("img");
       photo.src = message.photo;

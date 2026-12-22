@@ -36,7 +36,11 @@ INTRO = (
 )
 
 
-def variant_buttons(current: str) -> InlineKeyboardMarkup:
+def variant_buttons(current: str, mode: str = "reaction") -> InlineKeyboardMarkup:
+    if mode == "poem":
+        return InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text="Ещё", callback_data=apples.ANOTHER),
+        ]])
     edition = apples.active_edition()
     moods = edition.moods
     options = [
@@ -135,7 +139,7 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         metadata["answer_to"] = event["event_id"]
     await session_messages.send_question(
         bot, uid, q_num=previous["q_num"] if previous else vault.next_q_num(),
-        plain=True, text=result["text"], metadata=metadata, reply_markup=variant_buttons(result["mask"]),
+        plain=True, text=result["text"], metadata=metadata, reply_markup=variant_buttons(result["mask"], mode),
         event_kind="reaction" if event else "miniature", standalone=True,
         reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event) if event else None,
     )
@@ -176,7 +180,7 @@ async def start(message: Message):
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work)
 
 
-@router.message(Command("liza", "telo", "mylouvre", "pebble"))
+@router.message(Command(*apples.COMMAND_MODES, "mylouvre", "pebble"))
 async def command(message: Message, command: CommandObject):
     if command.args:
         await message.answer("Отправь команду отдельно, без дополнительного текста.")
@@ -190,7 +194,7 @@ async def command(message: Message, command: CommandObject):
             await cmd_louvre(message, command)
             return
         old = None if active and active.is_retry else _new_entry()
-        await _write(message.bot, mode="free" if command.command == "liza" else "weather", old_button=old)
+        await _write(message.bot, mode=apples.COMMAND_MODES[command.command], old_button=old)
 
     active = model_context.experiment.get()
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work,
@@ -243,7 +247,9 @@ async def another(callback: CallbackQuery):
         nonlocal last
         last = _last_entry()
         return (last and isinstance(callback.message, Message) and last[0] == callback.message.message_id
-                and callback.data in apples.active_edition().variants)
+                and callback.data in apples.active_edition().variants
+                and (last[1]["metadata"]["mode"] != "poem" or callback.data == apples.ANOTHER
+                     or isinstance(getattr(active, "edition", None), apples.AppleEdition)))
 
     async def work():
         _, previous, original = last

@@ -37,10 +37,12 @@ class PublicText(Reply):
     text: Text
 
 
-class LisaEntry(PublicText):
+class LisaComposition(PublicText):
     model_config = ConfigDict(extra="forbid")
     mood: Text
 
+
+class LisaEntry(LisaComposition):
     @field_validator("text")
     @classmethod
     def diary_entry(cls, text: str) -> str:
@@ -151,7 +153,7 @@ class Week(Reply):
 
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
-    "lisa_entry": LisaEntry, "lisa_reaction": LisaEntry,
+    "lisa_entry": LisaEntry, "lisa_reaction": LisaEntry, "lisa_poem": LisaComposition,
     "ask": Question, "reaction": Reaction, "miniature": PublicText,
     "collector": CollectorReaction, "lisa-diary": PublicText, "collection-tour": PublicText,
     "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,

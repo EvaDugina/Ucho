@@ -8,7 +8,7 @@ const groups = [
   ]]
 ];
 
-const scenarios = {reaction:"Реакция", free:"/liza", weather:"/telo", service:"Без модели"};
+const scenarios = {reaction:"Реакция", free:"/liza", weather:"/telo", poem:"/poem", service:"Без модели"};
 function scenario(key, config) {
   if (key === "service") return {
     intro:"Служебные действия",
@@ -17,18 +17,23 @@ function scenario(key, config) {
     foot:"Эти команды работают без обращения к модели."
   };
   const options = config.reaction_options;
-  const system = [["Личность Лизы"],["Лиза в яблоках","Манера речи"],
-    options.traits && ["Шкалы характера","Значения вне середины"],
+  const common = [["Личность Лизы"],["Лиза в яблоках","Манера речи"],
+    options.traits && ["Шкалы характера","Значения вне середины"]];
+  const mood = ["Выбранная маска","Название и промпт настроения без тегов"];
+  const system = key==="poem" ? [...common, mood,
+    ["Визуальная поэзия","Художественные приёмы и все миниатюры из инструкции"],
+    ["Формат ответа","Рисунок текста, отступы и пустые строки сохраняются"]
+  ] : [...common,
     options.speech && config.speech_enabled && ["Речевые привычки","Только заполненные поля"],
     config.prompts["apples/language.md"] && ["Язык и пунктуация","Общее правило для всех масок"],
     ["Формат ответа","Обычно одно предложение, иногда два, редко три"],
-    ["Выбранная маска","Название и промпт настроения без тегов"], ["Задача",ui.data.steps[key][0]],
+    mood, ["Задача",ui.data.steps[key][0]],
     key==="reaction" && options.examples && config.examples.length>0 && ["Дополнительные примеры"],
     [ui.data.labels["apples/examples.txt"],"По абзацу на пример"],
     ["Избранные эталоны","Подборка для маски из текущей версии"]];
   const part = ["Часть суток в Саду","Утро, день, вечер или ночь. Без даты и часов."];
   const data = {reaction:[part,["Текущая запись","Только одно сообщение"]],
-    free:[part],
+    free:[part], poem:[part],
     weather:[part,["Время года"],["Погода","Температура, осадки, ветер и освещение"]]};
   return {
     intro:"Лиза выбирает настроение для первой записи и по кнопке «Ещё вариант». Кнопка конкретной маски сразу запускает написание.",
@@ -36,8 +41,10 @@ function scenario(key, config) {
       system:[["Промпт выбора"],["Режим"],["Доступные маски","Названия, подсказки и теги. «Ещё вариант» исключает предыдущую маску."]],
       result:"Идентификатор маски Лизы"},
       {name:ui.data.steps[key][0],when:"При любом выборе",system,data:data[key],
-      result:config.mood_set==="diary" ? "Настроение и текст одним абзацем" : "Запись одним абзацем и настроение Лизы к концу записи"}],
+      result:key==="poem" ? "Визуальная миниатюра и настроение Лизы к концу работы" :
+        config.mood_set==="diary" ? "Настроение и текст одним абзацем" : "Запись одним абзацем и настроение Лизы к концу записи"}],
     foot:key==="reaction" ? "Даже на прямой вопрос Лиза откликается записью о себе без обращения к читателю." :
+      key==="poem" ? "Тему Лиза выбирает сама. В Telegram доступна только кнопка «Ещё», в студии можно выбрать маску." :
       key==="weather" ? "Координаты точки в запрос не входят." : "Вводить текст не нужно."
   };
 }
@@ -80,7 +87,7 @@ export function promptMap(config, changed, saveButton, info) {
     line.append(control, group("", el("strong","",label), el("span","pm-hint",description)));
     return info ? group("pm-switch",line,info(label,control)) : line;
   }
-  settings.append(toggle("Речевые привычки","Для всех записей Лизы", "speech_enabled"));
+  settings.append(toggle("Речевые привычки","Для дневниковых записей Лизы", "speech_enabled"));
   if (saveButton) settings.append(saveButton);
   const parts = group("pm-groups"), switches = new Map();
   function changeOptions(values) {
@@ -145,7 +152,7 @@ export function promptMap(config, changed, saveButton, info) {
   const hint = el("p","pm-sub",saveButton
     ? "Схема меняется сразу. Сохрани версию для следующих запросов в студии."
     : "Переключатели меняют только эту схему. Сохранить настройки можно в студии в разделе «Состав запроса».");
-  const retry = el("p","pm-foot","Если в записи больше трёх предложений, Лиза получает просьбу написать короче. При ошибке JSON бот напоминает схему. На каждом шаге допускается один повтор. При повторе записи настроение сохраняется. Реплика не обрезается.");
+  const retry = el("p","pm-foot","Ограничение в три предложения действует только для дневника. При ошибке JSON бот напоминает схему. На каждом шаге допускается один повтор. При повторе записи настроение сохраняется. Реплика не обрезается.");
   root.append(el("strong","","Общие настройки версии"),settings, hint, tabs, builder, intro, options, flow, detail, foot, retry);
   detail.setAttribute("aria-live","polite");
   function draw() {

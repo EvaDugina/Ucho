@@ -80,7 +80,7 @@ export async function page(name, opts = {}) {
 
 export async function preview(data, key="apples", task="reaction", disposition="plain") {
   if(!$("page").hidden) validate($("content"));
-  const mask = select(masks(data,task), key), mode = select({reaction:"Реакция", free:"/liza", weather:"/telo"}, task);
+  const mask = select(masks(data,task), key), mode = select({reaction:"Реакция", free:"/liza", weather:"/telo", poem:"/poem"}, task);
   const moods = select({choose:"Выбор настроения", ...Object.fromEntries(
     Object.entries(ui.data.dispositions || {}).map(([id,m])=>[id,m.name]))}, disposition);
   const output = group("");
@@ -93,7 +93,7 @@ export async function preview(data, key="apples", task="reaction", disposition="
     output.replaceChildren();
     for (const [name, text] of Object.entries(sections)) {
       const part = details(name, pre(text));
-      part.open = ["Характер","Речь","Язык и пунктуация","Примеры","Расположение духа","Избранные эталоны","Выбор настроения","Доступные маски"].includes(name);
+      part.open = ["Характер","Речь","Язык и пунктуация","Примеры","Расположение духа","Избранные эталоны","Выбор настроения","Доступные маски","Визуальная поэзия"].includes(name);
       output.append(part);
     }
     output.append(details("Весь промпт", pre(Object.values(sections).join("\n\n"))));

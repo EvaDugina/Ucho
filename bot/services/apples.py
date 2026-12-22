@@ -14,11 +14,13 @@ from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_spee
 from . import garden_time
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
-MODES = ("reaction", "free", "weather")
+COMMAND_MODES = {"liza": "free", "telo": "weather", "poem": "poem"}
+MODES = ("reaction", *COMMAND_MODES.values())
 MASK = "apples"
 DESCRIPTION = "Лиза пишет о своём. Настроение меняет и предмет записи, и манеру речи."
 MASK_FILE = "masks/lisa-apples.md"
 LANGUAGE_FILE = "apples/language.md"
+POEM_FILE = "apples/poem.md"
 EXAMPLES_FILE = "apples/examples.txt"
 ORIGINAL_COUNT = 103
 REFERENCE_COUNT = 105
@@ -27,6 +29,7 @@ STEPS = {
     "reaction": ("Реакция Лизы", "apples/reaction.md", 0.85),
     "free": ("Свободная запись", "apples/free.md", 0.85),
     "weather": ("Запись по погоде", "apples/weather.md", 0.85),
+    "poem": ("Визуальная поэзия", POEM_FILE, 0.85),
 }
 CHOOSER = "apples/choose.md"
 CHOOSE_TASK = "lisa_choose"
@@ -282,6 +285,8 @@ class AppleEdition(Edition):
         return {"advice", "dots", "dash", "emoji"} if self.mood_set == "letters" else {"advice"}
 
     def speech_rules(self, task, mask):
+        if task == "poem":
+            return {}
         hidden = self.hidden_speech
         return {k: v for k, v in super().speech_rules(task, mask).items() if k not in hidden}
 
@@ -295,6 +300,9 @@ class AppleEdition(Edition):
                 keys = MOODS if data.get("mood_set") == "letters" else _HOUSE_MOODS
                 data = {**data, "mood_tags": {k: list(DEFAULT_MOOD_TAGS[k]) for k in keys}}
             prompts = data["prompts"]
+            if POEM_FILE not in prompts:
+                prompts = {**prompts, POEM_FILE: _source(POEM_FILE)}
+                data = {**data, "prompts": prompts}
             if data.get("mood_set", "diary") == "diary" and not prompts.keys() & MOOD_LABELS.keys():
                 return {**data, "prompts": {**prompts, **{path: _source(path) for path in _LEGACY_MOOD_PATHS}}}
         return data
@@ -304,6 +312,8 @@ class AppleEdition(Edition):
         paths = LABELS.keys() if self.mood_set == "letters" else _LEGACY_PATHS
         if self.masks.keys() != {MASK} or self.prompts.keys() != paths or self.temperatures.keys() - STEPS.keys():
             raise ValueError("Доступна только редакция «Лиза в яблоках».")
+        if not self.prompts[POEM_FILE].strip():
+            raise ValueError("Заполните инструкцию для визуальной поэзии.")
         if any(not self.prompts[path].strip() for path in paths if path in MOOD_LABELS or path == LANGUAGE_FILE):
             raise ValueError("Заполните инструкции выбора, настроений и языка этой версии.")
         if self.mood_tags.keys() != self.moods.keys():
@@ -387,12 +397,22 @@ class AppleEdition(Edition):
                 f"{SPEECH[k][0]} — " + (" · ".join(v) if isinstance(v, list) else str(v))
                 for k, v in self.speech_rules(task, MASK).items() if v
             )
-        if LANGUAGE_FILE in self.prompts:
-            parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
-        parts["Формат ответа"] = self.prompts["apples/format.md"].strip()
+        if task != "poem":
+            if LANGUAGE_FILE in self.prompts:
+                parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
+            parts["Формат ответа"] = self.prompts["apples/format.md"].strip()
         name, _, indices = moods[disposition]
         parts["Расположение духа"] = f"## {name}\n\n" + self.prompts[MOOD_FILES[disposition]].strip()
         instruction = self.prompts[STEPS[task][1]].strip()
+        if task == "poem":
+            # В миниатюре пустые строки значимы. Дневниковый разбор эталонов их уничтожит.
+            parts["Визуальная поэзия"] = instruction
+            parts["Формат ответа"] = (
+                "Верни только JSON с полями text (произведение без заголовка, пояснений и разметки) "
+                "и mood (твоё состояние к концу миниатюры). В строке text передай переносы через \\n, "
+                "точно сохрани пробелы и пустые строки."
+            )
+            return {k: v for k, v in parts.items() if v}
         # Общие границы остаются и в авторских редакциях отдельных инструкций.
         parts["Задача"] = (
             f"Текущая задача\n\n{instruction}\n\n"
@@ -469,7 +489,7 @@ async def generate(mode: str, *, day_part: str, text: str = "", weather: dict | 
 
     if day_part not in garden_time.PARTS:
         raise ValueError("Проверь часть суток в Саду")
-    task = "lisa_entry"
+    task = "lisa_poem" if mode == "poem" else "lisa_entry"
     data = {"day_part": day_part}
     if mode == "reaction":
         task = "lisa_reaction"

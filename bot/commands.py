@@ -33,6 +33,7 @@ STUDIO_COMMANDS = [
 BOT_COMMANDS = [
     BotCommand(command="liza", description="Свободная запись Лизы"),
     BotCommand(command="telo", description="Запись по погоде"),
+    BotCommand(command="poem", description="Визуальная поэзия"),
     BotCommand(command="mylouvre", description="Выбрать место на карте"),
     PEBBLE,
 ]

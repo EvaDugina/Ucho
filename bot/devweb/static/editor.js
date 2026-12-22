@@ -97,9 +97,10 @@ export function setupEditor(close) {
     data.prompts[path] = promptText.value;
     const key = Object.keys(data.masks).find(k => path === "masks/lisa-" + k + ".md");
     if (key) maskText(data, key, promptText.value);
-    if (["Запись", "/ask"].includes(group) && (!step || ["ask", "reaction"].includes(step))) {
+    if (catalog.dispositions || (["Запись", "/ask"].includes(group) && (!step || ["ask", "reaction"].includes(step)))) {
       const selected = Object.entries(catalog.dispositions || {}).find(([,m])=>m.path===path)?.[0];
-      await preview(data, key || "apples", "reaction", path===catalog.chooser ? "choose" : selected);
+      const mode = catalog.dispositions ? catalog.groups[group][0] : "reaction";
+      await preview(data, key || "apples", mode, path===catalog.chooser ? "choose" : selected);
     } else {
       modal("Промпт шага", pre(data.prompts[path]));
     }

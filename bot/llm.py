@@ -237,7 +237,8 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
     errors: list[str] = []
     billing_models: set[str] = set()
     route = {"diary-mirror": "mirror", "diary-week": "mirror", "miniature": "margins",
-             "lisa_entry": "margins", "lisa_reaction": "reaction", "lisa_choose": "select_mask"}.get(task, task)
+             "lisa_entry": "margins", "lisa_poem": "margins", "lisa_reaction": "reaction",
+             "lisa_choose": "select_mask"}.get(task, task)
     models = _models_for(route)
     for model in models:
         request_runtime.check()

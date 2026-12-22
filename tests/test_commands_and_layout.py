@@ -19,6 +19,7 @@ def test_exact_command_list_and_removed_handlers_absent():
     assert [item.command for item in commands.BOT_COMMANDS] == [
         "liza",
         "telo",
+        "poem",
         "mylouvre",
         "pebble",
     ]
