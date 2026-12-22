@@ -169,14 +169,16 @@ function selectChat(chat) {
     removeChat(chat.id);
     notice("Чат удалён или срок хранения истёк.");
   });
+  let waiting = null;
   on("snapshot", state => {
+    waiting = state.waiting;
     if (state.cleared) {
       if ($("dialog").open) close();
       forgetArena(chat.id);
       sessionStorage.removeItem(draftKey(chat.id));
       loadDraft(chat.id);
     }
-    thread.replaceChildren(...state.turns.map(turn => renderTurn(turn)));
+    thread.replaceChildren(...state.turns.map(turn => renderTurn(turn, waiting)));
     updateChat(state);
     $("workspace").classList.toggle("empty", !state.turns.length);
     scrollEnd();
@@ -190,7 +192,7 @@ function selectChat(chat) {
     }
     const follow = nearEnd();
     const previous = $("turn-" + turn.id);
-    const next = renderTurn(turn, previous);
+    const next = renderTurn(turn, waiting);
     const error=turn.steps.findLast(s=>s.error);
     if(error && turn.status==="ошибка") paintConnection({ok:false,detail:error.result});
     if(turn.status==="готово" && turn.steps.some(s=>s.provider && s.status==="готово"))
@@ -199,6 +201,15 @@ function selectChat(chat) {
     else thread.append(next);
     $("workspace").classList.remove("empty");
     if (follow || !previous) scrollEnd();
+  });
+  on("waiting", frame => {
+    waiting = frame.text ? frame : null;
+    const box = $("waiting-" + frame.id);
+    if (box) {
+      const follow = nearEnd();
+      box.textContent = frame.text;
+      if (follow) scrollEnd();
+    }
   });
   on("preview", patch => {
     const box = $("preview-" + patch.id);
@@ -266,7 +277,7 @@ function copyMessage(text, label) {
   };
   return btn;
 }
-function renderTurn(turn) {
+function renderTurn(turn, waiting) {
   const node = element("article", "turn");
   node.id = "turn-" + turn.id;
   if (!turn.variant) node.append(element("div", "user-text", turn.input), copyMessage(turn.input, "Скопировать своё сообщение"));
@@ -329,6 +340,11 @@ function renderTurn(turn) {
   const preview = element("div", "preview", turn.preview);
   preview.id = "preview-" + turn.id;
   node.append(preview);
+  if (turn.status === "выполняется") {
+    const finding = element("div", "waiting", waiting?.id === turn.id ? waiting.text : "");
+    finding.id = "waiting-" + turn.id;
+    node.append(finding);
+  }
   if (turn.status !== "готово") {
     const label = turn.status === "выполняется" ? (turn.steps.at(-1)?.label || "Обработка") + "…" : turn.status;
     node.append(element("small", "status", label));

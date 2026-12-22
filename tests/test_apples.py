@@ -20,7 +20,7 @@ from bot.devweb.settings import DEFAULT_MODEL
 from bot.errors import LLMFormatError
 from bot.lisa_text import sentence_count
 from bot.llm_schema import LisaEntry
-from bot.services import apples, garden_time, garden_weather, louvre
+from bot.services import apples, garden_time, garden_weather, louvre, waiting_messages
 
 CHOSEN = {"mask": "plain"}
 DIARY_MODES = ("reaction", "free", "weather")
@@ -804,6 +804,62 @@ async def test_edit_tags_preview_compare_publish_and_reload(tmp_path):
         assert (await (await client.get("/api/versions/1")).json())["edition"] == original
         assert (await (await client.get("/api/versions/2")).json())["edition"] == edited
         assert apples.load_project(tmp_path / "published" / "apples.json").chooser("reaction") == listing
+
+
+@pytest.mark.asyncio
+async def test_studio_findings_are_live_only(tmp_path, monkeypatch):
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def complete(**kwargs):
+        choosing = not started.is_set()
+        if choosing:
+            started.set()
+            await release.wait()
+        choice = SimpleNamespace(message=SimpleNamespace(content=json.dumps(CHOSEN if choosing else ENTRY)))
+        return SimpleNamespace(choices=[choice], id="response")
+
+    async def event(stream, name):
+        async with asyncio.timeout(5):
+            async for line in stream.content:
+                if line == f"event: {name}\n".encode():
+                    return json.loads((await stream.content.readline())[6:])
+        pytest.fail(f"Нет события {name}")
+
+    model = AsyncMock(side_effect=complete)
+    monkeypatch.setattr(llm._client.chat.completions, "create", model)
+    monkeypatch.setattr(waiting_messages, "next_delay", lambda: 0.025)
+    async with TestClient(TestServer(create_app("local", tmp_path))) as client:
+        await client.post("/api/login", json={"key": "local"})
+        chat = await (await client.post("/api/chats", json={})).json()
+        url = "/api/chats/" + chat["id"]
+        response = await client.post(url + "/messages", json={"model": DEFAULT_MODEL, "text": "/liza"})
+        number = (await response.json())["turn"]
+        await asyncio.wait_for(started.wait(), 5)
+        async with client.get(url + "/events", read_bufsize=1024 * 1024) as stream:
+            snapshot = await event(stream, "snapshot")
+            first = snapshot["waiting"]
+            turn = snapshot["turns"][-1]
+            assert turn["steps"][-1]["status"] == "выполняется" and not turn["messages"]
+            assert "waiting" not in turn and not turn["preview"]
+            second = await event(stream, "waiting")
+            assert first["id"] == second["id"] == number
+            assert first["message_id"] == second["message_id"]
+            assert first["text"] != second["text"]
+            assert {first["text"], second["text"]} <= set(waiting_messages.phrases())
+            release.set()
+            async with asyncio.timeout(5):
+                while (await event(stream, "waiting"))["text"]:
+                    pass
+                while (done := await event(stream, "turn"))["status"] == "выполняется":
+                    pass
+            assert done["messages"][0]["text"] == ENTRY["text"]
+            assert model.await_count == 2
+        async with client.get(url + "/events", read_bufsize=1024 * 1024) as stream:
+            final = await event(stream, "snapshot")
+            assert final["waiting"] is None
+            history = json.dumps(final["turns"], ensure_ascii=False)
+            for frame in (first, second):
+                assert json.dumps(frame["text"], ensure_ascii=False) not in history
 
 
 @pytest.mark.asyncio

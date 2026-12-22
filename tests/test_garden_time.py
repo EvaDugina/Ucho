@@ -31,18 +31,8 @@ def test_legacy_snapshot_keeps_its_local_part():
     assert garden_time.from_weather({}) is None
 
 
-def test_waiting_changes_with_local_time_without_restarting_deck(as_user, monkeypatch):
-    morning = waiting_messages.phrases("утро")
-    evening = waiting_messages.phrases("вечер")
-    for part in garden_time.PARTS:
-        lines = waiting_messages.phrases(part)
-        assert len(set(lines)) == 100
-        assert all("февраль" not in line.lower() and "в июне" not in line for line in lines)
-        assert any("К вечеру распогодилось" in line for line in lines) == (part == "вечер")
-    assert not any("утро" in line.lower() for line in waiting_messages.phrases("ночь"))
-    index = evening.index("К вечеру распогодилось. Совершенно некстати.")
-    monkeypatch.setitem(waiting_messages._decks, (1, as_user), ([index, 0], None))
-    monkeypatch.setattr(garden_time, "current", lambda: "утро")
-    assert waiting_messages.next_phrase(1, as_user) == morning[0]
-    monkeypatch.setattr(garden_time, "current", lambda: "вечер")
-    assert waiting_messages.next_phrase(1, as_user) == evening[index]
+def test_findings_share_one_deck_regardless_of_garden_time(as_user, monkeypatch):
+    monkeypatch.setattr(garden_time, "current", lambda: pytest.fail("Находки не зависят от времени Сада"))
+    monkeypatch.setitem(waiting_messages._decks, (1, as_user), ([1, 0], None))
+    assert waiting_messages.next_phrase(1, as_user) == waiting_messages.phrases()[0]
+    assert waiting_messages.next_phrase(1, as_user) == waiting_messages.phrases()[1]

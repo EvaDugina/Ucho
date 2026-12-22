@@ -39,7 +39,7 @@ from bot.services import (
 async def rig(as_user, monkeypatch):
     await request_runtime.shutdown()
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
-    monkeypatch.setattr(waiting_messages, "INTERVAL", 0.005)
+    monkeypatch.setattr(waiting_messages, "next_delay", lambda: 0.005)
     calls = []
     ids = itertools.count(10000)
 
@@ -83,11 +83,27 @@ async def rig(as_user, monkeypatch):
 
 
 def test_phrase_deck_has_no_repeats(as_user):
-    assert len(waiting_messages.phrases()) == 100
-    first = [waiting_messages.next_phrase(1, as_user) for _ in range(100)]
-    second = [waiting_messages.next_phrase(1, as_user) for _ in range(100)]
-    assert len(set(first)) == len(set(second)) == 100
+    catalog = waiting_messages.phrases()
+    assert len(catalog) == len(set(catalog)) == 300
+    assert all(len(text.splitlines()) == 2 and all(s.strip() for s in text.splitlines()) for text in catalog)
+    assert "C:\\ЛИЗА\\ПРИЛИЧИЯ\\\nПапка пуста." in catalog
+    assert "не_люблю_его.txt\nне_люблю_его (38).txt" in catalog
+    assert "гордость.sys\nИспользуется другой программой." in catalog
+    first = [waiting_messages.next_phrase(1, as_user) for _ in catalog]
+    second = [waiting_messages.next_phrase(1, as_user) for _ in catalog]
+    assert set(first) == set(second) == set(catalog)
     assert first[-1] != second[0]
+
+
+def test_waiting_draws_a_fresh_interval(monkeypatch):
+    bounds = iter([0.5, 2.5])
+
+    def choose(low, high):
+        assert (low, high) == (0.5, 2.5)
+        return next(bounds)
+
+    monkeypatch.setattr(waiting_messages.random, "uniform", choose)
+    assert [waiting_messages.next_delay(), waiting_messages.next_delay()] == [0.5, 2.5]
 
 
 @pytest.mark.asyncio
@@ -107,7 +123,11 @@ async def test_animation_deleted_before_answer_and_absent_from_raw(rig, monkeypa
         if any(isinstance(m, EditMessageText) for m in rig.calls):
             break
         await asyncio.sleep(0.001)
-    assert any(isinstance(m, EditMessageText) for m in rig.calls)
+    frames = [m for m in rig.calls if isinstance(m, (SendMessage, EditMessageText))]
+    assert len(frames) >= 2 and frames[0].disable_notification
+    assert all(isinstance(m, EditMessageText) and m.message_id == 10000 for m in frames[1:])
+    assert all(m.text in waiting_messages.phrases() and m.parse_mode is None for m in frames)
+    assert frames[0].text != frames[1].text
     release.set()
     await asyncio.wait_for(task, 1)
     answer_at = next(i for i, m in enumerate(rig.calls) if isinstance(m, SendMessage) and m.text == "Готовый ответ")
@@ -345,13 +365,14 @@ async def test_retry_after_skips_frames_and_is_cancellable(as_user, monkeypatch)
     )))
     waiting = WaitingMessage(request_runtime.Request(bot, as_user, 1, "test"))
     waiting.message_id = 1
+    monkeypatch.setattr(waiting_messages, "next_delay", lambda: 0.5)
     monkeypatch.setattr(waiting_messages.asyncio, "sleep", sleep)
     task = asyncio.create_task(waiting._animate())
     while len(delays) < 2:
         await asyncio.wait_for(asyncio.shield(asyncio.create_task(_turn())), 1)
     task.cancel()
     await asyncio.gather(task, return_exceptions=True)
-    assert delays == [2.0, 7]
+    assert delays == [0.5, 7]
     assert bot.edit_message_text.await_count == 1
 
 

@@ -1,4 +1,4 @@
-"""Временные реплики: только Telegram и служебные ID, без записи в дневник."""
+"""Находки Лизы на время генерации. В дневник они не попадают."""
 from __future__ import annotations
 
 import asyncio
@@ -12,36 +12,34 @@ from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 
 from .. import request_runtime
 from ..config import PROMPTS_DIR
-from . import garden_time
 
 log = logging.getLogger(__name__)
-INTERVAL = 2.0
+COLLECTION_SIZE = 300
 API_TIMEOUT = 2.0
 _decks: dict[tuple[int, int], tuple[list[int], int | None]] = {}
 
 
 @lru_cache(maxsize=1)
-def _by_part() -> dict[str, tuple[str, ...]]:
+def phrases() -> tuple[str, ...]:
     items = json.loads((PROMPTS_DIR / "diary" / "waiting-phrases.json").read_text("utf-8"))
-    if not isinstance(items, list) or len(items) != 100:
-        raise ValueError("Ожидаются 100 реплик ожидания")
-    result = {}
-    for part in garden_time.PARTS:
-        lines = tuple(item.get(part, item.get("иначе")) if isinstance(item, dict) else item for item in items)
-        if any(not isinstance(line, str) or not line.strip() for line in lines) or len(set(lines)) != 100:
-            raise ValueError(f"Ожидаются 100 уникальных непустых реплик для части суток «{part}»")
-        result[part] = lines
-    return result
+    if not isinstance(items, list) or len(items) != COLLECTION_SIZE:
+        raise ValueError(f"Ожидается {COLLECTION_SIZE} находок Лизы")
+    for i, item in enumerate(items, 1):
+        lines = item.split("\n") if isinstance(item, str) else []
+        if len(lines) != 2 or not all(line.strip() for line in lines):
+            raise ValueError(f"Находка №{i} должна состоять из двух непустых строк")
+    if len(set(items)) != len(items):
+        raise ValueError("В коллекции находок Лизы есть повторы")
+    return tuple(items)
 
 
-def phrases(day_part: str = "утро") -> tuple[str, ...]:
-    return _by_part()[day_part]
+def next_delay() -> float:
+    return random.uniform(0.5, 2.5)
 
 
 def next_phrase(bot_id: int, uid: int) -> str:
-    # Перемешиваем номера. При смене части суток колода продолжится с
-    # прежнего места, а у очередной фразы уже будет подходящий текст.
-    lines = phrases(garden_time.current())
+    # Одна колода для всех настроений. Первую находку можно показать ещё до выбора маски.
+    lines = phrases()
     key = (bot_id, uid)
     deck, previous = _decks.get(key, ([], None))
     if not deck:
@@ -118,9 +116,10 @@ class WaitingMessage:
 
     async def _animate(self) -> None:
         r = self.request
-        delay = INTERVAL
+        retry_after = 0
         while True:
-            await asyncio.sleep(delay)
+            await asyncio.sleep(max(next_delay(), retry_after))
+            retry_after = 0
             request_runtime.check()
             try:
                 async with asyncio.timeout(API_TIMEOUT):
@@ -128,9 +127,8 @@ class WaitingMessage:
                         text=next_phrase(r.bot_id, r.uid), chat_id=r.uid,
                         message_id=self.message_id, parse_mode=None,
                     )
-                delay = INTERVAL
             except TelegramRetryAfter as exc:
-                delay = max(INTERVAL, exc.retry_after)
+                retry_after = exc.retry_after
             except Exception:
                 log.warning("waiting message editing stopped uid=%s", r.uid, exc_info=True)
                 return

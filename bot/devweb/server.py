@@ -311,7 +311,8 @@ class Studio:
         queue = asyncio.Queue(maxsize=128)
         chat.listeners.add(queue)
         try:
-            snapshot = json.dumps({**chat.info(), "turns": chat.turns, "cleared": chat.cleared}, ensure_ascii=False)
+            snapshot = json.dumps({**chat.info(), "turns": chat.turns, "cleared": chat.cleared,
+                                   "waiting": chat.waiting}, ensure_ascii=False)
             await response.write(f"event: snapshot\ndata: {snapshot}\n\n".encode())
             while self.devices.authorized(request):
                 try:

@@ -15,7 +15,7 @@ from aiogram import Bot
 from aiogram.client.session.base import BaseSession
 from aiogram.types import Message, Update, User
 
-from .. import model_context, session, userctx, vault
+from .. import model_context, request_runtime, session, userctx, vault
 from ..config import TELEGRAM_BOT_TOKEN
 from ..services import apples
 from .generation import Experiment
@@ -50,6 +50,10 @@ class LocalTransport(BaseSession):
         name = method.__api_method__
         if name == "getMe":
             return User(id=bot.id, is_bot=True, first_name="Яблонная", username="yablonnaya_web_bot")
+        if name in {"editMessageText", "deleteMessage"} and chat.waiting:
+            if method.message_id == chat.waiting["message_id"]:
+                chat.show_waiting(chat.waiting["id"], method.message_id, method.text if name == "editMessageText" else "")
+                return True
         if name in {"deleteMessage", "editMessageReplyMarkup"}:
             chat.remove_output(method.message_id)
             return True
@@ -70,6 +74,9 @@ class LocalTransport(BaseSession):
             text += "\n\n/dnevnik — " + DIARY_COMMAND
         message = chat.message(number, text)
         if getattr(method, "disable_notification", None) is True:
+            request = request_runtime.current()
+            if request and request.waiting and request.waiting.message_id is None:
+                chat.show_waiting(turn["id"], number, text)
             return message
         output = {"id": number, "text": text}
         if name == "sendMessage" and any(entity.type == "pre" for entity in method.entities or ()):
@@ -106,6 +113,7 @@ class Chat:
         self.history = None
         self.cleared = False
         self.listeners = set()
+        self.waiting = None
         self.tasks = set()
         self.book_lock = asyncio.Lock()
         self.diary_enabled = False
@@ -158,6 +166,12 @@ class Chat:
         if any(item is turn for item in self.turns):
             self.emit("turn", turn)
 
+    def show_waiting(self, turn_id, message_id, text):
+        # Снимки истории пишутся и посреди генерации. Находка живёт только в потоке чата.
+        frame = {"id": turn_id, "message_id": message_id, "text": text}
+        self.waiting = frame if text else None
+        self.emit("waiting", frame)
+
     def refresh_variants(self, edition):
         # При восстановлении другой редакции остаётся видна уже написанная реплика.
         if not self.menus:
@@ -179,6 +193,7 @@ class Chat:
                         return
 
     def clear(self, turn):
+        self.waiting = None
         self.cleared = True
         self.diary_enabled = False
         self.reaction_mask = None
@@ -293,6 +308,8 @@ class Chat:
             turn["status"] = "ошибка"
             turn["messages"].append({"id": self.allocate(), "text": "Не удалось обработать сообщение."})
         finally:
+            if self.waiting and self.waiting["id"] == turn["id"]:
+                self.show_waiting(turn["id"], self.waiting["message_id"], "")
             if (turn["status"] == "ошибка" and turn["steps"] and self.turns[-1] is turn
                     and (active.retry_prepared or update.callback_query or turn["input"].startswith("/"))):
                 turn["retryable"] = True
