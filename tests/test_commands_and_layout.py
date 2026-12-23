@@ -7,14 +7,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import SendMessage
-from aiogram.types import FSInputFile, Update
+from aiogram.types import Update
 
 from bot import commands, handlers, userctx, users, vault
 from bot.config import OWNER_TELEGRAM_ID
 from bot.errors import LLMError
-from bot.services import start_caption, start_mirror
+from bot.services import start_caption
 
 
 def test_exact_command_list_and_removed_handlers_absent():
@@ -82,93 +81,31 @@ def test_start_drawings_keep_layout_and_shared_counter():
         assert "\n         ещё   одна\n      с т р а н и ц а\n       моего дневника.\n\n" in text
         assert text.endswith("\n\n  вы здесь     [000001]\n  я здесь      [000001]")
         assert text.count("[00000") == 2
-        assert len(text.encode("utf-16-le")) // 2 <= 4096
+        assert len(text.encode("utf-16-le")) // 2 <= 1024
         assert max(map(len, text.splitlines())) <= 30
 
 
-@pytest.fixture
-def greeting(as_user):
-    start_mirror._files.cache_clear()
-    sticker = SimpleNamespace(file_id="original", file_unique_id=start_mirror.MIRROR_ID)
-    uploaded = SimpleNamespace(sticker=SimpleNamespace(file_id="local"))
-    bot = SimpleNamespace(
-        id=1, set_my_commands=AsyncMock(), send_sticker=AsyncMock(return_value=uploaded),
-        get_sticker_set=AsyncMock(return_value=SimpleNamespace(stickers=[sticker])),
-    )
-    return SimpleNamespace(bot=bot, chat=SimpleNamespace(id=as_user), answer=AsyncMock())
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize("unavailable", ["missing", "network", "rejected"])
-async def test_start_registers_commands_and_reuses_uploaded_mirror(greeting, unavailable):
-    message = greeting
-    bot = message.bot
-    if unavailable == "network":
-        bot.get_sticker_set.side_effect = TimeoutError()
-    elif unavailable == "missing":
-        bot.get_sticker_set.return_value.stickers[0].file_unique_id = "wrong"
-    else:
-        bot.send_sticker.side_effect = [
-            TelegramBadRequest(method=None, message="wrong file identifier"),
-            bot.send_sticker.return_value, bot.send_sticker.return_value,
-        ]
+async def test_start_registers_commands_and_sends_mirror_photo(as_user):
+    bot = SimpleNamespace(id=1, set_my_commands=AsyncMock())
+    message = SimpleNamespace(
+        bot=bot,
+        chat=SimpleNamespace(id=as_user),
+        from_user=SimpleNamespace(id=OWNER_TELEGRAM_ID),
+        answer_photo=AsyncMock(),
+    )
     await handlers.cmd_start(message)
     bot.set_my_commands.assert_awaited_once()
     sent = bot.set_my_commands.await_args.kwargs
     assert sent["scope"].chat_id == OWNER_TELEGRAM_ID
     assert sent["commands"] == commands.BOT_COMMANDS
-    message.answer.assert_awaited_once()
-    assert message.answer.await_args.args[0] in start_caption.CAPTIONS.values()
-    stickers = [call.args[1] for call in bot.send_sticker.await_args_list]
-    if unavailable == "rejected":
-        assert stickers.pop(0) == "original"
-    upload, reused = stickers
-    assert isinstance(upload, FSInputFile) and reused == "local"
-    data = b"".join([chunk async for chunk in upload.read(bot)])
-    assert data[:4] == b"RIFF" and data[8:12] == b"WEBP"
-    assert len(data) < 512 * 1024
-
-
-@pytest.mark.asyncio
-async def test_start_keeps_sticker_ids_separate_for_each_bot(greeting):
-    await handlers.cmd_start(greeting)
-    bot = greeting.bot
-    bot.id = 2
-    bot.get_sticker_set.return_value.stickers[0].file_id = "second"
-    await handlers.cmd_start(greeting)
-    assert [c.args[1] for c in bot.send_sticker.await_args_list] == [
-        "original", "original", "second", "second",
-    ]
-
-
-@pytest.mark.asyncio
-async def test_start_recovers_original_and_replaces_only_rejected_last_sticker(greeting, monkeypatch):
-    monkeypatch.setattr(start_caption, "choice", min)
-    bot = greeting.bot
-    pack = bot.get_sticker_set.return_value
-    bot.get_sticker_set.side_effect = [TimeoutError(), pack]
-    await handlers.cmd_start(greeting)
-    bot.send_sticker.reset_mock()
-    bot.send_sticker.side_effect = [None, TelegramBadRequest(method=None, message="invalid sticker"), None]
-    await handlers.cmd_start(greeting)
-    assert [c.args[1] for c in bot.send_sticker.await_args_list] == ["original", "original", "local"]
-    assert [c.args[0] for c in greeting.answer.await_args_list] == [
-        start_caption.CAPTIONS[1], start_caption.CAPTIONS[2],
-    ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["first", "last", "copy"])
-async def test_start_does_not_duplicate_on_uncertain_delivery(greeting, monkeypatch, failure):
-    monkeypatch.setattr(start_caption, "choice", min)
-    bot = greeting.bot
-    if failure == "copy":
-        bot.get_sticker_set.side_effect = TimeoutError()
-    bot.send_sticker.side_effect = [None, TimeoutError()] if failure == "last" else [TimeoutError()]
-    await handlers.cmd_start(greeting)
-    assert bot.send_sticker.await_count == (2 if failure == "last" else 1)
-    greeting.answer.assert_awaited_once()
-    assert start_caption.choose(bot.id)[0] == 2
+    message.answer_photo.assert_awaited_once()
+    greeting = message.answer_photo.await_args.kwargs
+    assert greeting["has_spoiler"] is True
+    assert greeting["caption"] in start_caption.CAPTIONS.values()
+    photo = b"".join([chunk async for chunk in greeting["photo"].read(bot)])
+    assert photo.startswith(b"\xff\xd8\xff") and photo.endswith(b"\xff\xd9")
+    assert len(photo) < 64 * 1024
 
 
 def test_help_matches_telegram_menu():

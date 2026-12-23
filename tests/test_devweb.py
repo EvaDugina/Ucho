@@ -427,9 +427,12 @@ async def test_web_http_access_commands_sse_and_settings(tmp_path):
         assert sticker.status == 200 and sticker.content_type == "image/webp"
         assert "max-age" in sticker.headers["Cache-Control"]
         assert (await sticker.read())[8:12] == b"WEBP"
-        photo = await client.get("/start-mirror.png")
-        assert photo.status == 200 and photo.headers["Cache-Control"] == "no-store"
-        assert (await photo.read()).startswith(b"\x89PNG")
+        old_photo = await client.get("/start-mirror.png")
+        assert old_photo.status == 200 and (await old_photo.read()).startswith(b"\x89PNG")
+        photo = await client.get("/start-mirror.jpg")
+        assert photo.status == 200 and photo.content_type == "image/jpeg"
+        assert "max-age" in photo.headers["Cache-Control"]
+        assert (await photo.read()).startswith(b"\xff\xd8\xff")
         assert (await client.get("/api/catalog")).status == 401
         assert (await client.post("/api/login", json={"key": "testing"}, headers={"Origin": "http://elsewhere"})).status == 403
         assert (await client.post("/api/login", json={"key": "testing"})).status == 200
@@ -446,7 +449,7 @@ async def test_web_http_access_commands_sse_and_settings(tmp_path):
         assert await response.content.readline() == b"event: snapshot\n"
         assert (await client.post(url + "/messages", json={"text": "/start"})).status == 202
         async with asyncio.timeout(4):
-            while (await response.content.readline()).count(b"/start-mirror.webp") < 2:
+            while b"/start-mirror.jpg" not in await response.content.readline():
                 pass
         response.close()
         assert (await client.put("/api/settings", json={"revision": "outdated"})).status == 409

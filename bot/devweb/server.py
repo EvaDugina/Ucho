@@ -29,6 +29,12 @@ from .scenarios import CASES
 from .settings import MODELS, Drafts, compare
 
 STATIC = Path(__file__).with_name("static")
+# Старые сообщения в истории ссылаются на исходное фото и стикер.
+MIRROR_IMAGES = {
+    "start-mirror.jpg": "image/jpeg",
+    "start-mirror.png": "image/png",
+    "start-mirror.webp": "image/webp",
+}
 
 
 class Studio:
@@ -517,15 +523,14 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
 
     async def asset(request):
         name = request.path.lstrip("/") or "index.html"
-        # Старые чаты по-прежнему ссылаются на фотографию с подписью.
-        if name in {"start-mirror.webp", "start-mirror.png"}:
-            mime = "image/webp" if name.endswith(".webp") else "image/png"
+        if mime := MIRROR_IMAGES.get(name):
             return web.FileResponse(STATIC.parents[1] / "assets" / name, headers={"Content-Type": mime})
         return web.FileResponse(STATIC / name)
 
     async def headers(request, response):
+        cached = request.path.lstrip("/") in MIRROR_IMAGES
         response.headers.update({
-            "Cache-Control": "private, max-age=86400" if request.path == "/start-mirror.webp" else "no-store",
+            "Cache-Control": "private, max-age=86400" if cached else "no-store",
             "Referrer-Policy": "strict-origin-when-cross-origin",
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; "
@@ -535,7 +540,7 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
     for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js", "lisa-gothic.woff",
                  "controls.js", "guide.js", "articles.js", "help.js", "parameters.js", "studio.css", "guide.css",
                  "prompt-map.js", "prompt-map.css", "place.js", "books.js", "books.css", "icons.svg",
-                 "start-mirror.png", "start-mirror.webp"):
+                 *MIRROR_IMAGES):
         app.router.add_get("/" + name, asset)
     app.router.add_static("/leaflet/", STATIC / "leaflet")
     if studio.single:

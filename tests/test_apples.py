@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import pytest_asyncio
 from aiogram import Bot, Dispatcher
-from aiogram.methods import GetStickerSet, SendMessage, SendSticker, SetMyCommands
+from aiogram.methods import SendMessage, SendPhoto, SetMyCommands
 from aiogram.types import Message, Update
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -26,7 +26,6 @@ from bot.services import (
     garden_weather,
     louvre,
     start_caption,
-    start_mirror,
     waiting_messages,
 )
 
@@ -524,17 +523,11 @@ async def test_local_season_and_privacy(weather_http, lat, month, expected):
 @pytest_asyncio.fixture
 async def tg(as_user, monkeypatch):
     await request_runtime.shutdown()
-    start_mirror._files.cache_clear()
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
     calls = []
     counter = itertools.count(1)
 
     async def transport(bot, method, **kwargs):
-        if isinstance(method, GetStickerSet):
-            return SimpleNamespace(stickers=[
-                SimpleNamespace(file_id="other", file_unique_id="other", emoji="🤧"),
-                SimpleNamespace(file_id="mirror", file_unique_id="AgADwagAAqZNYUk", emoji="🤧"),
-            ])
         if isinstance(method, SendMessage):
             calls.append(method)
             return Message.model_validate({
@@ -627,19 +620,14 @@ async def test_start_excludes_only_last_sent_caption(tg, stub_completion, monkey
         await tg.feed("/start")
         candidates, = draw.call_args.args
         assert sorted(candidates) == sorted({1, 2, 3, 5, 8, 11} - {previous})
-        menu, *messages = [call.args[1] for call in tg.bot.session.await_args_list]
+        menu, photo = [call.args[1] for call in tg.bot.session.await_args_list]
         assert isinstance(menu, SetMyCommands) and menu.commands == apple_telegram.BOT_COMMANDS
-        if previous is None:
-            lookup = messages.pop(0)
-            assert isinstance(lookup, GetStickerSet) and lookup.name == "VYABLOKAH"
-        first, poem, last = messages
-        assert all(m.chat_id == tg.uid and m.reply_markup is None for m in messages)
-        assert all(isinstance(m, SendSticker) and m.disable_notification for m in (first, last))
-        assert first.sticker == last.sticker == "mirror"
-        assert isinstance(poem, SendMessage) and poem.text == start_caption.CAPTIONS[number]
-        assert poem.parse_mode is None and not poem.disable_notification
-        entity, = poem.entities
-        assert (entity.type, entity.offset, entity.length) == ("pre", 0, len(poem.text.encode("utf-16-le")) // 2)
+        assert isinstance(photo, SendPhoto) and photo.chat_id == tg.uid
+        assert photo.has_spoiler and photo.photo.filename == "start-mirror.jpg"
+        assert photo.caption == start_caption.CAPTIONS[number]
+        assert photo.parse_mode is None and photo.reply_markup is None
+        entity, = photo.caption_entities
+        assert (entity.type, entity.offset, entity.length) == ("pre", 0, len(photo.caption.encode("utf-16-le")) // 2)
         previous = number
         tg.bot.session.reset_mock()
     assert draw.call_count == len(sequence)
@@ -656,17 +644,14 @@ async def test_start_keeps_last_success_on_failure_and_cancellation(tg, monkeypa
     assert start_caption.choose(tg.bot.id + 1)[0] == 1
 
     started = asyncio.Event()
-    poems = []
-    stickers = []
+    photos = []
 
     async def transport(bot, method, **kwargs):
-        if isinstance(method, SendSticker):
-            stickers.append(method.sticker)
-        if isinstance(method, SendMessage) and method.entities:
-            poems.append(method.text)
-            if len(poems) == 1:
-                raise OSError("Ошибка отправки текста")
-            if len(poems) == 2:
+        if isinstance(method, SendPhoto):
+            photos.append(method.caption)
+            if len(photos) == 1:
+                raise OSError("Ошибка отправки фото")
+            if len(photos) == 2:
                 started.set()
                 await asyncio.Event().wait()
         return True
@@ -678,26 +663,23 @@ async def test_start_keeps_last_success_on_failure_and_cancellation(tg, monkeypa
         await started.wait()
         await tg.feed("/start")
         await pending
-    assert poems == [start_caption.CAPTIONS[2]] * 3
-    assert stickers == ["mirror"] * 4
+    assert photos == [start_caption.CAPTIONS[2]] * 3
     assert start_caption.choose(tg.bot.id)[0] == 1
 
 
 @pytest.mark.asyncio
-async def test_start_cancelled_during_first_sticker_stops_before_text(tg, monkeypatch):
-    monkeypatch.setattr(start_caption, "choice", min)
-    transport = tg.bot.session.side_effect
+async def test_start_superseded_during_menu_does_not_send_photo(tg):
     started = asyncio.Event()
 
     async def delayed(bot, method, **kwargs):
-        if isinstance(method, SendSticker) and not started.is_set():
+        if isinstance(method, SetMyCommands) and not started.is_set():
             started.set()
             try:
                 await asyncio.Event().wait()
             except asyncio.CancelledError:
-                # Транспорт успел подтвердить стикер, но команда уже отменена.
+                # Telegram успел подтвердить обновление меню после отмены команды.
                 return True
-        return await transport(bot, method, **kwargs)
+        return True
 
     tg.bot.session.side_effect = delayed
     async with asyncio.timeout(3):
@@ -705,8 +687,7 @@ async def test_start_cancelled_during_first_sticker_stops_before_text(tg, monkey
         await started.wait()
         await tg.feed("/start")
         await pending
-    assert [m.text for m in tg.calls] == [start_caption.CAPTIONS[1]]
-    assert sum(isinstance(c.args[1], SendSticker) for c in tg.bot.session.await_args_list) == 3
+    assert [type(c.args[1]) for c in tg.bot.session.await_args_list] == [SetMyCommands, SetMyCommands, SendPhoto]
 
 
 @pytest.mark.asyncio
@@ -1148,10 +1129,9 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert (await client.put("/api/place", json={**place, "latitude": 99})).status == 400
         monkeypatch.setattr(start_caption, "choice", min)
         welcome = await send(text="/start")
-        first, caption, last = welcome["messages"]
-        assert not welcome["steps"] and first["sticker"] == last["sticker"] == "/start-mirror.webp"
-        assert first["id"] < caption["id"] < last["id"]
-        assert caption["preformatted"] and caption["text"] == start_caption.CAPTIONS[1]
+        mirror, = welcome["messages"]
+        assert not welcome["steps"] and mirror["photo"] == "/start-mirror.jpg"
+        assert mirror["preformatted"] and mirror["text"] == start_caption.CAPTIONS[1]
         assert not (await send(text="/mirror"))["steps"]
         assert model.await_count == completed
         assert not (await send(text="/poem жемчуг"))["steps"]
@@ -1188,9 +1168,10 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
             assert message["text"] == POEM["text"] and message["preformatted"]
         assert len(saved[-1]["messages"][0]["buttons"]) == 16
         welcome = await send(text="/start")
-        first, caption, last = welcome["messages"]
-        assert not welcome["steps"] and first["sticker"] == last["sticker"] == "/start-mirror.webp"
-        assert caption["preformatted"] and caption["text"] == start_caption.CAPTIONS[2]
+        mirror, = welcome["messages"]
+        assert not welcome["steps"] and mirror["preformatted"]
+        assert "sticker" not in mirror and mirror["photo"] == "/start-mirror.jpg"
+        assert mirror["text"] == start_caption.CAPTIONS[2]
         # После смены Сада и перезапуска сравниваем именно утреннюю реакцию.
         comparing = True
         response = await client.post("/api/jobs", json={
