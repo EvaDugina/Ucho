@@ -13,7 +13,7 @@ function scenario(key, config) {
   if (key === "service") return {
     intro:"Служебные действия",
     local:[["/mylouvre","Место Сада для местного времени и погоды."],["/pebble","Бросить камень. Ответ Лизы — «Больно.»"],
-      ["/start","Подсказка по командам."]],
+      ["/start","Зеркальце с миниатюрой «Ещё одна страница»."]],
     foot:"Эти команды работают без обращения к модели."
   };
   const options = config.reaction_options;

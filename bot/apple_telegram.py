@@ -15,9 +15,9 @@ from . import (
     users,
     vault,
 )
-from .commands import BOT_COMMANDS, set_owner_commands
+from .commands import BOT_COMMANDS
 from .errors import LLMError
-from .handlers import cmd_louvre, cmd_pebble, on_louvre_location
+from .handlers import cmd_louvre, cmd_pebble, cmd_start, on_louvre_location
 from .middleware import AccessMiddleware
 from .services import apples, garden_time, garden_weather, louvre, session_messages
 from .services.conversation_service import prepare_probe_answer
@@ -27,13 +27,6 @@ from .validation import safe_user_text
 router = Router()
 router.message.outer_middleware(AccessMiddleware())
 router.callback_query.outer_middleware(AccessMiddleware())
-
-COMMAND_HELP = "\n".join(f"/{item.command} — {item.description}" for item in BOT_COMMANDS)
-INTRO = (
-    "На каждую запись Лиза откликается страницей своего дневника.\n\n"
-    f"{COMMAND_HELP}\n\n"
-    "Погода от https://open-meteo.com/ (CC BY 4.0, https://creativecommons.org/licenses/by/4.0/)."
-)
 
 
 def variant_buttons(current: str, mode: str = "reaction") -> InlineKeyboardMarkup:
@@ -175,8 +168,8 @@ async def restore_reaction(bot: Bot):
 @router.message(CommandStart())
 async def start(message: Message):
     async def work():
-        await set_owner_commands(message.bot)
-        await message.answer(INTRO, disable_web_page_preview=True)
+        await cmd_start(message)
+
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work)
 
 

@@ -79,7 +79,8 @@ class LocalTransport(BaseSession):
                 chat.show_waiting(turn["id"], number, text)
             return message
         output = {"id": number, "text": text}
-        if name == "sendMessage" and any(entity.type == "pre" for entity in method.entities or ()):
+        entities = method.caption_entities if name == "sendPhoto" else method.entities
+        if any(entity.type == "pre" for entity in entities or ()):
             output["preformatted"] = True
         if name == "sendPhoto":
             output["photo"] = "/start-mirror.png"

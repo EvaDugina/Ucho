@@ -25,6 +25,11 @@ DOMAIN_LABELS = {
 TG_MSG_LIMIT = 4000
 
 
+def pre_entity(text: str) -> MessageEntity:
+    # Telegram считает длину рисунка в единицах UTF-16.
+    return MessageEntity(type="pre", offset=0, length=len(text.encode("utf-16-le")) // 2)
+
+
 def voice_buttons(mask: str) -> InlineKeyboardMarkup:
     buttons = [InlineKeyboardButton(text=name, callback_data="voice:" + key)
                for key, name in TELEGRAM_VOICES.items() if key != mask]
@@ -106,9 +111,7 @@ async def send_question(
             request_runtime.check()
             kwargs = {"parse_mode": "HTML"}
             if poem:
-                # Отмечаем весь рисунок без HTML. Telegram считает длину в единицах UTF-16.
-                entity = MessageEntity(type="pre", offset=0, length=len(part.encode("utf-16-le")) // 2)
-                kwargs.update(parse_mode=None, entities=[entity])
+                kwargs.update(parse_mode=None, entities=[pre_entity(part)])
             if reply_markup and i == len(parts) - 1:
                 kwargs["reply_markup"] = reply_markup
             elif selectable and i == len(parts) - 1:

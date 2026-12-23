@@ -16,6 +16,26 @@ log = logging.getLogger(__name__)
 MENU_NETWORK_ERRORS = (ConnectionError, TimeoutError, TelegramNetworkError, TelegramServerError)
 PEBBLE = BotCommand(command="pebble", description="Бросить камень")
 
+# Отступы и пустые строки входят в рисунок подписи к зеркальцу.
+START_CAPTION = """  ▄███  █   █  ▀███▄   ▄█▄
+  █  █  █  ██      █  █▀ ▀█
+  █  █  █ █ █   ▀██   █▄▄▄█
+  █  █  ██  █      █  █   █
+ ▀▀  █  █   █  ▄███▀  █   █
+
+     в   я б л о к а х
+───────────────────────────
+
+  ты пишешь мне
+
+         а в моём саду
+                 зреет
+
+  ещё одна страница
+          моего дневника
+
+✳                         ✳"""
+
 # Совместимость с архивным редактором. Меню действующего бота ниже.
 STUDIO_COMMANDS = [
     PEBBLE,

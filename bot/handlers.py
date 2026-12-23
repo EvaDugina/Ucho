@@ -32,7 +32,7 @@ from . import (
     userctx,
     vault,
 )
-from .commands import STUDIO_COMMANDS, set_owner_commands
+from .commands import START_CAPTION, STUDIO_COMMANDS, set_owner_commands
 from .config import DOMAINS
 from .errors import LLMError, LLMFormatError, VaultError
 from .llm import ask_next
@@ -222,7 +222,9 @@ async def cmd_start(message: Message) -> None:
     await message.answer_photo(
         photo=FSInputFile(Path(__file__).parent / "assets" / "start-mirror.png"),
         has_spoiler=True,
-        caption="Пришли мне текст, и я сохраню его навсегда в своем зеркальце",
+        caption=START_CAPTION,
+        parse_mode=None,
+        caption_entities=[session_messages.pre_entity(START_CAPTION)],
     )
 
 
@@ -259,8 +261,12 @@ async def cmd_louvre(message: Message, command: CommandObject) -> None:
         return
     await message.answer(
         "Где будет мой сад? В течение 10 минут отправь свою геопозицию кнопкой "
-        "или выбери точку на карте через скрепку. Для погоды я передам Open-Meteo "
+        "или выбери точку на карте через скрепку. Для погоды я передам "
+        '<a href="https://open-meteo.com/">Open-Meteo</a> '
+        '(<a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>) '
         "координаты, округлённые до сотой градуса.",
+        parse_mode="HTML",
+        disable_web_page_preview=True,
         reply_markup=ReplyKeyboardMarkup(
             keyboard=[[KeyboardButton(text="Отправить геопозицию", request_location=True)]],
             resize_keyboard=True, one_time_keyboard=True,

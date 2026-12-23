@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 import pytest_asyncio
 from aiogram import Bot, Dispatcher
-from aiogram.methods import SendMessage
+from aiogram.methods import SendMessage, SendPhoto, SetMyCommands
 from aiogram.types import Message, Update
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -23,6 +23,24 @@ from bot.llm_schema import LisaEntry
 from bot.services import apples, garden_time, garden_weather, louvre, waiting_messages
 
 CHOSEN = {"mask": "plain"}
+START_POEM = """  ▄███  █   █  ▀███▄   ▄█▄
+  █  █  █  ██      █  █▀ ▀█
+  █  █  █ █ █   ▀██   █▄▄▄█
+  █  █  ██  █      █  █   █
+ ▀▀  █  █   █  ▄███▀  █   █
+
+     в   я б л о к а х
+───────────────────────────
+
+  ты пишешь мне
+
+         а в моём саду
+                 зреет
+
+  ещё одна страница
+          моего дневника
+
+✳                         ✳"""
 DIARY_MODES = ("reaction", "free", "weather")
 POEM = {"mood": "озорство", "text": "  ┌───┐\n  │ я │\n  └───┘\n\n      с̶т̶ы̶д̶н̶о̶ <>& 🍎"}
 OBSOLETE = {"mood": "зависть", "form": "direct", "text": "Как тебе везёт!"}
@@ -589,9 +607,27 @@ async def test_pebble_only_sends_text_to_private_owner(tg, stub_completion):
 
 
 @pytest.mark.asyncio
+async def test_start_repeats_the_same_preformatted_mirror_caption(tg, stub_completion):
+    model = AsyncMock()
+    stub_completion(model)
+    await tg.feed("/start", uid=tg.uid + 1)
+    tg.bot.session.assert_not_awaited()
+
+    for _ in range(2):
+        await tg.feed("/start")
+        menu, photo = [call.args[1] for call in tg.bot.session.await_args_list]
+        assert isinstance(menu, SetMyCommands) and menu.commands == apple_telegram.BOT_COMMANDS
+        assert isinstance(photo, SendPhoto) and photo.chat_id == tg.uid
+        assert photo.has_spoiler and photo.photo.filename == "start-mirror.png"
+        assert photo.caption == START_POEM and photo.parse_mode is None and photo.reply_markup is None
+        entity, = photo.caption_entities
+        assert (entity.type, entity.offset, entity.length) == ("pre", 0, len(START_POEM.encode("utf-16-le")) // 2)
+        tg.bot.session.reset_mock()
+    model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_pebble_in_telegram_hints(tg):
-    await tg.feed("/start")
-    assert "/pebble — Бросить камень" in tg.calls[-1].text
     await tg.feed("/unknown")
     assert "/pebble" in tg.calls[-1].text
 
@@ -716,6 +752,7 @@ async def test_telegram_weather_and_free(tg, stub_completion, weather_http, monk
     await tg.feed(location)
     assert louvre.garden() == louvre.PETERSBURG
     await tg.feed("/mylouvre")
+    assert "https://open-meteo.com/" in tg.calls[-1].text and "CC BY 4.0" in tg.calls[-1].text
     await tg.feed(location)
     await tg.feed("/telo")
     assert weather_http.get.call_args.kwargs["params"]["latitude"] == "-33.45"
@@ -1009,6 +1046,10 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         failed = await send(text="/telo")
         assert "Погода" in failed["messages"][0]["text"] and model.await_count == completed
         assert (await client.put("/api/place", json={**place, "latitude": 99})).status == 400
+        welcome = await send(text="/start")
+        mirror, = welcome["messages"]
+        assert not welcome["steps"] and mirror["photo"] == "/start-mirror.png"
+        assert mirror["preformatted"] and mirror["text"] == START_POEM
         assert not (await send(text="/mirror"))["steps"]
         assert model.await_count == completed
         assert not (await send(text="/poem жемчуг"))["steps"]
