@@ -13,6 +13,7 @@ from aiogram.types import Update
 from bot import commands, handlers, userctx, users, vault
 from bot.config import OWNER_TELEGRAM_ID
 from bot.errors import LLMError
+from bot.services import start_caption
 
 
 def test_exact_command_list_and_removed_handlers_absent():
@@ -62,12 +63,34 @@ def test_unknown_command_handler_is_registered_after_known_handlers():
     assert callback_names.index("unknown_command") > callback_names.index("cmd_leta")
 
 
+def test_start_drawings_keep_layout_and_shared_counter():
+    details = {
+        1: "    ( o o)   р   (o o )",
+        2: r"   (\_/)     р     (\_/)",
+        3: "  ╚═══ஓ๑♡๑ஓ═══ஓ๑♡๑ஓ═══╝",
+        5: "            о к а х ░\n                а х",
+        8: "   [██████████████░░] 87%",
+        11: "  ( . .)     з       (. . )",
+    }
+    assert start_caption.CAPTIONS.keys() == details.keys()
+    assert len(set(start_caption.CAPTIONS.values())) == 6
+    for number, text in start_caption.CAPTIONS.items():
+        assert details[number] in text
+        assert "  ▄███  █   █  ▀███▄   ▄█▄\n" in text and "в   я б л о к а х" in text
+        assert "\n  Ты пишешь мне,\n  а в моём саду\n" in text
+        assert "\n         ещё   одна\n      с т р а н и ц а\n       моего дневника.\n\n" in text
+        assert text.endswith("\n\n  вы здесь     [000001]\n  я здесь      [000001]")
+        assert text.count("[00000") == 2
+        assert len(text.encode("utf-16-le")) // 2 <= 1024
+        assert max(map(len, text.splitlines())) <= 30
+
+
 @pytest.mark.asyncio
-async def test_start_registers_commands_and_sends_mirror_photo():
-    bot = SimpleNamespace(set_my_commands=AsyncMock())
+async def test_start_registers_commands_and_sends_mirror_photo(as_user):
+    bot = SimpleNamespace(id=1, set_my_commands=AsyncMock())
     message = SimpleNamespace(
         bot=bot,
-        chat=SimpleNamespace(id=1),
+        chat=SimpleNamespace(id=as_user),
         from_user=SimpleNamespace(id=OWNER_TELEGRAM_ID),
         answer_photo=AsyncMock(),
     )
@@ -79,7 +102,7 @@ async def test_start_registers_commands_and_sends_mirror_photo():
     message.answer_photo.assert_awaited_once()
     greeting = message.answer_photo.await_args.kwargs
     assert greeting["has_spoiler"] is True
-    assert greeting["caption"] == commands.START_CAPTION
+    assert greeting["caption"] in start_caption.CAPTIONS.values()
     photo = b"".join([chunk async for chunk in greeting["photo"].read(bot)])
     assert photo.startswith(b"\x89PNG\r\n\x1a\n")
 

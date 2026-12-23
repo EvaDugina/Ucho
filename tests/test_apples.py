@@ -4,7 +4,7 @@ import itertools
 import json
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import pytest_asyncio
@@ -20,27 +20,16 @@ from bot.devweb.settings import DEFAULT_MODEL
 from bot.errors import LLMFormatError
 from bot.lisa_text import sentence_count
 from bot.llm_schema import LisaEntry
-from bot.services import apples, garden_time, garden_weather, louvre, waiting_messages
+from bot.services import (
+    apples,
+    garden_time,
+    garden_weather,
+    louvre,
+    start_caption,
+    waiting_messages,
+)
 
 CHOSEN = {"mask": "plain"}
-START_POEM = """  ▄███  █   █  ▀███▄   ▄█▄
-  █  █  █  ██      █  █▀ ▀█
-  █  █  █ █ █   ▀██   █▄▄▄█
-  █  █  ██  █      █  █   █
- ▀▀  █  █   █  ▄███▀  █   █
-
-     в   я б л о к а х
-───────────────────────────
-
-  ты пишешь мне
-
-         а в моём саду
-                 зреет
-
-  ещё одна страница
-          моего дневника
-
-✳                         ✳"""
 DIARY_MODES = ("reaction", "free", "weather")
 POEM = {"mood": "озорство", "text": "  ┌───┐\n  │ я │\n  └───┘\n\n      с̶т̶ы̶д̶н̶о̶ <>& 🍎"}
 OBSOLETE = {"mood": "зависть", "form": "direct", "text": "Как тебе везёт!"}
@@ -617,23 +606,65 @@ async def test_pebble_only_sends_text_to_private_owner(tg, stub_completion):
 
 
 @pytest.mark.asyncio
-async def test_start_repeats_the_same_preformatted_mirror_caption(tg, stub_completion):
+async def test_start_excludes_only_last_sent_caption(tg, stub_completion, monkeypatch):
     model = AsyncMock()
     stub_completion(model)
+    sequence = [5, 11, 5, 1, 2, 3, 8, 1]
+    draw = Mock(side_effect=sequence)
+    monkeypatch.setattr(start_caption, "choice", draw)
     await tg.feed("/start", uid=tg.uid + 1)
     tg.bot.session.assert_not_awaited()
 
-    for _ in range(2):
+    previous = None
+    for number in sequence:
         await tg.feed("/start")
+        candidates, = draw.call_args.args
+        assert sorted(candidates) == sorted({1, 2, 3, 5, 8, 11} - {previous})
         menu, photo = [call.args[1] for call in tg.bot.session.await_args_list]
         assert isinstance(menu, SetMyCommands) and menu.commands == apple_telegram.BOT_COMMANDS
         assert isinstance(photo, SendPhoto) and photo.chat_id == tg.uid
         assert photo.has_spoiler and photo.photo.filename == "start-mirror.png"
-        assert photo.caption == START_POEM and photo.parse_mode is None and photo.reply_markup is None
+        assert photo.caption == start_caption.CAPTIONS[number]
+        assert photo.parse_mode is None and photo.reply_markup is None
         entity, = photo.caption_entities
-        assert (entity.type, entity.offset, entity.length) == ("pre", 0, len(START_POEM.encode("utf-16-le")) // 2)
+        assert (entity.type, entity.offset, entity.length) == ("pre", 0, len(photo.caption.encode("utf-16-le")) // 2)
+        previous = number
         tg.bot.session.reset_mock()
+    assert draw.call_count == len(sequence)
+    assert not session_log.iter_events()
     model.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_start_keeps_last_success_on_failure_and_cancellation(tg, monkeypatch):
+    monkeypatch.setattr(start_caption, "choice", min)
+    await tg.feed("/start")
+    await request_runtime.shutdown()
+    assert start_caption.choose(tg.bot.id)[0] == 2
+    assert start_caption.choose(tg.bot.id + 1)[0] == 1
+
+    started = asyncio.Event()
+    photos = []
+
+    async def transport(bot, method, **kwargs):
+        if isinstance(method, SendPhoto):
+            photos.append(method.caption)
+            if len(photos) == 1:
+                raise OSError("Ошибка отправки фото")
+            if len(photos) == 2:
+                started.set()
+                await asyncio.Event().wait()
+        return True
+
+    tg.bot.session.side_effect = transport
+    await tg.feed("/start")
+    async with asyncio.timeout(3):
+        pending = asyncio.create_task(tg.feed("/start"))
+        await started.wait()
+        await tg.feed("/start")
+        await pending
+    assert photos == [start_caption.CAPTIONS[2]] * 3
+    assert start_caption.choose(tg.bot.id)[0] == 1
 
 
 @pytest.mark.asyncio
@@ -1073,10 +1104,11 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         failed = await send(text="/telo")
         assert "Погода" in failed["messages"][0]["text"] and model.await_count == completed
         assert (await client.put("/api/place", json={**place, "latitude": 99})).status == 400
+        monkeypatch.setattr(start_caption, "choice", min)
         welcome = await send(text="/start")
         mirror, = welcome["messages"]
         assert not welcome["steps"] and mirror["photo"] == "/start-mirror.png"
-        assert mirror["preformatted"] and mirror["text"] == START_POEM
+        assert mirror["preformatted"] and mirror["text"] == start_caption.CAPTIONS[1]
         assert not (await send(text="/mirror"))["steps"]
         assert model.await_count == completed
         assert not (await send(text="/poem жемчуг"))["steps"]
@@ -1110,6 +1142,10 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
             message, = item["messages"]
             assert message["text"] == POEM["text"] and message["preformatted"]
         assert len(saved[-1]["messages"][0]["buttons"]) == 16
+        welcome = await send(text="/start")
+        mirror, = welcome["messages"]
+        assert not welcome["steps"] and mirror["preformatted"]
+        assert mirror["text"] == start_caption.CAPTIONS[2]
         # После смены Сада и перезапуска сравниваем именно утреннюю реакцию.
         comparing = True
         response = await client.post("/api/jobs", json={

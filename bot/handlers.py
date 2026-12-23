@@ -32,7 +32,7 @@ from . import (
     userctx,
     vault,
 )
-from .commands import START_CAPTION, STUDIO_COMMANDS, set_owner_commands
+from .commands import STUDIO_COMMANDS, set_owner_commands
 from .config import DOMAINS
 from .errors import LLMError, LLMFormatError, VaultError
 from .llm import ask_next
@@ -45,6 +45,7 @@ from .services import (
     louvre,
     note_service,
     session_messages,
+    start_caption,
     telegram_books,
     telegram_voices,
     voice_service,
@@ -219,13 +220,15 @@ async def cmd_start(message: Message) -> None:
         await set_owner_commands(message.bot)
     except Exception:
         log.exception("failed to set commands after /start")
+    number, caption = start_caption.choose(message.bot.id)
     await message.answer_photo(
         photo=FSInputFile(Path(__file__).parent / "assets" / "start-mirror.png"),
         has_spoiler=True,
-        caption=START_CAPTION,
+        caption=caption,
         parse_mode=None,
-        caption_entities=[session_messages.pre_entity(START_CAPTION)],
+        caption_entities=[session_messages.pre_entity(caption)],
     )
+    start_caption.remember(message.bot.id, number)
 
 
 @router.message(Command("help"))
