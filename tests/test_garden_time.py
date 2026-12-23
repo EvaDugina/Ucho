@@ -33,6 +33,7 @@ def test_legacy_snapshot_keeps_its_local_part():
 
 def test_findings_share_one_deck_regardless_of_garden_time(as_user, monkeypatch):
     monkeypatch.setattr(garden_time, "current", lambda: pytest.fail("Находки не зависят от времени Сада"))
-    monkeypatch.setitem(waiting_messages._decks, (1, as_user), ([1, 0], None))
-    assert waiting_messages.next_phrase(1, as_user) == waiting_messages.phrases()[0]
-    assert waiting_messages.next_phrase(1, as_user) == waiting_messages.phrases()[1]
+    monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.9)
+    monkeypatch.setitem(waiting_messages._decks, (1, as_user, "common"), ([1, 0], None))
+    assert waiting_messages.next_finding(1, as_user, "free") == waiting_messages.catalog()["common"][0]
+    assert waiting_messages.next_finding(1, as_user, "weather") == waiting_messages.catalog()["common"][1]

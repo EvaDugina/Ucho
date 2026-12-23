@@ -63,7 +63,7 @@ async def run_bot(bot: Bot) -> None:
     recovery.migrate_queued()
     await waiting_messages.cleanup(bot, OWNER_TELEGRAM_ID)
     try:
-        waiting_messages.phrases()
+        waiting_messages.catalog()
     except Exception:
         log.exception('waiting phrases unavailable')
 

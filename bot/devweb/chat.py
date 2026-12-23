@@ -52,7 +52,10 @@ class LocalTransport(BaseSession):
             return User(id=bot.id, is_bot=True, first_name="Яблонная", username="yablonnaya_web_bot")
         if name in {"editMessageText", "deleteMessage"} and chat.waiting:
             if method.message_id == chat.waiting["message_id"]:
-                chat.show_waiting(chat.waiting["id"], method.message_id, method.text if name == "editMessageText" else "")
+                if name == "editMessageText":
+                    chat.show_waiting(chat.waiting["id"], method.message_id, method.text, method.entities)
+                else:
+                    chat.show_waiting(chat.waiting["id"], method.message_id, "")
                 return True
         if name in {"deleteMessage", "editMessageReplyMarkup"}:
             chat.remove_output(method.message_id)
@@ -76,7 +79,7 @@ class LocalTransport(BaseSession):
         if getattr(method, "disable_notification", None) is True:
             request = request_runtime.current()
             if request and request.waiting and request.waiting.message_id is None:
-                chat.show_waiting(turn["id"], number, text)
+                chat.show_waiting(turn["id"], number, text, method.entities)
             return message
         output = {"id": number, "text": text}
         entities = method.caption_entities if name == "sendPhoto" else method.entities
@@ -167,9 +170,11 @@ class Chat:
         if any(item is turn for item in self.turns):
             self.emit("turn", turn)
 
-    def show_waiting(self, turn_id, message_id, text):
+    def show_waiting(self, turn_id, message_id, text, entities=None):
         # Снимки истории пишутся и посреди генерации. Находка живёт только в потоке чата.
-        frame = {"id": turn_id, "message_id": message_id, "text": text}
+        styles = {entity.type for entity in entities or ()}
+        kind = "poem" if "pre" in styles else "system" if "italic" in styles else "files"
+        frame = {"id": turn_id, "message_id": message_id, "text": text, "kind": kind}
         self.waiting = frame if text else None
         self.emit("waiting", frame)
 

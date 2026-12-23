@@ -673,6 +673,7 @@ async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_compl
 @pytest.mark.parametrize("source", ["Увидела море.", "/liza", "/telo", "/poem"])
 async def test_another_keeps_input_and_previous_answers(tg, stub_completion, weather_http, source, monkeypatch):
     monkeypatch.setattr(garden_time, "current", lambda: "вечер")
+    monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.2)
     model = AsyncMock(side_effect=[CHOSEN, REACTION, CHOSEN, {"mask": "artist"}, ENTRY])
     stub_completion(model)
     await tg.feed(source)
@@ -685,6 +686,11 @@ async def test_another_keeps_input_and_previous_answers(tg, stub_completion, wea
     weather_http.response.status = 503
     await tg.feed(apples.ANOTHER, tap=mid)
     assert model.await_count == 5
+    mode = apples.COMMAND_MODES.get(source.removeprefix("/"), "reaction")
+    pool = {f.text: f.entities() for f in waiting_messages.catalog()[mode]}
+    shown = [m for m in tg.calls if m.disable_notification is True]
+    assert len(shown) == 2 and shown[0].text != shown[1].text
+    assert all(m.entities == pool[m.text] for m in shown)
     assert [c.args[0] for c in model.await_args_list[2:4]] == [apples.CHOOSE_TASK]*2
     assert all(call.args[1][1] == model.await_args_list[0].args[1][1] for call in model.await_args_list)
     assert "plain —" not in model.await_args_list[2].args[1][0]["content"]
@@ -705,7 +711,8 @@ async def test_another_keeps_input_and_previous_answers(tg, stub_completion, wea
     ("Фарфор", "gifts"), ("/liza", "holiday"), ("/telo", "shade"),
     ("Передумала.", "spite"), ("/liza", "memory"), ("/telo", "at_once"),
 ])
-async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completion, weather_http, source, key):
+async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completion, weather_http, source, key, monkeypatch):
+    monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.4)
     model = AsyncMock(side_effect=[CHOSEN, REACTION, ENTRY, {"mask": "faith"}, REACTION])
     stub_completion(model)
     await tg.feed(source)
@@ -724,6 +731,9 @@ async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completi
     weather_http.response.status = 503
     await tg.feed(data, tap=mid)
     assert model.await_count == 3
+    mode = apples.COMMAND_MODES.get(source.removeprefix("/"), "reaction")
+    shown = [m.text for m in tg.calls if m.disable_notification is True]
+    assert len(shown) == 2 and set(shown) <= {f.text for f in waiting_messages.catalog()[mode]}
     task, messages = model.await_args.args
     assert task == model.await_args_list[1].args[0]
     assert messages[1] == model.await_args_list[1].args[1][1]
@@ -844,7 +854,8 @@ async def test_edit_tags_preview_compare_publish_and_reload(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_studio_findings_are_live_only(tmp_path, monkeypatch):
+@pytest.mark.parametrize("kind", ["files", "system", "poem"])
+async def test_studio_findings_are_live_only(tmp_path, monkeypatch, kind):
     started, release = asyncio.Event(), asyncio.Event()
 
     async def complete(**kwargs):
@@ -864,8 +875,12 @@ async def test_studio_findings_are_live_only(tmp_path, monkeypatch):
 
     model = AsyncMock(side_effect=complete)
     monkeypatch.setattr(llm._client.chat.completions, "create", model)
-    monkeypatch.setattr(waiting_messages, "next_delay", lambda: 0.025)
+    monkeypatch.setattr(waiting_messages, "next_delay", lambda finding: 0.025)
+    sequence = itertools.cycle(f for f in waiting_messages.catalog()["free"] if f.kind == kind)
+    monkeypatch.setattr(waiting_messages, "next_finding", lambda bot, uid, mode: next(sequence))
     async with TestClient(TestServer(create_app("local", tmp_path))) as client:
+        font = await client.get("/lisa-gothic.woff")
+        assert font.status == 200 and (await font.read()).startswith(b"wOFF")
         await client.post("/api/login", json={"key": "local"})
         chat = await (await client.post("/api/chats", json={})).json()
         url = "/api/chats/" + chat["id"]
@@ -882,7 +897,9 @@ async def test_studio_findings_are_live_only(tmp_path, monkeypatch):
             assert first["id"] == second["id"] == number
             assert first["message_id"] == second["message_id"]
             assert first["text"] != second["text"]
-            assert {first["text"], second["text"]} <= set(waiting_messages.phrases())
+            kinds = {f.text: f.kind for f in waiting_messages.catalog()["free"]}
+            for frame in (first, second):
+                assert frame["kind"] == kinds[frame["text"]] == kind
             release.set()
             async with asyncio.timeout(5):
                 while (await event(stream, "waiting"))["text"]:

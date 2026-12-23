@@ -529,7 +529,7 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     app.on_response_prepare.append(headers)
-    for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js",
+    for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js", "lisa-gothic.woff",
                  "controls.js", "guide.js", "articles.js", "help.js", "parameters.js", "studio.css", "guide.css",
                  "prompt-map.js", "prompt-map.css", "place.js", "books.js", "books.css", "start-mirror.png", "icons.svg"):
         app.router.add_get("/" + name, asset)

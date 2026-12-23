@@ -76,12 +76,12 @@ def mark_raw(event: dict) -> None:
         save_state(state)
 
 
-async def start_waiting() -> None:
+async def start_waiting(mode: str = "common") -> None:
     check()
     request = current()
     if request is not None and request.waiting is None:
         from .services.waiting_messages import WaitingMessage
-        request.waiting = WaitingMessage(request)
+        request.waiting = WaitingMessage(request, mode)
         await request.waiting.start()
     check()
 

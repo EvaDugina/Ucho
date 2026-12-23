@@ -100,7 +100,7 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
             current.pending_voice = {"event_id": event["event_id"], "lisa_mask": mask}
             session.persist_required()
 
-    await request_runtime.start_waiting()
+    await request_runtime.start_waiting(mode)
     if mode == "weather" and weather is None:
         try:
             weather = await garden_weather.conditions(louvre.garden())

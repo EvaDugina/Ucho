@@ -207,7 +207,7 @@ function selectChat(chat) {
     const box = $("waiting-" + frame.id);
     if (box) {
       const follow = nearEnd();
-      box.textContent = frame.text;
+      renderFinding(box, waiting);
       if (follow) scrollEnd();
     }
   });
@@ -277,6 +277,16 @@ function copyMessage(text, label) {
   };
   return btn;
 }
+function renderFinding(box, frame) {
+  box.classList.toggle("poem", frame?.kind === "poem");
+  if (frame?.kind === "system") {
+    const [title, caption] = frame.text.split("\n");
+    box.replaceChildren(document.createTextNode(title), element("span", "system-caption", caption));
+  } else {
+    box.textContent = frame?.text || "";
+  }
+}
+
 function renderTurn(turn, waiting) {
   const node = element("article", "turn");
   node.id = "turn-" + turn.id;
@@ -341,7 +351,8 @@ function renderTurn(turn, waiting) {
   preview.id = "preview-" + turn.id;
   node.append(preview);
   if (turn.status === "выполняется") {
-    const finding = element("div", "waiting", waiting?.id === turn.id ? waiting.text : "");
+    const finding = element("div", "waiting");
+    if (waiting?.id === turn.id) renderFinding(finding, waiting);
     finding.id = "waiting-" + turn.id;
     node.append(finding);
   }

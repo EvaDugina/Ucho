@@ -39,7 +39,7 @@ from bot.services import (
 async def rig(as_user, monkeypatch):
     await request_runtime.shutdown()
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
-    monkeypatch.setattr(waiting_messages, "next_delay", lambda: 0.005)
+    monkeypatch.setattr(waiting_messages, "next_delay", lambda finding: 0.005)
     calls = []
     ids = itertools.count(10000)
 
@@ -82,28 +82,79 @@ async def rig(as_user, monkeypatch):
     await request_runtime.shutdown()
 
 
-def test_phrase_deck_has_no_repeats(as_user):
-    catalog = waiting_messages.phrases()
-    assert len(catalog) == len(set(catalog)) == 300
-    assert all(len(text.splitlines()) == 2 and all(s.strip() for s in text.splitlines()) for text in catalog)
+def test_archive_contents():
+    groups = waiting_messages.catalog()
+    assert {k: len(v) for k, v in groups.items()} == {
+        "common": 300, "reaction": 100, "free": 100, "weather": 100, "poem": 100,
+    }
+    assert len({f.text for group in groups.values() for f in group}) == 700
+    for group in groups.values():
+        assert sum(f.kind == "poem" for f in group) == len(group) // 10
+        for finding in group:
+            lines = finding.text.split("\n")
+            if finding.kind == "poem":
+                assert 3 <= len(lines) <= 9 and max(map(len, lines)) <= 24
+            else:
+                assert len(lines) == 2 and all(line.strip() for line in lines)
+            assert ".bmp" not in finding.text
+    catalog = {finding.text for finding in groups["common"]}
     assert "C:\\ЛИЗА\\ПРИЛИЧИЯ\\\nПапка пуста." in catalog
     assert "не_люблю_его.txt\nне_люблю_его (38).txt" in catalog
-    assert "гордость.sys\nИспользуется другой программой." in catalog
-    first = [waiting_messages.next_phrase(1, as_user) for _ in catalog]
-    second = [waiting_messages.next_phrase(1, as_user) for _ in catalog]
+    assert "гордость.exe\nИспользуется другой программой." in catalog
+
+
+@pytest.mark.parametrize("mode", ["common", "reaction", "free", "weather", "poem"])
+def test_phrase_deck_has_no_repeats(as_user, mode, monkeypatch):
+    monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.59999)
+    catalog = waiting_messages.catalog()[mode]
+    first = [waiting_messages.next_finding(1, as_user, mode) for _ in catalog]
+    second = [waiting_messages.next_finding(1, as_user, mode) for _ in catalog]
     assert set(first) == set(second) == set(catalog)
     assert first[-1] != second[0]
 
 
-def test_waiting_draws_a_fresh_interval(monkeypatch):
-    bounds = iter([0.5, 2.5])
+def test_shared_finds_across_commands(as_user, monkeypatch):
+    monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.6)
+    modes = ["free", "weather", "reaction", "poem"] * 75
+    assert {waiting_messages.next_finding(1, as_user, mode) for mode in modes} == set(
+        waiting_messages.catalog()["common"])
+
+
+@pytest.mark.parametrize("kind,interval", [
+    ("files", (0.5, 2.5)), ("system", (0.5, 2.5)), ("poem", (2.5, 4.0)),
+])
+def test_waiting_draws_a_fresh_interval(monkeypatch, kind, interval):
+    bounds = iter(interval)
 
     def choose(low, high):
-        assert (low, high) == (0.5, 2.5)
+        assert (low, high) == interval
         return next(bounds)
 
     monkeypatch.setattr(waiting_messages.random, "uniform", choose)
-    assert [waiting_messages.next_delay(), waiting_messages.next_delay()] == [0.5, 2.5]
+    finding = next(f for f in waiting_messages.catalog()["common"] if f.kind == kind)
+    assert tuple(waiting_messages.next_delay(finding) for _ in range(2)) == interval
+
+
+def test_finding_styles_preserve_text_and_unicode_offsets():
+    finding = waiting_messages.Finding("system", "🍎.jpg\nНет доступа.")
+    code, italic = finding.entities()
+    assert (code.type, code.offset, code.length) == ("code", 0, 6)
+    assert (italic.type, italic.offset, italic.length) == ("italic", 7, 12)
+    files = waiting_messages.Finding("files", "я.txt\nя (2).txt")
+    assert [e.type for e in files.entities()] == ["code", "code"]
+    poem = waiting_messages.Finding("poem", "я.txt\n\n  🍎.jpg")
+    pre, = poem.entities()
+    assert (pre.type, pre.offset, pre.length) == ("pre", 0, len(poem.text) + 1)
+
+
+@pytest.mark.parametrize("kind,text", [
+    ("poem", "я.txt\n   ты.txt"), ("poem", "\n".join(["я.txt"] * 10)),
+    ("poem", "я.txt\n\n" + " " * 20 + "ты.txt"),
+    ("files", "я.bmp\nты.jpg"), ("system", "я.txt\n "), ("files", "я.jpg\nты.sys"),
+])
+def test_invalid_finding_is_rejected(kind, text):
+    with pytest.raises(ValueError):
+        waiting_messages._validate(kind, text)
 
 
 @pytest.mark.asyncio
@@ -126,7 +177,8 @@ async def test_animation_deleted_before_answer_and_absent_from_raw(rig, monkeypa
     frames = [m for m in rig.calls if isinstance(m, (SendMessage, EditMessageText))]
     assert len(frames) >= 2 and frames[0].disable_notification
     assert all(isinstance(m, EditMessageText) and m.message_id == 10000 for m in frames[1:])
-    assert all(m.text in waiting_messages.phrases() and m.parse_mode is None for m in frames)
+    common = {f.text: f.entities() for f in waiting_messages.catalog()["common"]}
+    assert all(m.entities == common[m.text] and m.parse_mode is None for m in frames)
     assert frames[0].text != frames[1].text
     release.set()
     await asyncio.wait_for(task, 1)
@@ -365,9 +417,9 @@ async def test_retry_after_skips_frames_and_is_cancellable(as_user, monkeypatch)
     )))
     waiting = WaitingMessage(request_runtime.Request(bot, as_user, 1, "test"))
     waiting.message_id = 1
-    monkeypatch.setattr(waiting_messages, "next_delay", lambda: 0.5)
+    monkeypatch.setattr(waiting_messages, "next_delay", lambda finding: 0.5)
     monkeypatch.setattr(waiting_messages.asyncio, "sleep", sleep)
-    task = asyncio.create_task(waiting._animate())
+    task = asyncio.create_task(waiting._animate(waiting_messages.catalog()["common"][0]))
     while len(delays) < 2:
         await asyncio.wait_for(asyncio.shield(asyncio.create_task(_turn())), 1)
     task.cancel()
