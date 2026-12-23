@@ -25,7 +25,7 @@ class AppleDrafts(Drafts):
             self.revision = row["id"]
             previous = json.loads(row["data"])
             current = self.data
-            if apples.POEM_FILE not in previous["prompts"]:
+            if previous["prompts"].get(apples.POEM_FILE) != current["prompts"][apples.POEM_FILE]:
                 self.commit(current, "Лиза в яблоках · Визуальная поэзия")
             elif "mood_tags" not in previous:
                 # Проверки прежней версии относятся к автовыбору без тегов.

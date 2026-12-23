@@ -17,7 +17,7 @@ from .. import request_runtime
 from ..config import PROMPTS_DIR
 
 log = logging.getLogger(__name__)
-SIZES = {"common": 300, "reaction": 100, "free": 100, "weather": 100, "poem": 100}
+SIZES = {"common": 270, "reaction": 90, "free": 90, "weather": 90, "poem": 90}
 EXTENSIONS = {"txt", "doc", "pdf", "jpg", "png", "gif", "mp3", "mp4", "zip", "exe", "xlsx"}
 API_TIMEOUT = 2.0
 _decks: dict[tuple[int, int, str], tuple[list[int], int | None]] = {}
@@ -34,8 +34,6 @@ class Finding:
     text: str
 
     def entities(self) -> list[MessageEntity]:
-        if self.kind == "poem":
-            return [MessageEntity(type="pre", offset=0, length=_length(self.text))]
         title, caption = self.text.split("\n")
         size = _length(title)
         return [
@@ -45,14 +43,11 @@ class Finding:
         ]
 
 
-def _validate(kind: str, text: str) -> None:
+def _validate(text: str) -> None:
     if not isinstance(text, str) or not text.strip() or "\t" in text or "\r" in text:
         raise ValueError("Нужен текст с отступами из пробелов")
     lines = text.split("\n")
-    if kind == "poem":
-        if not 3 <= len(lines) <= 9 or any(len(line) > 24 for line in lines):
-            raise ValueError("В рисунке нужно 3–9 строк шириной до 24 знаков")
-    elif len(lines) != 2 or not all(line.strip() for line in lines):
+    if len(lines) != 2 or not all(line.strip() for line in lines):
         raise ValueError("Нужны две непустые строки")
     if set(re.findall(r"\.([a-zA-Z0-9]+)\b", text)) - EXTENSIONS:
         raise ValueError("Незнакомое расширение файла")
@@ -67,33 +62,33 @@ def catalog() -> dict[str, tuple[Finding, ...]]:
     result = {}
     for mode, size in SIZES.items():
         groups = items[mode]
-        if not isinstance(groups, dict) or groups.keys() != {"files", "system", "poem"}:
-            raise ValueError(f"{mode}: нужны имена файлов, сообщения системы и рисунки")
+        if not isinstance(groups, dict) or groups.keys() != {"files", "system"}:
+            raise ValueError(f"{mode}: нужны имена файлов и сообщения системы")
         finds = []
         for kind, texts in groups.items():
             if not isinstance(texts, list) or not texts:
                 raise ValueError(f"{mode}/{kind}: нужен список находок")
             for i, text in enumerate(texts, 1):
                 try:
-                    _validate(kind, text)
+                    _validate(text)
                     if text in seen:
                         raise ValueError("Повтор находки")
                 except ValueError as exc:
                     raise ValueError(f"{mode}/{kind} №{i}: {exc}") from exc
                 seen.add(text)
                 finds.append(Finding(kind, text))
-        if len(finds) != size or len(groups["poem"]) != size // 10:
-            raise ValueError(f"{mode}: нужно {size} находок, включая {size // 10} рисунков")
+        if len(finds) != size:
+            raise ValueError(f"{mode}: нужно {size} находок")
         result[mode] = tuple(finds)
     return result
 
 
-def next_delay(finding: Finding) -> float:
-    return random.uniform(2.5, 4.0) if finding.kind == "poem" else random.uniform(0.5, 2.5)
+def next_delay() -> float:
+    return random.uniform(0.5, 2.5)
 
 
 def next_finding(bot_id: int, uid: int, mode: str) -> Finding:
-    # Общий круг продолжается при смене команды. В каждом наборе уже 10% рисунков.
+    # Общий круг продолжается при смене команды.
     source = mode if mode != "common" and random.random() < 0.6 else "common"
     lines = catalog()[source]
     key = (bot_id, uid, source)
@@ -163,7 +158,7 @@ class WaitingMessage:
             }
             request_runtime.save_state(state)
             request_runtime.check()
-            self.task = asyncio.create_task(self._animate(finding))
+            self.task = asyncio.create_task(self._animate())
         except Exception:
             log.warning("waiting message unavailable uid=%s", r.uid, exc_info=True)
             # Telegram мог ответить успешно, а запись служебного ID — отказать.
@@ -173,12 +168,12 @@ class WaitingMessage:
                     async with asyncio.timeout(API_TIMEOUT):
                         await r.bot.delete_message(chat_id=r.uid, message_id=self.message_id)
 
-    async def _animate(self, current: Finding) -> None:
+    async def _animate(self) -> None:
         r = self.request
         pending = None
         while True:
             if pending is None:
-                await asyncio.sleep(next_delay(current))
+                await asyncio.sleep(next_delay())
             request_runtime.check()
             pending = pending or next_finding(r.bot_id, r.uid, self.mode)
             try:
@@ -187,7 +182,7 @@ class WaitingMessage:
                         text=pending.text, entities=pending.entities(), chat_id=r.uid,
                         message_id=self.message_id, parse_mode=None,
                     )
-                current, pending = pending, None
+                pending = None
             except TelegramRetryAfter as exc:
                 # Повторяем отклонённую находку, не расходуя остаток колоды.
                 await asyncio.sleep(exc.retry_after)

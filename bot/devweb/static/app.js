@@ -278,7 +278,6 @@ function copyMessage(text, label) {
   return btn;
 }
 function renderFinding(box, frame) {
-  box.classList.toggle("poem", frame?.kind === "poem");
   if (frame?.kind === "system") {
     const [title, caption] = frame.text.split("\n");
     box.replaceChildren(document.createTextNode(title), element("span", "system-caption", caption));

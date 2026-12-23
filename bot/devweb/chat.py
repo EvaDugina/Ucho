@@ -172,8 +172,7 @@ class Chat:
 
     def show_waiting(self, turn_id, message_id, text, entities=None):
         # Снимки истории пишутся и посреди генерации. Находка живёт только в потоке чата.
-        styles = {entity.type for entity in entities or ()}
-        kind = "poem" if "pre" in styles else "system" if "italic" in styles else "files"
+        kind = "system" if any(entity.type == "italic" for entity in entities or ()) else "files"
         frame = {"id": turn_id, "message_id": message_id, "text": text, "kind": kind}
         self.waiting = frame if text else None
         self.emit("waiting", frame)

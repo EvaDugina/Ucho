@@ -142,12 +142,16 @@ def test_archive_before_two_new_examples_keeps_its_own_selection(tmp_path):
         drafts.db.close()
 
 
-def test_poem_instruction_keeps_both_collections_and_isolated_from_diary():
+def test_poem_instruction_keeps_all_collections_and_isolated_from_diary():
     edition = apples.baseline()
     edition.speech.update(maximum=1, favorite=["Только для дневника."])
     parts = edition.sections("poem")
     instruction = parts["Визуальная поэзия"]
-    assert instruction.count("```text\n") == 40
+    original, files = instruction.split("### Папки и файлы")
+    assert original.count("```text\n") == 40
+    assert files.count("```text\n") == 70
+    assert "C:\\ЛИЗА\\ВДВОЁМ\\\n├─ я.txt\n│\n└────────────── ты.txt" in files
+    assert "ты.txt          я.txt\n      8 байт\n      тишины" in files
     assert "мне бы хоть маленькое\n\n             м о р е ." in instruction
     assert "и всё это моё!\n(                             )" in instruction
     assert "художественный сбой без заикания" in instruction.lower()
@@ -155,12 +159,18 @@ def test_poem_instruction_keeps_both_collections_and_isolated_from_diary():
     assert "я вернула ей весь жемчуг.\n\nоооооооооооооооо\n\n\n                       о" in instruction
     assert "он          я          она" in instruction
     assert "Речь" not in parts and "Один абзац" not in str(parts)
-    assert all(instruction not in str(edition.sections(mode)) for mode in DIARY_MODES)
+    for mode in DIARY_MODES:
+        diary = str(edition.sections(mode))
+        assert "Визуальная поэзия" not in diary and "8 байт" not in diary
 
 
-def test_old_publication_adds_poem_without_overwriting_edits(tmp_path):
+@pytest.mark.parametrize("has_old_poem", [False, True])
+def test_old_publication_adds_poem_without_overwriting_edits(tmp_path, has_old_poem):
     old = apples.baseline().model_dump()
-    del old["prompts"][apples.POEM_FILE]
+    if has_old_poem:
+        old["prompts"][apples.POEM_FILE] = old["prompts"][apples.POEM_FILE].split("### Папки и файлы")[0]
+    else:
+        del old["prompts"][apples.POEM_FILE]
     old["prompts"]["apples/free.md"] = "Моя прежняя инструкция."
     publication = tmp_path / "apples.json"
     publication.write_text(json.dumps(old), encoding="utf-8")
@@ -854,7 +864,7 @@ async def test_edit_tags_preview_compare_publish_and_reload(tmp_path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["files", "system", "poem"])
+@pytest.mark.parametrize("kind", ["files", "system"])
 async def test_studio_findings_are_live_only(tmp_path, monkeypatch, kind):
     started, release = asyncio.Event(), asyncio.Event()
 
@@ -875,7 +885,7 @@ async def test_studio_findings_are_live_only(tmp_path, monkeypatch, kind):
 
     model = AsyncMock(side_effect=complete)
     monkeypatch.setattr(llm._client.chat.completions, "create", model)
-    monkeypatch.setattr(waiting_messages, "next_delay", lambda finding: 0.025)
+    monkeypatch.setattr(waiting_messages, "next_delay", lambda: 0.025)
     sequence = itertools.cycle(f for f in waiting_messages.catalog()["free"] if f.kind == kind)
     monkeypatch.setattr(waiting_messages, "next_finding", lambda bot, uid, mode: next(sequence))
     async with TestClient(TestServer(create_app("local", tmp_path))) as client:
