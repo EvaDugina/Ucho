@@ -517,13 +517,16 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
 
     async def asset(request):
         name = request.path.lstrip("/") or "index.html"
-        if name == "start-mirror.png":
-            return web.FileResponse(STATIC.parents[1] / "assets" / name)
+        # Старые чаты по-прежнему ссылаются на фотографию с подписью.
+        if name in {"start-mirror.webp", "start-mirror.png"}:
+            mime = "image/webp" if name.endswith(".webp") else "image/png"
+            return web.FileResponse(STATIC.parents[1] / "assets" / name, headers={"Content-Type": mime})
         return web.FileResponse(STATIC / name)
 
     async def headers(request, response):
         response.headers.update({
-            "Cache-Control": "no-store", "Referrer-Policy": "strict-origin-when-cross-origin",
+            "Cache-Control": "private, max-age=86400" if request.path == "/start-mirror.webp" else "no-store",
+            "Referrer-Policy": "strict-origin-when-cross-origin",
             "X-Content-Type-Options": "nosniff",
             "Content-Security-Policy": "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; "
             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
@@ -531,7 +534,8 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
     app.on_response_prepare.append(headers)
     for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js", "lisa-gothic.woff",
                  "controls.js", "guide.js", "articles.js", "help.js", "parameters.js", "studio.css", "guide.css",
-                 "prompt-map.js", "prompt-map.css", "place.js", "books.js", "books.css", "start-mirror.png", "icons.svg"):
+                 "prompt-map.js", "prompt-map.css", "place.js", "books.js", "books.css", "icons.svg",
+                 "start-mirror.png", "start-mirror.webp"):
         app.router.add_get("/" + name, asset)
     app.router.add_static("/leaflet/", STATIC / "leaflet")
     if studio.single:

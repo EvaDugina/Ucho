@@ -17,7 +17,7 @@ from aiogram.types import Message, Update, User
 
 from .. import model_context, request_runtime, session, userctx, vault
 from ..config import TELEGRAM_BOT_TOKEN
-from ..services import apples
+from ..services import apples, start_mirror
 from .generation import Experiment
 from .settings import DEFAULT_MODEL
 
@@ -67,26 +67,25 @@ class LocalTransport(BaseSession):
             return True
         if name in {"setMyCommands", "editMessageText"}:
             return True
-        if name not in {"sendMessage", "sendPhoto"} or method.chat_id != chat.uid:
+        if name not in {"sendMessage", "sendSticker"} or method.chat_id != chat.uid:
             raise ValueError("Этот метод недоступен локальному чату.")
         number = chat.allocate()
-        text = method.caption if name == "sendPhoto" else method.text
-        if method.parse_mode == "HTML":
+        text = method.text if name == "sendMessage" else ""
+        if name == "sendMessage" and method.parse_mode == "HTML":
             text = html.unescape(re.sub(r"</?(?:i|code)>", "", text))
         if turn["input"].split(maxsplit=1)[0].split("@")[0].lower() == "/help" and "/ask" in text:
             text += "\n\n/dnevnik — " + DIARY_COMMAND
         message = chat.message(number, text)
-        if getattr(method, "disable_notification", None) is True:
+        if name == "sendMessage" and method.disable_notification is True:
             request = request_runtime.current()
             if request and request.waiting and request.waiting.message_id is None:
                 chat.show_waiting(turn["id"], number, text, method.entities)
             return message
         output = {"id": number, "text": text}
-        entities = method.caption_entities if name == "sendPhoto" else method.entities
-        if any(entity.type == "pre" for entity in entities or ()):
+        if name == "sendSticker":
+            output["sticker"] = "/" + start_mirror.LOCAL_FILE.name
+        elif any(entity.type == "pre" for entity in method.entities or ()):
             output["preformatted"] = True
-        if name == "sendPhoto":
-            output["photo"] = "/start-mirror.png"
         if method.reply_markup:
             output["buttons"] = variant_buttons(active.edition) if turn.get("disposition") in apples.MOODS else [
                 {"label": b.text, "value": b.callback_data}

@@ -305,6 +305,16 @@ function renderTurn(turn, waiting) {
       element("small", "status", "Ответ прерван"));
   }
   for (const message of turn.messages) {
+    if (message.sticker) {
+      const sticker = element("img", "mirror-sticker");
+      sticker.alt = "Зеркальце Лизы";
+      sticker.width = 196;
+      sticker.height = 147;
+      sticker.onerror = () => sticker.remove();
+      sticker.src = message.sticker;
+      node.append(sticker);
+      continue;
+    }
     const answer = element("div", message.preformatted ? "answer poem" : "answer");
     if (message.photo) {
       const photo = element("img");

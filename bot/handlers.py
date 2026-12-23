@@ -8,14 +8,12 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from pathlib import Path
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     CallbackQuery,
-    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     KeyboardButton,
@@ -46,6 +44,7 @@ from .services import (
     note_service,
     session_messages,
     start_caption,
+    start_mirror,
     telegram_books,
     telegram_voices,
     voice_service,
@@ -220,15 +219,14 @@ async def cmd_start(message: Message) -> None:
         await set_owner_commands(message.bot)
     except Exception:
         log.exception("failed to set commands after /start")
+    request_runtime.check()
+    mirror = await start_mirror.send(message.bot, message.chat.id)
+    request_runtime.check()
     number, caption = start_caption.choose(message.bot.id)
-    await message.answer_photo(
-        photo=FSInputFile(Path(__file__).parent / "assets" / "start-mirror.png"),
-        has_spoiler=True,
-        caption=caption,
-        parse_mode=None,
-        caption_entities=[session_messages.pre_entity(caption)],
-    )
+    await message.answer(caption, parse_mode=None, entities=[session_messages.pre_entity(caption)])
     start_caption.remember(message.bot.id, number)
+    if mirror:
+        await start_mirror.send(message.bot, message.chat.id, mirror)
 
 
 @router.message(Command("help"))

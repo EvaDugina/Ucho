@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.methods import DeleteMessage, EditMessageText, SendLocation, SendMessage
+from aiogram.methods import DeleteMessage, EditMessageText, GetStickerSet, SendLocation, SendMessage
 from aiogram.types import Message, ReplyKeyboardRemove, Update
 
 from bot import (
@@ -28,6 +28,7 @@ from bot import (
 from bot.services import (
     conversation_service,
     louvre,
+    start_mirror,
     telegram_books,
     telegram_voices,
     voice_service,
@@ -45,6 +46,10 @@ async def rig(as_user, monkeypatch):
 
     async def transport(bot, method, **kwargs):
         calls.append(method)
+        if isinstance(method, GetStickerSet):
+            return SimpleNamespace(stickers=[
+                SimpleNamespace(file_id="mirror", file_unique_id=start_mirror.MIRROR_ID),
+            ])
         if isinstance(method, (SendMessage, EditMessageText)):
             return Message.model_validate({
                 "message_id": next(ids), "date": 10,
