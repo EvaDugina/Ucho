@@ -23,6 +23,7 @@ class Request:
     bot_id: int
     id: str
     raw_event_id: str | None = None
+    expired_menu_id: int | None = None
     prepared: dict = field(default_factory=dict)
     superseded: bool = False
     task: asyncio.Task | None = None
@@ -109,6 +110,10 @@ async def _execute(request: Request, work: Callable[[], Awaitable], gate: asynci
     try:
         if gate is not None:
             await gate.wait()
+        if request.expired_menu_id:
+            from .services.telegram_voices import remove_buttons
+
+            await remove_buttons(request.bot, request.uid, request.expired_menu_id)
         check()
         await work()
         check()
@@ -174,6 +179,7 @@ async def run(
         # Проверка и захват права на вариант атомарны относительно приёма нового текста.
         if guard is not None and (previous is not None or not guard()):
             return False
+        expired_menu = record["latest"].get("context_menu")
         if resume:
             if previous is not None and previous.task is not None and not previous.task.done():
                 return False
@@ -195,7 +201,7 @@ async def run(
                 active_session.pending_voice = None
                 active_session.queued_answer = None
                 session.persist_required()
-        request = Request(bot, uid, bot.id, request_id)
+        request = Request(bot, uid, bot.id, request_id, expired_menu_id=expired_menu)
         if resume:
             request.raw_event_id = record["latest"].get("raw_event_id")
         _active[key] = request

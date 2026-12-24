@@ -19,9 +19,7 @@ from bot.services import start_caption
 def test_exact_command_list_and_removed_handlers_absent():
     assert [item.command for item in commands.BOT_COMMANDS] == [
         "liza",
-        "telo",
         "poem",
-        "mylouvre",
         "pebble",
     ]
     for name in (
@@ -145,7 +143,7 @@ async def test_pebble_sends_only_text(dispatcher, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_telo_only_sends_miniatures_to_private_owner(dispatcher, as_user, monkeypatch):
+async def test_retired_telo_never_sends_miniatures(dispatcher, as_user, monkeypatch):
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
     example = "Белый налив."
     generate = AsyncMock(side_effect=[example, LLMError("generation failed")])
@@ -166,16 +164,10 @@ async def test_telo_only_sends_miniatures_to_private_owner(dispatcher, as_user, 
     request.assert_not_awaited()
 
     await command(as_user, "private", as_user, 3)
-    generate.assert_awaited_once_with([])
-    assert request.await_count == 3  # временная реплика, удаление, ответ
+    generate.assert_not_awaited()
     reply = request.await_args.args[1]
-    assert isinstance(reply, SendMessage) and reply.text == example and reply.chat_id == as_user
-    path = userctx.user_root() / "_diary_delivery.json"
-    before = path.read_bytes()
-    await command(as_user, "private", as_user, 4)
-    generate.assert_awaited_with([example])
-    assert request.await_args.args[1].text == LLMError("generation failed").user_message
-    assert path.read_bytes() == before
+    assert isinstance(reply, SendMessage) and "Не знаю такой команды" in reply.text and reply.chat_id == as_user
+    assert not (userctx.user_root() / "_diary_delivery.json").exists()
     assert list(vault.sessions_dir().iterdir()) == []
 
 

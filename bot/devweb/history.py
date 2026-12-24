@@ -204,7 +204,9 @@ class History:
                     if turn.get("disposition") in apples.MOODS:
                         turn["dispositionName"] = apples.MOODS[turn["disposition"]][0]
                     for message in turn["messages"]:
-                        if (message["id"] in menus and turn.get("disposition") in apples.MOODS
+                        if message["id"] in menus and message.get("contextMenu") and message.get("buttons"):
+                            chat.menus[message["id"]] = menus[message["id"]]
+                        elif (message["id"] in menus and turn.get("disposition") in apples.MOODS
                                 and any(b.get("value") == apples.ANOTHER for b in message.get("buttons", []))):
                             chat.menus[message["id"]] = menus[message["id"]]
                             message["buttons"] = variant_buttons(drafts.edition)
@@ -218,8 +220,11 @@ class History:
                     yield chat
                     continue
                 callback = (state.get("retry") or {}).get("update", {}).get("callback_query")
-                if callback and (callback.get("data") not in apples.VARIANTS
-                                 or callback.get("message", {}).get("message_id") not in chat.menus):
+                # Меню выбора уже закрыто. После ошибки модели повторяем сохранённый вход.
+                context_retry = (callback and callback.get("data") in apples.CONTEXTS
+                                 and "context" in chat.turns[-1])
+                if callback and not context_retry and (callback.get("data") not in apples.VARIANTS
+                        or callback.get("message", {}).get("message_id") not in chat.menus):
                     chat.turns[-1].pop("retryable", None)
                     yield chat
                     continue
@@ -241,7 +246,6 @@ class History:
                     continue
                 old = Experiment(chat, turn, settings, turn["mask"],
                                  mirror=retry["mirror"])
-                old.point = getattr(drafts, "point", None)
                 old.retry_prepared, old.saved_mood = retry["prepared"], retry["mood"]
                 chat.last_failure = update, old
             yield chat

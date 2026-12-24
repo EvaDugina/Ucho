@@ -6,7 +6,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import ErrorEvent
 
 from . import backup, llm, recovery, request_runtime, session, session_log, userctx, vault
-from .apple_telegram import restore_reaction, router
+from .apple_telegram import restore_entry, restore_reaction, router
 from .commands import setup_commands
 from .config import (
     BACKGROUND_JOBS_ENABLED,
@@ -105,6 +105,9 @@ async def run_bot(bot: Bot) -> None:
                     bot, OWNER_TELEGRAM_ID, record["latest"]["id"],
                     lambda: restore_reaction(bot), resume=True,
                 )
+        else:
+            with request_runtime.defer():
+                await restore_entry(bot)
     else:
         log.info("startup recovery disabled by config")
     scheduler = start_scheduler(bot) if BACKGROUND_JOBS_ENABLED or BACKUP_ENABLED else None

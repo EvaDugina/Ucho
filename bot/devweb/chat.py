@@ -92,6 +92,8 @@ class LocalTransport(BaseSession):
                 {"label": b.text, "value": b.callback_data}
                 for row in method.reply_markup.inline_keyboard for b in row
             ]
+            if any(item["value"] in apples.CONTEXTS for item in output["buttons"]):
+                output["contextMenu"] = True
             chat.menus[number] = (active.mask, turn["model"])
         turn["messages"].append(output)
         chat.last_at = now_ms()
@@ -279,7 +281,6 @@ class Chat:
         turn.pop("partial", None)
         snapshot = SimpleNamespace(edition=old.edition, revision=old.revision)
         active = Experiment(self, turn, snapshot, old.mask, mirror=old.mirror)
-        active.point = old.point
         active.is_retry = True
         active.retry_prepared = old.retry_prepared
         active.saved_mood = old.saved_mood

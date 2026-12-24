@@ -1,4 +1,4 @@
-"""Текущая погода сада. Недоступность прогноза не мешает сочинить миниатюру."""
+"""Погодные условия Сада. Отсутствие сводки не мешает дневниковой записи."""
 from __future__ import annotations
 
 import logging
@@ -50,7 +50,7 @@ class Current(BaseModel):
         }
 
 
-async def _fetch(point: louvre.Point) -> dict:
+async def _fetch(point: louvre.City) -> dict:
     params = {
         "latitude": f"{point.latitude:.2f}", "longitude": f"{point.longitude:.2f}",
         "current": "temperature_2m,apparent_temperature,precipitation,wind_speed_10m,weather_code,is_day",
@@ -64,9 +64,9 @@ async def _fetch(point: louvre.Point) -> dict:
             return await response.json()
 
 
-async def current(point: louvre.Point | None = None) -> dict | None:
+async def current() -> dict | None:
     try:
-        result = await _fetch(point or louvre.garden())
+        result = await _fetch(louvre.CITY)
         if any(result["current_units"][name] != unit for name, unit in UNITS.items()):
             raise ValueError("Неожиданные единицы измерения")
         return Current.model_validate(result["current"]).for_miniature()
@@ -74,15 +74,3 @@ async def current(point: louvre.Point | None = None) -> dict | None:
         # Ошибка клиента может содержать URL с местом сада.
         log.warning("Погода сада недоступна")
         return None
-
-
-async def conditions(point: louvre.Point) -> dict | None:
-    weather = await current(point)
-    if weather is None:
-        return None
-    month = datetime.fromisoformat(weather["local_time"]).month
-    # Календарный сезон по местной дате. В модель не уходит даже полушарие.
-    index = (month % 12) // 3
-    if point.latitude < 0:
-        index = (index + 2) % 4
-    return {**weather, "season": ("зима", "весна", "лето", "осень")[index]}

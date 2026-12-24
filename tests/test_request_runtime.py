@@ -11,8 +11,8 @@ import pytest
 import pytest_asyncio
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.methods import DeleteMessage, EditMessageText, SendLocation, SendMessage
-from aiogram.types import Message, ReplyKeyboardRemove, Update
+from aiogram.methods import DeleteMessage, EditMessageText, SendMessage
+from aiogram.types import Message, Update
 
 from bot import (
     config,
@@ -27,7 +27,6 @@ from bot import (
 )
 from bot.services import (
     conversation_service,
-    louvre,
     telegram_books,
     telegram_voices,
     voice_service,
@@ -206,7 +205,7 @@ async def test_new_text_suppresses_late_result_and_keeps_both_raw(rig, monkeypat
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("command", ["/help", "/start", "/pebble", "/ask", "/leta", "/mylouvre", "/whereismylouvre"])
+@pytest.mark.parametrize("command", ["/help", "/start", "/pebble", "/ask", "/leta"])
 async def test_simple_command_cancels_and_prevents_recovery(rig, monkeypatch, command):
     started = asyncio.Event()
 
@@ -227,80 +226,24 @@ async def test_simple_command_cancels_and_prevents_recovery(rig, monkeypatch, co
 
 
 @pytest.mark.asyncio
-async def test_louvre_owner_private_selection_map_restart_and_leta(rig, monkeypatch, weather_http, caplog):
+async def test_location_is_rejected_even_with_previous_selection_window(rig, caplog, weather_http):
     caplog.set_level("INFO")
-    monkeypatch.setattr(handlers, "LETA_CHAT_PURGE_DELAY_SECONDS", 0)
-    first = {"latitude": 57.123456, "longitude": 38.987654}
-    second = {"latitude": -34.610123, "longitude": -58.372345}
+    point = {"latitude": 57.123456, "longitude": 38.987654}
     path = userctx.user_root() / "_louvre.json"
-    for item in ("/mylouvre", {"location": first}, "/whereismylouvre"):
-        await rig.feed(item, sender=rig.uid + 1)
-        await rig.feed(item, group=True)
+    path.write_text("старый файл")
+    state = request_runtime.load_state()
+    request_runtime.bot_state(state, 1)["latest"] = {"id": "message:1", "louvre_until": 9999999999}
+    request_runtime.save_state(state)
+    await rig.feed({"location": point}, sender=rig.uid + 1)
+    await rig.feed({"location": point}, group=True)
     assert not rig.calls
-    await rig.feed("/whereismylouvre", 1)
-    pin = rig.calls[-1]
-    assert isinstance(pin, SendLocation) and (pin.latitude, pin.longitude) == (59.94, 30.31)
-    assert not path.exists()
-    await rig.feed("/mylouvre", 2)
-    keyboard = rig.calls[-1].reply_markup
-    assert keyboard.one_time_keyboard and keyboard.keyboard[0][0].request_location
-    await rig.feed({"location": first}, 3)
-    assert rig.calls[-1].text == "Теперь мой сад здесь"
-    assert isinstance(rig.calls[-1].reply_markup, ReplyKeyboardRemove)
-    assert json.loads(path.read_text()) == first
-    await request_runtime.shutdown()
-    await rig.feed({"location": first}, 3)
-    assert len(rig.calls) == 3
-    await rig.feed({"location": second}, 4)
-    await rig.feed("/whereismylouvre", 5)
-    pin = rig.calls[-1]
-    assert (pin.latitude, pin.longitude) == tuple(first.values())
-    await rig.feed("/mylouvre", 6)
-    await rig.feed({"location": second}, 7)
-    assert json.loads(path.read_text()) == second
-    assert not list(session_log.iter_events())
-    assert all(str(value) not in caplog.text + str(request_runtime.load_state()) for value in first.values())
-    await rig.feed(f"/leta УДАЛИТЬ {rig.uid}", 8)
-    assert not path.exists() and louvre.garden() == louvre.PETERSBURG
+    for n, item in enumerate([{"location": point}, {"location": {**point, "live_period": 600}},
+                              {"location": point, "venue": {"location": point, "title": "Дом", "address": "Сад"}}], 2):
+        await rig.feed(item, n)
+        assert rig.calls[-1].text == "Я принимаю только текст."
+    assert path.read_text() == "старый файл" and not session_log.iter_events()
+    assert all(str(value) not in caplog.text + str(request_runtime.load_state()) for value in point.values())
     weather_http.get.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_louvre_keeps_previous_point_when_storage_fails(rig, monkeypatch):
-    path = userctx.user_root() / "_louvre.json"
-    previous = {"latitude": 58.5, "longitude": 31.5}
-    path.write_text(json.dumps(previous))
-    await rig.feed("/mylouvre", 1)
-
-    def fail(*args):
-        raise OSError("Нет места")
-
-    monkeypatch.setattr(louvre, "atomic_write_json", fail)
-    await rig.feed({"location": {"latitude": 22.5, "longitude": 33.5}}, 2)
-    assert "Не смогла сохранить" in rig.calls[-1].text
-    assert json.loads(path.read_text()) == previous
-    assert "louvre_until" not in request_runtime.bot_state(request_runtime.load_state(), 1)["latest"]
-
-
-@pytest.mark.asyncio
-async def test_louvre_declines_unsolicited_late_live_and_stale_locations(rig, monkeypatch):
-    point = {"latitude": 56.777, "longitude": 30.111}
-    monkeypatch.setattr(louvre, "time", lambda: 1000)
-    await rig.feed({"location": point}, 1)
-    assert "/mylouvre" in rig.calls[-1].text
-    await rig.feed("/mylouvre", 3)
-    await rig.feed({"location": point}, 2)
-    await rig.feed({"location": {**point, "live_period": 600}}, 4)
-    await rig.feed({"location": point, "venue": {"location": point, "title": "Дом", "address": "Сад"}}, 5)
-    assert rig.calls[-1].text == "Я принимаю только текст."
-    monkeypatch.setattr(louvre, "time", lambda: 1600)
-    await rig.feed({"location": point}, 6)
-    assert "/mylouvre" in rig.calls[-1].text
-    await rig.feed("/mylouvre", 7)
-    await rig.feed("/pebble", 8)
-    await rig.feed({"location": point}, 9)
-    assert not (userctx.user_root() / "_louvre.json").exists()
-    assert not list(session_log.iter_events())
 
 
 @pytest.mark.asyncio
@@ -428,7 +371,6 @@ async def _turn():
 @pytest.mark.parametrize("command,target,name", [
     ("/ask work", handlers, "ask_next"),
     ("/mirror", handlers.diary_delivery.diary, "mirror"),
-    ("/telo", handlers.diary_delivery, "margin"),
 ])
 async def test_all_generation_commands_show_waiting_and_allow_cancellation(rig, monkeypatch, command, target, name):
     started = asyncio.Event()

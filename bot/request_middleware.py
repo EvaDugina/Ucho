@@ -31,8 +31,7 @@ class RequestMiddleware(BaseMiddleware):
 
                 def guard():
                     return True
-        # Точка завершает /mylouvre. Незапрошенная точка не должна отменять генерацию.
-        if name in {"unknown_command", "unavailable_action", "on_louvre_location"}:
+        if name in {"unknown_command", "unavailable_action"}:
             return await handler(event, data)
         prepare = None
         if isinstance(event, Message):

@@ -72,7 +72,7 @@ export function inspectorStep(step) {
   }
   if (step.input != null) {
     const input = details("Данные запроса",pre(step.input));
-    if (step.task === "miniature" && step.system?.includes("garden_weather")) {
+    if (step.task === "weather" || (step.task === "miniature" && step.system?.includes("garden_weather"))) {
       const source = el("a", "link", "Open-Meteo");
       const license = el("a", "link", "CC BY 4.0");
       source.href = "https://open-meteo.com/";

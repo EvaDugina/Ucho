@@ -1,7 +1,6 @@
 import {setupGuide} from "./guide.js";
 import {info} from "./help.js";
 import {ui, update, modal, close, note, button, row, manualMask} from "./controls.js";
-import {choosePlace} from "./place.js";
 import {page} from "./studio.js";
 import {actions, forgetArena} from "./lab.js";
 import {setupEditor} from "./editor.js";
@@ -331,6 +330,11 @@ function renderTurn(turn, waiting) {
     }
     if (message.buttons) {
       const menu = element("div", "menu-buttons");
+      if (message.contextMenu) {
+        menu.classList.add("context-menu");
+        menu.setAttribute("role", "group");
+        menu.setAttribute("aria-label", "Контекст записи Лизы");
+      }
       const moods = turn.dispositionName && element("div", "mood-buttons");
       if (moods) {
         moods.setAttribute("role", "group");
@@ -354,6 +358,18 @@ function renderTurn(turn, waiting) {
         menu.append(element("small", "", "Лиза сама выберет другую маску"), moods);
       }
       node.append(menu);
+      if (message.contextMenu) {
+        const credit = element("small", "weather-credit", "Погода · ");
+        for (const [name,url] of [["Open-Meteo","https://open-meteo.com/"],
+          ["CC BY 4.0","https://creativecommons.org/licenses/by/4.0/"]]) {
+          const link = element("a", "", name);
+          link.href = url;
+          link.target = "_blank";
+          link.rel = "noreferrer";
+          credit.append(link);
+        }
+        node.append(credit);
+      }
     }
   }
   const preview = element("div", "preview", turn.preview);
@@ -375,12 +391,6 @@ function renderTurn(turn, waiting) {
 }
 async function submit(button) {
   if (sending || (!button && !$("input").value.trim())) return;
-  if (!button && $("input").value.trim().toLowerCase() === "/mylouvre") {
-    $("input").value = "";
-    inputs();
-    storeDraft();
-    return choosePlace().catch(err => notice(err.message));
-  }
   const model = $("model").value;
   const mask = $("mask").disabled ? null : $("mask").value || null;
   const original = $("input").value;
@@ -427,10 +437,6 @@ async function submit(button) {
   } finally { $("diary-status").hidden=true; sending = false; inputs(); }
 }
 function pickCommand(cmd, send) {
-  if (cmd === "/mylouvre") {
-    hideCommands();
-    return choosePlace().catch(err => notice(err.message));
-  }
   $("input").value = cmd;
   hideCommands();
   inputs();

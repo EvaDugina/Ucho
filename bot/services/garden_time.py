@@ -1,34 +1,44 @@
-"""Местный день Сада. Координаты нужны только для поиска по встроенной карте."""
+"""Местное время и свет в Саду не зависят от доступности погодной сводки."""
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
-from tzfpy import get_tz
+from astral import Observer
+from astral.sun import elevation
 
-if TYPE_CHECKING:
-    from .louvre import Point
+from . import louvre
 
 PARTS = ("ночь", "утро", "день", "вечер")
+MONTHS = ("январь", "февраль", "март", "апрель", "май", "июнь",
+          "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь")
 
 
-def at_point(point: Point, instant: datetime | None = None) -> str:
-    # Часовой пояс учитывает переходы на летнее время. Свет за окном может
-    # расходиться с местными часами, особенно во время белых ночей.
-    zone = ZoneInfo(get_tz(point.longitude, point.latitude))
-    local = (instant or datetime.now(UTC)).astimezone(zone)
-    return PARTS[local.hour // 6]
+def local_time(instant: datetime | None = None) -> datetime:
+    return (instant or datetime.now(UTC)).astimezone(ZoneInfo(louvre.CITY.timezone))
 
 
 def current() -> str:
-    from . import louvre
+    return PARTS[local_time().hour // 6]
 
-    try:
-        return at_point(louvre.garden())
-    except (OSError, ValueError, KeyError):
-        # Повреждённая точка не должна помешать записи исходного сообщения.
-        return at_point(louvre.PETERSBURG)
+
+def snapshot(instant: datetime | None = None) -> dict:
+    city = louvre.CITY
+    local = local_time(instant)
+    season = (local.month % 12) // 3
+    if city.latitude < 0:
+        season = (season + 2) % 4
+    # До конца гражданских сумерек детали Сада ещё различимы.
+    sun = elevation(Observer(city.latitude, city.longitude), local, with_refraction=False)
+    return {
+        "day_part": PARTS[local.hour // 6],
+        "time": {
+            "season": ("зима", "весна", "лето", "осень")[season],
+            "month": MONTHS[local.month - 1], "day": local.day,
+            "hour": local.hour, "minute": local.minute,
+            "light": "светло" if sun >= -6 else "темно",
+        },
+    }
 
 
 def from_weather(weather: dict | None) -> str | None:

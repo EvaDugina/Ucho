@@ -90,7 +90,6 @@ class Experiment:
         self.exhibit = None
         self.apple_mode = None
         self.apple_sections = None
-        self.point = getattr(drafts, "point", None)
 
     def before_analysis(self, context):
         # Для другого состава запроса возвращаем только изменяемую часть снимка

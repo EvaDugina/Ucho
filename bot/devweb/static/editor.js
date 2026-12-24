@@ -95,11 +95,15 @@ export function setupEditor(close) {
   $("save").after(button("Предпросмотр", async () => {
     const data = edition(catalog);
     data.prompts[path] = promptText.value;
+    if (path === "apples/place.md") {
+      modal(catalog.labels[path], note("Для «Места» и «Всё» на обоих шагах записи."), pre({place: promptText.value.trim()}));
+      return;
+    }
     const key = Object.keys(data.masks).find(k => path === "masks/lisa-" + k + ".md");
     if (key) maskText(data, key, promptText.value);
     if (catalog.dispositions || (["Запись", "/ask"].includes(group) && (!step || ["ask", "reaction"].includes(step)))) {
       const selected = Object.entries(catalog.dispositions || {}).find(([,m])=>m.path===path)?.[0];
-      const mode = catalog.dispositions ? catalog.groups[group][0] : "reaction";
+      const mode = catalog.dispositions ? (step || catalog.groups[group][0]) : "reaction";
       await preview(data, key || "apples", mode, path===catalog.chooser ? "choose" : selected);
     } else {
       modal("Промпт шага", pre(data.prompts[path]));

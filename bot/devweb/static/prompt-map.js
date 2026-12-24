@@ -8,11 +8,13 @@ const groups = [
   ]]
 ];
 
-const scenarios = {reaction:"Реакция", free:"/liza", weather:"/telo", poem:"/poem", service:"Без модели"};
-function scenario(key, config) {
+const scenarios = {reaction:"Реакция", liza:"/liza", poem:"/poem", service:"Без модели"};
+function scenario(key, config, choice) {
+  const sources = key === "liza" ? ui.data.contexts[choice][1] : [];
+  const mode = key === "liza" ? (sources.includes("weather") ? "weather" : "free") : key;
   if (key === "service") return {
     intro:"Служебные действия",
-    local:[["/mylouvre","Место Сада для местного времени и погоды."],["/pebble","Бросить камень. Ответ Лизы — «Больно.»"],
+    local:[["/pebble","Бросить камень. Ответ Лизы — «Больно.»"],
       ["/start","Зеркальце с миниатюрой «Ещё одна страница»."]],
     foot:"Эти команды работают без обращения к модели."
   };
@@ -27,25 +29,30 @@ function scenario(key, config) {
     options.speech && config.speech_enabled && ["Речевые привычки","Только заполненные поля"],
     config.prompts["apples/language.md"] && ["Язык и пунктуация","Общее правило для всех масок"],
     ["Формат ответа","Обычно одно предложение, иногда два, редко три"],
-    mood, ["Задача",ui.data.steps[key][0]],
+    mood, ["Задача",ui.data.steps[mode][0]],
     key==="reaction" && options.examples && config.examples.length>0 && ["Дополнительные примеры"],
     [ui.data.labels["apples/examples.txt"],"По абзацу на пример"],
     ["Избранные эталоны","Подборка для маски из текущей версии"]];
   const part = ["Часть суток в Саду","Утро, день, вечер или ночь. Без даты и часов."];
-  const data = {reaction:[part,["Текущая запись","Только одно сообщение"]],
-    free:[part], poem:[part],
-    weather:[part,["Время года"],["Погода","Температура, осадки, ветер и освещение"]]};
+  const fields = {
+    time:["Время в Венеции","Сезон, месяц, число, часы, минуты, часть суток и освещённость"],
+    weather:["Погода","Условия, температура, как ощущается, осадки и ветер"],
+    place:["Место","Венеция глазами Лизы · текст из редактора"]
+  };
+  const data = {reaction:[part,["Текущая запись","Только одно сообщение"]], poem:[part],
+    liza:sources.length ? sources.map(source=>fields[source]) : [["Пустой объект {}","Нет сведений об окружении"]]};
   return {
     intro:"Лиза выбирает настроение для первой записи и по кнопке «Ещё вариант». Кнопка конкретной маски сразу запускает написание.",
     steps:[{name:"Выбор настроения",when:"Только при автовыборе",data:data[key],
       system:[["Промпт выбора"],["Режим"],["Доступные маски","Названия, подсказки и теги. «Ещё вариант» исключает предыдущую маску."]],
       result:"Идентификатор маски Лизы"},
-      {name:ui.data.steps[key][0],when:"При любом выборе",system,data:data[key],
+      {name:ui.data.steps[mode][0],when:"При любом выборе",system,data:data[key],
       result:key==="poem" ? "Визуальная миниатюра и настроение Лизы к концу работы" :
         config.mood_set==="diary" ? "Настроение и текст одним абзацем" : "Запись одним абзацем и настроение Лизы к концу записи"}],
     foot:key==="reaction" ? "Даже на прямой вопрос Лиза откликается записью о себе без обращения к читателю." :
       key==="poem" ? "Тему Лиза выбирает сама. В Telegram доступна только кнопка «Ещё», в студии можно выбрать маску." :
-      key==="weather" ? "Координаты точки в запрос не входят." : "Вводить текст не нужно."
+      sources.includes("weather") ? "Если сводки нет, Лиза получает остальные данные и пишет свободную запись. Варианты сохраняют этот набор." :
+      "Координаты в запрос не входят. Все варианты одной записи получают одинаковые данные."
   };
 }
 
@@ -137,7 +144,10 @@ export function promptMap(config, changed, saveButton, info) {
     }
   }
   mask.onchange=showPrompt;
-  options.append(summary);
+  const choice = select(Object.fromEntries(Object.entries(ui.data.contexts).map(([id,[label]])=>[id,label])), "liza:none");
+  choice.setAttribute("aria-label","Контекст записи Лизы");
+  choice.onchange = draw;
+  options.append(choice,summary);
   tabs.setAttribute("role","group");
   tabs.setAttribute("aria-label","Сценарий");
   for (const [id, label] of Object.entries(scenarios)) {
@@ -166,7 +176,8 @@ export function promptMap(config, changed, saveButton, info) {
       }
       showPrompt();
     }
-    const view = scenario(key, config);
+    choice.hidden = key !== "liza";
+    const view = scenario(key, config, choice.value);
     for (const tab of tabs.children) tab.setAttribute("aria-pressed",String(tab.dataset.scenario === key));
     intro.textContent = view.intro;
     foot.textContent = view.foot;

@@ -14,10 +14,9 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from .. import apple_telegram, handlers, llm, request_runtime, userctx
-from ..atomic import atomic_write_json
 from ..commands import BOT_COMMANDS, STUDIO_COMMANDS
 from ..config import DOMAINS, LLM_API_KEY, LLM_PROVIDER_NAME
-from ..services import apples, garden_weather, louvre
+from ..services import apples
 from ..services.session_messages import DOMAIN_LABELS
 from . import books
 from .chat import DIARY_COMMAND, RETENTION_MS, Chat, now_ms
@@ -133,14 +132,6 @@ class Studio:
                          {item.command: item.description for item in STUDIO_COMMANDS} | {"dnevnik": DIARY_COMMAND}),
         })
 
-    async def place(self, request):
-        if request.method == "PUT":
-            point = louvre.Point.model_validate(await body(request))
-            atomic_write_json(self.drafts.location, point.model_dump())
-        else:
-            point = self.drafts.point()
-        return web.json_response({"point": point.model_dump(), "weather": await garden_weather.conditions(point)})
-
     def list_chats(self, query=""):
         cutoff = now_ms() - RETENTION_MS
         query = query.strip().casefold()
@@ -228,12 +219,18 @@ class Studio:
         chat = self.chat(request)
         if self.single and "menu" in data:
             menu, value = data["menu"], data.get("value")
-            if (not isinstance(value, str) or value not in self.drafts.edition.variants or type(menu) is not int
-                    or menu not in chat.menus or chat.tasks):
+            if not isinstance(value, str) or type(menu) is not int or menu not in chat.menus or chat.tasks:
                 raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
-            source = next(t for t in reversed(chat.turns) if any(m["id"] == menu for m in t["messages"]))
-            turn = chat.submit(self.dispatcher, self.drafts, source["input"], source["model"],
-                               apples.MASK, (menu, value))
+            source, message = next(((t, m) for t in reversed(chat.turns)
+                                    for m in t["messages"] if m["id"] == menu), (None, None))
+            if message is None:
+                raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
+            # Идентификатор сообщения и набор разрешённых кнопок проверяются вместе.
+            allowed = apples.CONTEXTS if message.get("contextMenu") else self.drafts.edition.variants
+            if value not in allowed or not any(b["value"] == value for b in message.get("buttons", ())):
+                raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
+            text = apples.CONTEXTS[value][0] if value in apples.CONTEXTS else source["input"]
+            turn = chat.submit(self.dispatcher, self.drafts, text, source["model"], apples.MASK, (menu, value))
             return web.json_response({"turn": turn["id"], "chat": chat.info()}, status=202)
         if "retry" in data:
             number = data["retry"]
@@ -533,19 +530,16 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
             "Cache-Control": "private, max-age=86400" if cached else "no-store",
             "Referrer-Policy": "strict-origin-when-cross-origin",
             "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'self'; img-src 'self' data: https://tile.openstreetmap.org; "
+            "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; "
             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     app.on_response_prepare.append(headers)
     for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js", "lisa-gothic.woff",
                  "controls.js", "guide.js", "articles.js", "help.js", "parameters.js", "studio.css", "guide.css",
-                 "prompt-map.js", "prompt-map.css", "place.js", "books.js", "books.css", "icons.svg",
+                 "prompt-map.js", "prompt-map.css", "books.js", "books.css", "icons.svg",
                  *MIRROR_IMAGES):
         app.router.add_get("/" + name, asset)
-    app.router.add_static("/leaflet/", STATIC / "leaflet")
-    if studio.single:
-        app.add_routes([web.get("/api/place", studio.place), web.put("/api/place", studio.place)])
-    else:
+    if not studio.single:
         app.add_routes([
             web.get("/api/chats/{cid}/diary", studio.diary), web.put("/api/chats/{cid}/diary", studio.diary),
             web.get("/api/chats/{cid}/diary/{number}/trace", studio.page_trace),

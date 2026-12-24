@@ -28,7 +28,7 @@ async def test_weather_is_local_and_coordinates_never_reach_llm(as_user, weather
     args, kwargs = weather_http.get.call_args
     assert args == ("https://api.open-meteo.com/v1/forecast",) and not kwargs["allow_redirects"]
     assert kwargs["params"] == {
-        "latitude": "-34.62", "longitude": "-58.37", "timezone": "auto",
+        "latitude": "45.44", "longitude": "12.33", "timezone": "auto",
         "current": "temperature_2m,apparent_temperature,precipitation,wind_speed_10m,weather_code,is_day",
         "temperature_unit": "celsius", "precipitation_unit": "mm", "wind_speed_unit": "ms",
     }
@@ -105,7 +105,7 @@ async def test_all_deliveries_use_weather_only_for_new_miniatures(as_user, monke
 
 
 @pytest.mark.asyncio
-async def test_invalid_saved_point_does_not_trigger_http(as_user, weather_http):
+async def test_invalid_saved_point_does_not_override_venice(as_user, weather_http):
     (userctx.user_root() / "_louvre.json").write_text('{"latitude": 200, "longitude": 20}')
-    assert await garden_weather.current() is None
-    weather_http.get.assert_not_called()
+    assert await garden_weather.current()
+    assert weather_http.get.call_args.kwargs["params"]["latitude"] == "45.44"

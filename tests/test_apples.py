@@ -3,6 +3,7 @@ import asyncio
 import itertools
 import json
 from copy import deepcopy
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -23,7 +24,6 @@ from bot.llm_schema import LisaEntry
 from bot.services import (
     apples,
     garden_time,
-    garden_weather,
     louvre,
     start_caption,
     waiting_messages,
@@ -322,6 +322,32 @@ def test_old_publication_and_draft_get_tags_once(tmp_path):
     assert json.loads(publication.read_text(encoding="utf-8")) == old
 
 
+def test_place_upgrade_preserves_original_versions_and_edits(tmp_path):
+    path = tmp_path / "trials.json"
+    drafts = AppleDrafts(path)
+    original = drafts.data
+    original["prompts"].pop(apples.PLACE_FILE)
+    original["prompts"]["apples/free.md"] = "Моя инструкция."
+    with drafts.db:
+        drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(original),))
+    drafts.db.close()
+    drafts = AppleDrafts(path)
+    assert drafts.revision == 2
+    assert [item["id"] for item in drafts.prompt_history(apples.PLACE_FILE)] == [2]
+    assert drafts.edition.prompts["apples/free.md"] == "Моя инструкция."
+    edited = drafts.data
+    edited["prompts"][apples.PLACE_FILE] = "Моя Венеция."
+    drafts.commit(edited)
+    drafts.db.close()
+    drafts = AppleDrafts(path)
+    try:
+        assert drafts.revision == 3 and drafts.edition.prompts[apples.PLACE_FILE] == "Моя Венеция."
+        assert [item["id"] for item in drafts.prompt_history(apples.PLACE_FILE)] == [3, 2]
+        assert json.loads(drafts.db.execute("SELECT data FROM versions WHERE id=1").fetchone()[0]) == original
+    finally:
+        drafts.db.close()
+
+
 def test_time_upgrade_keeps_custom_edits_and_old_report(tmp_path):
     path = tmp_path / "trials.json"
     drafts = AppleDrafts(path)
@@ -509,15 +535,13 @@ async def test_long_entry_retries_with_shorter_request(mode, kwargs, stub_comple
     assert "Напиши короче" in retry[0]["content"] and LONG_ENTRY["text"] not in str(retry)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("lat,month,expected", [(59, 12, "зима"), (-33, 12, "лето"),
-                                                 (30, 3, "весна"), (-30, 3, "осень")])
-async def test_local_season_and_privacy(weather_http, lat, month, expected):
-    weather_http.data["current"]["time"] = f"2026-{month:02d}-01T00:15"
-    w = await garden_weather.conditions(louvre.Point(latitude=lat, longitude=42.123456))
-    assert w["season"] == expected and w["local_time"].endswith("00:15")
-    assert weather_http.get.call_args.kwargs["params"]["longitude"] == "42.12"
-    assert "longitude" not in w and "latitude" not in w
+                                                (30, 3, "весна"), (-30, 3, "осень")])
+def test_local_season_and_privacy(monkeypatch, lat, month, expected):
+    monkeypatch.setattr(louvre, "CITY", louvre.City("Сад", lat, 42.123456, "UTC"))
+    data = garden_time.snapshot(datetime(2026, month, 1, 0, 15, tzinfo=UTC))
+    assert data["time"]["season"] == expected and data["time"]["minute"] == 15
+    assert "longitude" not in str(data) and "latitude" not in str(data)
 
 
 @pytest_asyncio.fixture
@@ -734,15 +758,22 @@ async def test_owner_single_reaction_stale_buttons_and_no_history(tg, stub_compl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("source", ["Увидела море.", "/liza", "/telo", "/poem"])
+@pytest.mark.parametrize("source", ["Увидела море.", "liza:none", "liza:all", "/poem"])
 async def test_another_keeps_input_and_previous_answers(tg, stub_completion, weather_http, source, monkeypatch):
     monkeypatch.setattr(garden_time, "current", lambda: "вечер")
     monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.2)
     model = AsyncMock(side_effect=[CHOSEN, REACTION, CHOSEN, {"mask": "artist"}, ENTRY])
     stub_completion(model)
-    await tg.feed(source)
+    if source in apples.CONTEXTS:
+        await tg.feed("/liza")
+        await tg.feed(source, tap=1000 + len(tg.calls))
+    else:
+        await tg.feed(source)
     initial = session_log.session_events(session.get().id)
-    assert initial[-1]["metadata"]["day_part"] == "вечер"
+    if source in apples.CONTEXTS:
+        assert initial[-1]["metadata"]["choice"] == source
+    else:
+        assert initial[-1]["metadata"]["day_part"] == "вечер"
     monkeypatch.setattr(garden_time, "current", lambda: "ночь")
     mid = 1000 + len(tg.calls)
     await tg.feed(apples.ANOTHER, tap=mid, uid=tg.uid+1)
@@ -750,7 +781,7 @@ async def test_another_keeps_input_and_previous_answers(tg, stub_completion, wea
     weather_http.response.status = 503
     await tg.feed(apples.ANOTHER, tap=mid)
     assert model.await_count == 5
-    mode = apples.COMMAND_MODES.get(source.removeprefix("/"), "reaction")
+    mode = initial[-1]["metadata"]["mode"]
     pool = {f.text: f.entities() for f in waiting_messages.catalog()[mode]}
     shown = [m for m in tg.calls if m.disable_notification is True]
     assert len(shown) == 2 and shown[0].text != shown[1].text
@@ -764,22 +795,26 @@ async def test_another_keeps_input_and_previous_answers(tg, stub_completion, wea
     assert events[-1]["metadata"]["variant_of"] == initial[-1]["event_id"]
     assert events[-1]["metadata"].get("answer_to") == initial[-1]["metadata"].get("answer_to")
     assert events[-1]["text"] == ENTRY["text"]
-    assert weather_http.get.call_count == int(source == "/telo")
+    assert weather_http.get.call_count == int(source == "liza:all")
     await tg.feed(apples.ANOTHER, tap=mid)
     assert model.await_count == 5 and session_log.session_events(session.get().id) == events
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("source,key", [
-    ("Увидела море.", "artist"), ("/liza", "plain"), ("/telo", "isolation"),
-    ("Фарфор", "gifts"), ("/liza", "holiday"), ("/telo", "shade"),
-    ("Передумала.", "spite"), ("/liza", "memory"), ("/telo", "at_once"),
+    ("Увидела море.", "artist"), ("liza:none", "plain"), ("liza:all", "isolation"),
+    ("Фарфор", "gifts"), ("liza:none", "holiday"), ("liza:all", "shade"),
+    ("Передумала.", "spite"), ("liza:none", "memory"), ("liza:all", "at_once"),
 ])
 async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completion, weather_http, source, key, monkeypatch):
     monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.4)
     model = AsyncMock(side_effect=[CHOSEN, REACTION, ENTRY, {"mask": "faith"}, REACTION])
     stub_completion(model)
-    await tg.feed(source)
+    if source in apples.CONTEXTS:
+        await tg.feed("/liza")
+        await tg.feed(source, tap=1000 + len(tg.calls))
+    else:
+        await tg.feed(source)
     initial = session_log.session_events(session.get().id)
     mid = 1000 + len(tg.calls)
     rows = tg.calls[-1].reply_markup.inline_keyboard
@@ -795,7 +830,7 @@ async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completi
     weather_http.response.status = 503
     await tg.feed(data, tap=mid)
     assert model.await_count == 3
-    mode = apples.COMMAND_MODES.get(source.removeprefix("/"), "reaction")
+    mode = initial[-1]["metadata"]["mode"]
     shown = [m.text for m in tg.calls if m.disable_notification is True]
     assert len(shown) == 2 and set(shown) <= {f.text for f in waiting_messages.catalog()[mode]}
     task, messages = model.await_args.args
@@ -811,34 +846,114 @@ async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completi
     assert model.await_count == 5
     assert f"{key} —" not in model.await_args_list[3].args[1][0]["content"]
     assert session_log.session_events(session.get().id)[-1]["metadata"]["variant_of"] == initial[-1]["event_id"]
-    assert weather_http.get.call_count == int(source == "/telo")
+    assert weather_http.get.call_count == int(source == "liza:all")
 
 
 @pytest.mark.asyncio
-async def test_telegram_weather_and_free(tg, stub_completion, weather_http, monkeypatch):
-    monkeypatch.setattr(garden_time, "at_point", lambda point: "ночь" if point == louvre.PETERSBURG else "день")
-    model = AsyncMock(side_effect=[CHOSEN, ENTRY, CHOSEN, ENTRY])
+@pytest.mark.parametrize("choice,fields", [
+    ("liza:none", set()), ("liza:weather", {"weather"}), ("liza:time", {"day_part", "time"}),
+    ("liza:place", {"place"}), ("liza:weather_time", {"weather", "day_part", "time"}),
+    ("liza:all", {"weather", "day_part", "time", "place"}),
+])
+async def test_liza_contexts(tg, stub_completion, weather_http, choice, fields):
+    model = AsyncMock(side_effect=[CHOSEN, ENTRY])
     stub_completion(model)
     await tg.feed("/liza")
-    assert json.loads(model.await_args.args[1][1]["content"]) == {"day_part": "ночь"}
-    assert tg.calls[-1].text == ENTRY["text"] and not weather_http.get.called
-    location = {"location": {"latitude": -33.44567, "longitude": 42.123456}}
-    await tg.feed(location)
-    assert louvre.garden() == louvre.PETERSBURG
-    await tg.feed("/mylouvre")
-    assert "https://open-meteo.com/" in tg.calls[-1].text and "CC BY 4.0" in tg.calls[-1].text
-    await tg.feed(location)
-    await tg.feed("/telo")
-    assert weather_http.get.call_args.kwargs["params"]["latitude"] == "-33.45"
-    for call in model.await_args_list[-2:]:
-        data = json.loads(call.args[1][1]["content"])
-        assert data["day_part"] == "день" and data["weather"]["season"] == "лето"
-        assert data["weather"]["light"] == "темно" and data["weather"]["temperature_c"] == -2.4
-        assert "is_day" not in data["weather"] and "local_time" not in data["weather"]
-    assert "42.123456" not in str(session_log.iter_events()) + str(model.await_args)
+    menu = tg.calls[-1]
+    assert "https://open-meteo.com/" in menu.text and "CC BY 4.0" in menu.text
+    assert [[b.text for b in row] for row in menu.reply_markup.inline_keyboard] == [
+        ["Без контекста"], ["Погода", "Время", "Место"], ["Погода + Время"], ["Всё"]]
+    mid = 1000 + len(tg.calls)
+    await tg.feed(choice, tap=mid, uid=tg.uid + 1)
+    await tg.feed("liza:unknown", tap=mid)
+    model.assert_not_called()
+    weather_http.get.assert_not_called()
+    await tg.feed(choice, tap=mid)
+    await tg.feed(choice, tap=mid)
+    assert model.await_count == 2 and tg.calls[-1].text == ENTRY["text"]
+    assert weather_http.get.call_count == int("weather" in fields)
+    first, second = [json.loads(call.args[1][1]["content"]) for call in model.await_args_list]
+    assert first == second == session_log.iter_events()[-1]["metadata"]["context"]
+    assert set(first) == fields
+    if "weather" in fields:
+        assert weather_http.get.call_args.kwargs["params"]["latitude"] == "45.44"
+        assert set(first["weather"]) == {"temperature_c", "feels_like_c", "condition", "precipitation_mm", "wind_m_s"}
+        assert first["weather"]["temperature_c"] == -2.4
+    if "time" in fields:
+        assert set(first["time"]) == {"season", "month", "day", "hour", "minute", "light"}
+    if "place" in fields:
+        assert "Венеции" in first["place"]
+    assert "45.44" not in str(session_log.iter_events()) + str(model.await_args)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice,remaining", [
+    ("liza:weather", set()), ("liza:weather_time", {"time", "day_part"}),
+    ("liza:all", {"time", "day_part", "place"}),
+])
+async def test_missing_weather_saves_actual_context(tg, stub_completion, weather_http, choice, remaining):
     weather_http.response.status = 503
-    await tg.feed("/telo")
-    assert model.await_count == 4 and "/liza" in tg.calls[-1].text
+    model = AsyncMock(side_effect=[CHOSEN, ENTRY, {"mask": "artist"}, ENTRY, ENTRY])
+    stub_completion(model)
+    await tg.feed("/liza")
+    await tg.feed(choice, tap=1000 + len(tg.calls))
+    weather_http.response.status = 200
+    await tg.feed(apples.ANOTHER, tap=1000 + len(tg.calls))
+    await tg.feed("apples:mood:faith", tap=1000 + len(tg.calls))
+    assert model.await_count == 5 and weather_http.get.call_count == 1
+    inputs = [json.loads(call.args[1][1]["content"]) for call in model.await_args_list]
+    assert set(inputs[0]) == remaining and inputs == [inputs[0]] * 5
+
+
+@pytest.mark.asyncio
+async def test_stale_menu_removed_commands_and_location(tg, stub_completion, weather_http):
+    model = AsyncMock()
+    stub_completion(model)
+    await tg.feed("/liza")
+    old = 1000 + len(tg.calls)
+    await tg.feed("/liza")
+    await tg.feed("liza:all", tap=old)
+    current = 1000 + len(tg.calls)
+    await tg.feed("/pebble")
+    await tg.feed("liza:all", tap=current)
+    for command in ("/mylouvre", "/telo", "/whereismylouvre"):
+        await tg.feed(command)
+        assert tg.calls[-1].text == "Доступны /liza, /poem, /pebble."
+    await tg.feed({"location": {"latitude": -33.44567, "longitude": 42.123456}})
+    assert tg.calls[-1].text == "Я принимаю только текст."
+    model.assert_not_called()
+    weather_http.get.assert_not_called()
+    assert not session_log.iter_events()
+
+
+@pytest.mark.asyncio
+async def test_recover_interrupted_liza_keeps_mask_time_and_weather(tg, stub_completion, weather_http, monkeypatch):
+    started = asyncio.Event()
+
+    async def generate(task, messages, **kwargs):
+        if task == apples.CHOOSE_TASK:
+            return CHOSEN
+        started.set()
+        await asyncio.Event().wait()
+
+    model = AsyncMock(side_effect=generate)
+    stub_completion(model)
+    await tg.feed("/liza")
+    mid = 1000 + len(tg.calls)
+    task = asyncio.create_task(tg.feed("liza:all", tap=mid))
+    await asyncio.wait_for(started.wait(), 3)
+    await tg.feed("liza:time", tap=mid)
+    assert model.await_count == 2
+    await request_runtime.shutdown()
+    await asyncio.gather(task, return_exceptions=True)
+    session.restore_all(only_uid=tg.uid, restore_voice=False)
+    monkeypatch.setattr(garden_time, "snapshot", lambda: pytest.fail("Время выбрано ранее"))
+    model.side_effect = [ENTRY]
+    await apple_telegram.restore_entry(tg.bot)
+    await apple_telegram.restore_entry(tg.bot)
+    assert model.await_count == 3 and weather_http.get.call_count == 1
+    assert model.await_args.args[1] == model.await_args_list[1].args[1]
+    assert session_log.iter_events()[-1]["metadata"]["lisa_mask"] == CHOSEN["mask"]
 
 
 @pytest.mark.asyncio
@@ -949,6 +1064,13 @@ async def test_studio_findings_are_live_only(tmp_path, monkeypatch, kind):
         chat = await (await client.post("/api/chats", json={})).json()
         url = "/api/chats/" + chat["id"]
         response = await client.post(url + "/messages", json={"model": DEFAULT_MODEL, "text": "/liza"})
+        assert response.status == 202
+        async with client.get(url + "/events", read_bufsize=2**20) as stream:
+            turn = (await event(stream, "snapshot"))["turns"][-1]
+            while turn["status"] != "готово":
+                turn = await event(stream, "turn")
+        action = {"menu": turn["messages"][0]["id"], "value": "liza:none"}
+        response = await client.post(url + "/messages", json=action)
         number = (await response.json())["turn"]
         await asyncio.wait_for(started.wait(), 5)
         async with client.get(url + "/events", read_bufsize=1024 * 1024) as stream:
@@ -982,7 +1104,7 @@ async def test_studio_findings_are_live_only(tmp_path, monkeypatch, kind):
 
 @pytest.mark.asyncio
 async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_http):
-    monkeypatch.setattr(garden_time, "at_point", lambda point: "утро" if point == louvre.PETERSBURG else "вечер")
+    monkeypatch.setattr(garden_time, "current", lambda: "утро")
     class Stream:
         def __init__(self, result):
             self.data = json.dumps(result)
@@ -1021,7 +1143,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert "Что обсудим?" in html and 'data-panel="masks"' in html and 'data-panel="arena"' in html
         catalog = await (await client.get("/api/catalog")).json()
         assert catalog["masks"] == {"apples": "Лиза в яблоках"}
-        assert set(catalog["commands"]) == {"mylouvre", "liza", "telo", "poem", "pebble"}
+        assert set(catalog["commands"]) == {"liza", "poem", "pebble"}
         assert catalog["commands"]["poem"] == "Визуальная поэзия"
         assert 'data-command="/poem"' in html
         assert catalog["commands"]["pebble"] == "Бросить камень"
@@ -1112,21 +1234,34 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert model.await_count == 5
         stale = await client.post(url + "/messages", json={"menu": msg["id"], "value": apples.ANOTHER})
         assert stale.status == 409
-        entry = await send(text="/liza")
-        assert json.loads(entry["steps"][0]["input"][0]["content"]) == {"day_part": "утро"}
-        place = {"latitude": -33.44567, "longitude": 42.123456}
-        assert (await client.put("/api/place", json=place)).status == 200
-        weather = await send(text="/telo")
-        step = weather["steps"][-1]
-        assert json.loads(step["input"][0]["content"])["day_part"] == "вечер"
-        assert json.loads(step["input"][0]["content"])["weather"]["season"] == "лето"
-        assert step["result"] == ENTRY
-        assert "42.123456" not in str(step) and "Альбом" not in str(step)
-        completed = model.await_count
+        assert (await client.put("/api/place", json={"latitude": 45, "longitude": 12})).status == 404
+        assert apples.PLACE_FILE in settings["shared"]["/liza"]
+        assert apples.PLACE_FILE not in settings["shared"]["Запись"]
+        assert "/telo" not in html and "/mylouvre" not in html and "leaflet" not in html
+        update = {"revision": settings["revision"], "path": apples.PLACE_FILE, "text": "Моя любимая дверь."}
+        settings = await (await client.put("/api/settings", json=update)).json()
+        assert settings["prompts"][apples.PLACE_FILE].strip() == update["text"]
+        for key, (_, sources) in apples.CONTEXTS.items():
+            menu = await send(text="/liza")
+            assert not menu["steps"]
+            mid = menu["messages"][0]["id"]
+            assert [b["value"] for b in menu["messages"][0]["buttons"]] == list(apples.CONTEXTS)
+            action = {"menu": mid, "value": apples.ANOTHER}
+            assert (await client.post(url + "/messages", json=action)).status == 409
+            entry = await send(menu=mid, value=key)
+            assert (await client.post(url + "/messages", json={"menu": mid, "value": key})).status == 409
+            assert len(entry["steps"]) == 2
+            for step in entry["steps"]:
+                data = json.loads(step["input"][0]["content"])
+                assert set(data) == set(sources) | ({"day_part"} if "time" in sources else set())
+                assert "latitude" not in str(step) and "Альбом" not in str(step)
+                assert (update["text"] in str(step)) == ("place" in sources)
+            assert entry["steps"][-1]["result"] == ENTRY
         weather_http.response.status = 503
-        failed = await send(text="/telo")
-        assert "Погода" in failed["messages"][0]["text"] and model.await_count == completed
-        assert (await client.put("/api/place", json={**place, "latitude": 99})).status == 400
+        menu = await send(text="/liza")
+        fallback = await send(menu=menu["messages"][0]["id"], value="liza:all")
+        assert set(fallback["context"]) == {"place", "time", "day_part"}
+        completed = model.await_count
         monkeypatch.setattr(start_caption, "choice", min)
         welcome = await send(text="/start")
         mirror, = welcome["messages"]
@@ -1153,7 +1288,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         await client.post("/api/login", json={"key": "fresh"})
         catalog = await (await client.get("/api/catalog")).json()
         assert len(catalog["chats"]) == 1 and catalog["chats"][0]["reactionMask"] == "apples"
-        assert (await (await client.get("/api/place")).json())["point"] == place
+        assert (await client.get("/api/place")).status == 404
         async with client.get(url + "/events", read_bufsize=2**20) as stream:
             async with asyncio.timeout(6):
                 async for line in stream.content:
@@ -1172,7 +1307,8 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert not welcome["steps"] and mirror["preformatted"]
         assert "sticker" not in mirror and mirror["photo"] == "/start-mirror.jpg"
         assert mirror["text"] == start_caption.CAPTIONS[2]
-        # После смены Сада и перезапуска сравниваем именно утреннюю реакцию.
+        # После смены времени и перезапуска сравниваем именно утреннюю реакцию.
+        monkeypatch.setattr(garden_time, "current", lambda: "вечер")
         comparing = True
         response = await client.post("/api/jobs", json={
             "source": {"chat": chat["id"], "turn": turn["id"]},
@@ -1229,8 +1365,10 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
     from bot.devweb.server import Studio
 
     drafts = AppleDrafts(tmp_path / "settings.json")
-    drafts.location.write_text('{"latitude": 40.74, "longitude": -74}', encoding="utf-8")
-    monkeypatch.setattr(garden_time, "at_point", lambda point: "утро" if point.longitude == -74 else "вечер")
+    (tmp_path / "_louvre.json").write_text('{"latitude": 40.74, "longitude": -74}', encoding="utf-8")
+    instant = datetime(2026, 1, 15, 8, 0, tzinfo=UTC)
+    clock = garden_time.local_time
+    monkeypatch.setattr(garden_time, "local_time", lambda: clock(instant))
     studio = Studio("key", drafts)
     try:
         payload = {"task": "reaction", "input": "Новая запись", "context": "Запрещённая история",
@@ -1260,7 +1398,7 @@ async def test_apple_arena_isolated_and_old_masks_blocked(tmp_path, monkeypatch)
             if self.prepare_only:
                 self.chat.replays[1] = {"text": payload["input"], "domain": None, "task": "reaction",
                                         "day_part": json.loads(messages[1]["content"])["day_part"]}
-                monkeypatch.setattr(garden_time, "at_point", lambda point: "день")
+                monkeypatch.setattr(garden_time, "current", lambda: "день")
                 raise Prepared()
             self.turn["steps"].append({})
             return SimpleNamespace(raw=json.dumps({**REACTION, "text": "Одна.\nИ хорошо!"}), model="local")

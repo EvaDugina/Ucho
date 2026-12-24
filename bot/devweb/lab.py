@@ -289,13 +289,12 @@ class Job:
             self.case = {"input": self.snapshot["text"], "task": self.snapshot["task"]}
         else:
             self.case = scenario(payload)
-        # Изолированные чаты вариантов не знают точки студии. Закрепляем
-        # один момент за сравнением, даже если между вызовами наступит полночь.
+        # Закрепляем один момент за сравнением, даже если между вызовами наступит полночь.
         self.day_part = None
         if studio.single:
             self.day_part = (self.snapshot or {}).get("day_part")
             if self.day_part not in garden_time.PARTS:
-                self.day_part = garden_time.at_point(studio.drafts.point())
+                self.day_part = garden_time.current()
                 if self.snapshot:
                     self.snapshot = {**self.snapshot, "day_part": self.day_part}
         # У повтора задачу определяет снимок, у прогона — каждый отмеченный сценарий.

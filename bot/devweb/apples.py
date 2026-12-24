@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from ..services import apples, louvre
+from ..services import apples
 from ..voice_config import SPEECH
 from .chat import RETENTION_MS, now_ms
 from .history import _pack, _unpack
@@ -18,7 +18,6 @@ class AppleDrafts(Drafts):
     labels = apples.LABELS
 
     def initialize(self):
-        self.location = self.path.parent / "_louvre.json"
         row = self.db.execute("SELECT id, data FROM versions ORDER BY id DESC LIMIT 1").fetchone()
         if row:
             self.edition = self.edition_type.model_validate_json(row["data"])
@@ -30,15 +29,12 @@ class AppleDrafts(Drafts):
             elif "mood_tags" not in previous:
                 # Проверки прежней версии относятся к автовыбору без тегов.
                 self.commit(current, "Лиза в яблоках · Теги для автовыбора")
+            elif apples.PLACE_FILE not in previous["prompts"]:
+                self.commit(current, "Лиза в яблоках · Венеция глазами Лизы")
             elif any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
                 self.commit(current, "Лиза в яблоках · Дневник для себя")
         else:
             self.commit(self.project(), "Лиза в яблоках")
-
-    def point(self):
-        if self.location.exists():
-            return louvre.Point.model_validate_json(self.location.read_bytes())
-        return louvre.PETERSBURG
 
     def project(self):
         return apples.load_project(self.publication).model_dump()
@@ -53,9 +49,9 @@ class AppleDrafts(Drafts):
         labels[apples.EXAMPLES_FILE] = f"Эталонные реплики · {count}"
         shared = [path for path in labels if path in apples.SHARED or path in apples.MOOD_LABELS]
         fields = {k: v for k, v in SPEECH.items() if k not in self.edition.hidden_speech}
-        groups = {"Запись": ["reaction"], **{f"/{cmd}": [mode] for cmd, mode in apples.COMMAND_MODES.items()},
-                  "/mylouvre": [], "/pebble": []}
+        groups = {"Запись": ["reaction"], "/liza": ["free", "weather"], "/poem": ["poem"], "/pebble": []}
         related = {k: shared for k, steps in groups.items() if steps}
+        related["/liza"] = [apples.PLACE_FILE, *shared]
         related["/poem"] = [path for path in shared if path in apples.MOOD_LABELS
                             or path in {"core/lisa.md", apples.MASK_FILE}]
         versions = [dict(row) for row in self.db.execute(
@@ -63,7 +59,7 @@ class AppleDrafts(Drafts):
         return {
             "revision": self.revision, "groups": groups,
             "shared": related,
-            "chooser": apples.CHOOSER,
+            "chooser": apples.CHOOSER, "contexts": apples.CONTEXTS,
             "dispositions": {k: {"name": name, "path": apples.MOOD_FILES[k], "indices": ids}
                              for k, (name, _, ids) in self.edition.moods.items()},
             "steps": self.steps, "referenceCount": count, "base": {p: self.base[p] for p in labels},
@@ -110,6 +106,6 @@ def create_app(key: str, folder: Path, *, wifi="", history_path=None, publicatio
     from .server import create_app as studio
 
     folder.mkdir(parents=True, exist_ok=True)
-    # Та же база авторизации и та же точка на карте после смены интерфейса.
+    # Сохраняем базу авторизации и редакции после смены интерфейса.
     drafts = AppleDrafts(folder / "trials.json", publication or folder / "published" / "apples.json")
     return studio(key, drafts.path, wifi=wifi, history_path=history_path, drafts=drafts)

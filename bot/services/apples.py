@@ -14,8 +14,19 @@ from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_spee
 from . import garden_time
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
-COMMAND_MODES = {"liza": "free", "telo": "weather", "poem": "poem"}
-MODES = ("reaction", *COMMAND_MODES.values())
+COMMAND_MODES = {"liza": "free", "poem": "poem"}
+# Два способа письма и их авторские настройки сохраняются внутри одной команды.
+MODES = ("reaction", "free", "weather", "poem")
+CONTEXTS = {
+    "liza:none": ("Без контекста", ()),
+    "liza:weather": ("Погода", ("weather",)),
+    "liza:time": ("Время", ("time",)),
+    "liza:place": ("Место", ("place",)),
+    "liza:weather_time": ("Погода + Время", ("weather", "time")),
+    "liza:all": ("Всё", ("weather", "time", "place")),
+}
+WEATHER_FIELDS = ("condition", "temperature_c", "feels_like_c", "precipitation_mm", "wind_m_s")
+PLACE_FILE = "apples/place.md"
 MASK = "apples"
 DESCRIPTION = "Лиза пишет о своём. Настроение меняет и предмет записи, и манеру речи."
 MASK_FILE = "masks/lisa-apples.md"
@@ -108,7 +119,7 @@ MOOD_FILES = {key: f"apples/moods/{key}.md" for key in MOODS}
 MOOD_LABELS = {CHOOSER: "Выбор настроения", **{path: MOODS[k][0] for k, path in MOOD_FILES.items()}}
 SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках", LANGUAGE_FILE: "Язык и пунктуация",
           "apples/format.md": "Формат ответа", EXAMPLES_FILE: "Эталонные реплики"}
-LABELS = {**SHARED, **MOOD_LABELS, **{path: title for title, path, _ in STEPS.values()}}
+LABELS = {**SHARED, **MOOD_LABELS, PLACE_FILE: "Венеция глазами Лизы", **{path: title for title, path, _ in STEPS.values()}}
 _LEGACY_MOOD_PATHS = (CHOOSER, *(MOOD_FILES[key] for key in _HOUSE_MOODS))
 _LEGACY_PATHS = (LABELS.keys() - MOOD_LABELS.keys() - {LANGUAGE_FILE}) | set(_LEGACY_MOOD_PATHS)
 OPTIONS = ReactionOptions(mood=False, auto_mask=False, process=False, profile=False, history=False,
@@ -169,6 +180,7 @@ _PREVIOUS_DEFAULTS = {
         "a49317937c876c817a32dbba8fa6380a4260a23071204443ed8a87a04f2f6cc3",
     },
     "apples/weather.md": {
+        "0c4c7b1a0ecd5f7bc56c857752221b6a1d81a4ca8671f6b72178197b8faabf20",
         "41aabe78b4b42ee04326c2a9b574b8753abef6e584a6e2c9aa322f452570f047",
         "ecb824e8a45a17ea8caa152f7f1b0f0e925b89f9f0e78668ab2cfe9f9416e0bd",
         "bf056308c65859a8f2ca5fb922655e3d8e2cbe5ceb7af63cde845274cdb39bb0",
@@ -183,6 +195,7 @@ _PREVIOUS_DEFAULTS = {
         "50112235fdf5733fd9537292917e8bc6a7be7b1633f7b3700ebdfe751b78bc99",
     },
     CHOOSER: {
+        "fbe8e3ff448a83a1227089c6e4ba5ecb3855e2db808070dbd00ec5238a6d7535",
         "5fbfc225aa988da02d3f2b5fe9a9fb101b0db18aab5686c28bd7af421e23a26a",
         "66b376aa3e63d9a333817e303aedb7eb8fe05a43177b9db23b6265d1a971b5f6",
         "ec004249da653bb2acaaad6bc3385f2ca42eeb405ca96fe117a8027c7eac93bb",
@@ -301,9 +314,10 @@ class AppleEdition(Edition):
                 keys = MOODS if data.get("mood_set") == "letters" else _HOUSE_MOODS
                 data = {**data, "mood_tags": {k: list(DEFAULT_MOOD_TAGS[k]) for k in keys}}
             prompts = data["prompts"]
-            if POEM_FILE not in prompts:
-                prompts = {**prompts, POEM_FILE: _source(POEM_FILE)}
-                data = {**data, "prompts": prompts}
+            for path in (POEM_FILE, PLACE_FILE):
+                if path not in prompts:
+                    prompts = {**prompts, path: _source(path)}
+                    data = {**data, "prompts": prompts}
             if data.get("mood_set", "diary") == "diary" and not prompts.keys() & MOOD_LABELS.keys():
                 return {**data, "prompts": {**prompts, **{path: _source(path) for path in _LEGACY_MOOD_PATHS}}}
         return data
@@ -313,6 +327,8 @@ class AppleEdition(Edition):
         paths = LABELS.keys() if self.mood_set == "letters" else _LEGACY_PATHS
         if self.masks.keys() != {MASK} or self.prompts.keys() != paths or self.temperatures.keys() - STEPS.keys():
             raise ValueError("Доступна только редакция «Лиза в яблоках».")
+        if not self.prompts[PLACE_FILE].strip():
+            raise ValueError("Заполните описание места.")
         if not self.prompts[POEM_FILE].strip():
             raise ValueError("Заполните инструкцию для визуальной поэзии.")
         if any(not self.prompts[path].strip() for path in paths if path in MOOD_LABELS or path == LANGUAGE_FILE):
@@ -414,10 +430,17 @@ class AppleEdition(Edition):
                 "точно сохрани пробелы и пустые строки."
             )
             return {k: v for k, v in parts.items() if v}
+        if task in ("free", "weather"):
+            instruction += (
+                "\n\nУчитывай только переданные сведения об окружении. "
+                "В time могут быть дата, часы и свет за окном. "
+                "Поле place передаёт твоё ощущение города. Можно взять одну подробность. "
+                "Не цитируй описание и не превращай запись в экскурсию."
+            )
         # Общие границы остаются и в авторских редакциях отдельных инструкций.
         parts["Задача"] = (
             f"Текущая задача\n\n{instruction}\n\n"
-            "В day_part указана часть суток в Саду. Обычно оставь её за кадром. "
+            "Если есть day_part, это часть суток в Саду. Обычно оставь её за кадром. "
             "Если время важно, у тебя есть только сегодня. Утром можно предвкушать вечер, "
             "вечером вспоминать утро. О том, что ещё впереди, не пиши как о случившемся. "
             "Свободно говори о сезонах. Уместны «сегодня», «сейчас», «опять», «давно», «целую вечность», "
@@ -479,30 +502,34 @@ def active_edition():
     return edition if isinstance(edition, AppleEdition) else published()
 
 
-async def generate(mode: str, *, day_part: str, text: str = "", weather: dict | None = None,
+async def generate(mode: str, *, day_part: str | None = None, text: str = "", weather: dict | None = None,
+                   context: dict | None = None,
                    exclude=None, chosen=None, on_choice=None) -> dict:
     from .. import llm, model_context
 
     if mode not in MODES or (mode == "reaction") != bool(text.strip()):
         raise ValueError("Для реакции нужна одна запись")
-    if (mode == "weather") != (weather is not None):
-        raise ValueError("Проверь погоду для выбранного режима")
-
-    if day_part not in garden_time.PARTS:
-        raise ValueError("Проверь часть суток в Саду")
     task = "lisa_poem" if mode == "poem" else "lisa_entry"
-    data = {"day_part": day_part}
-    if mode == "reaction":
-        task = "lisa_reaction"
-        data["message"] = text
-    elif mode == "weather":
-        # Карта и повторы сохраняют полный снимок. В запрос не попадут дата
-        # провайдера и неизвестные поля из старой версии снимка.
-        fields = ("season", "condition", "temperature_c", "feels_like_c", "precipitation_mm", "wind_m_s")
-        conditions = {k: weather[k] for k in fields if k in weather}
-        if "is_day" in weather:
-            conditions["light"] = "светло" if weather["is_day"] else "темно"
-        data["weather"] = conditions
+    if context is not None:
+        if mode not in ("free", "weather") or (mode == "weather") != ("weather" in context):
+            raise ValueError("Проверь контекст записи")
+        data = context
+    else:
+        # Обычные сообщения, стихи и повторы записей из прежних редакций.
+        if (mode == "weather") != (weather is not None):
+            raise ValueError("Проверь погоду для выбранного режима")
+        if day_part not in garden_time.PARTS:
+            raise ValueError("Проверь часть суток в Саду")
+        data = {"day_part": day_part}
+        if mode == "reaction":
+            task = "lisa_reaction"
+            data["message"] = text
+        elif mode == "weather":
+            fields = ("season", *WEATHER_FIELDS)
+            conditions = {k: weather[k] for k in fields if k in weather}
+            if "is_day" in weather:
+                conditions["light"] = "светло" if weather["is_day"] else "темно"
+            data["weather"] = conditions
     active = model_context.experiment.get()
     studio = active if isinstance(getattr(active, "edition", None), AppleEdition) else None
     edition = active_edition()

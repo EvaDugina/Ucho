@@ -17,9 +17,9 @@ from . import (
 )
 from .commands import BOT_COMMANDS
 from .errors import LLMError
-from .handlers import cmd_louvre, cmd_pebble, cmd_start, on_louvre_location
+from .handlers import cmd_pebble, cmd_start
 from .middleware import AccessMiddleware
-from .services import apples, garden_time, garden_weather, louvre, session_messages
+from .services import apples, garden_time, garden_weather, session_messages
 from .services.conversation_service import prepare_probe_answer
 from .services.telegram_voices import remove_buttons
 from .validation import safe_user_text
@@ -62,7 +62,9 @@ def _last_entry():
     if not ids:
         return None
     event = next((e for e in events if e["role"] == "user" and e["event_id"] == meta.get("answer_to")), None)
-    if meta["mode"] == "reaction" and not event or meta["mode"] == "weather" and not meta.get("weather"):
+    if meta["mode"] == "reaction" and not event:
+        return None
+    if meta["mode"] == "weather" and not (meta.get("weather") or meta.get("context", {}).get("weather")):
         return None
     return ids[-1], last, event
 
@@ -73,23 +75,82 @@ def _new_entry():
     return last[0] if last else None
 
 
-async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None, chosen=None):
+def _checkpoint(**fields):
+    request_runtime.check()
+    request = request_runtime.current()
+    state = request_runtime.load_state()
+    latest = request_runtime.bot_state(state, request.bot_id)["latest"]
+    if latest.get("id") == request.id:
+        latest.update(fields)
+        request_runtime.save_state(state)
+
+
+async def _menu(message: Message, old_button):
+    if old_button:
+        await remove_buttons(message.bot, message.chat.id, old_button)
+    buttons = [InlineKeyboardButton(text=label, callback_data=key)
+               for key, (label, _) in apples.CONTEXTS.items()]
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[
+        buttons[:1], buttons[1:4], buttons[4:5], buttons[5:],
+    ])
+    prompt = "Что дать Лизе для записи?"
+    if not model_context.experiment.get():
+        prompt += ('\n\nПогода по данным <a href="https://open-meteo.com/">Open-Meteo</a>'
+                   ' · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>')
+    sent = await message.answer(prompt, parse_mode="HTML", disable_web_page_preview=True, reply_markup=keyboard)
+    _checkpoint(context_menu=sent.message_id)
+
+
+async def _entry_context(choice: str, saved: dict | None) -> dict:
+    _, sources = apples.CONTEXTS[choice]
+    data = saved
+    if data is None:
+        # Снимаем местное время до ожидания сети, один раз для всех вариантов.
+        data = garden_time.snapshot() if "time" in sources else {}
+        if "place" in sources:
+            data["place"] = apples.active_edition().prompts[apples.PLACE_FILE].strip()
+    await request_runtime.start_waiting("weather" if "weather" in sources else "free")
+    if saved is None and "weather" in sources:
+        weather = await garden_weather.current()
+        if weather:
+            data["weather"] = {k: weather[k] for k in apples.WEATHER_FIELDS}
+    return data
+
+
+async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None, chosen=None,
+                 choice=None, context=None):
     uid = userctx.current_uid()
     current = session.get()
     active = model_context.experiment.get()
     if old_button:
         await remove_buttons(bot, uid, old_button)
     details = previous["metadata"] if previous else {}
-    weather = details.get("weather")
-    day_part = details.get("day_part") or (event and event["metadata"].get("day_part"))
+    if previous:
+        context = details.get("context")
+        choice = details.get("choice")
     if active and active.is_retry:
-        weather = active.turn.get("weather", weather)
         chosen = active.turn.get("disposition", chosen)
-        day_part = active.turn.get("day_part", day_part)
-    if day_part not in garden_time.PARTS:
-        day_part = garden_time.from_weather(weather) or garden_time.current()
-    if active:
-        active.turn["day_part"] = day_part
+        context = active.turn.get("context", context)
+
+    weather = details.get("weather")
+    day_part = None
+    if choice is not None:
+        # Пустой словарь тоже снимок. Не запрашиваем погоду заново после сбоя.
+        context = await _entry_context(choice, context)
+        mode = "weather" if "weather" in context else "free"
+        if active:
+            active.turn.update(context=context, choice=choice)
+        elif not previous:
+            _checkpoint(entry=dict(choice=choice, context=context, session_id=current.id, chosen=chosen))
+    else:
+        day_part = details.get("day_part") or (event and event["metadata"].get("day_part"))
+        if active and active.is_retry:
+            day_part = active.turn.get("day_part", day_part)
+        if day_part not in garden_time.PARTS:
+            day_part = garden_time.from_weather(weather) or garden_time.current()
+        if active:
+            active.turn["day_part"] = day_part
+        await request_runtime.start_waiting(mode)
     pending = current.pending_voice or {}
     if (event and pending.get("event_id") == event["event_id"]
             and pending.get("lisa_mask") in apples.active_edition().moods):
@@ -99,22 +160,12 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         if event and not previous:
             current.pending_voice = {"event_id": event["event_id"], "lisa_mask": mask}
             session.persist_required()
+        elif choice and not active and not previous:
+            _checkpoint(entry=dict(choice=choice, context=context, session_id=current.id, chosen=mask))
 
-    await request_runtime.start_waiting(mode)
-    if mode == "weather" and weather is None:
-        try:
-            weather = await garden_weather.conditions(louvre.garden())
-        except (OSError, ValueError):
-            weather = None
-        if not weather:
-            await request_runtime.finish_waiting()
-            await bot.send_message(uid, "Погода недоступна. Повтори /telo позже или выбери /liza.")
-            return
-    if active and weather:
-        active.turn["weather"] = weather
     try:
         result = await apples.generate(mode, day_part=day_part, text=event["text"] if event else "", weather=weather,
-                                       exclude=None if chosen else details.get("lisa_mask"),
+                                       context=context, exclude=None if chosen else details.get("lisa_mask"),
                                        chosen=chosen, on_choice=save_choice)
     except LLMError as exc:
         if active := model_context.experiment.get():
@@ -123,7 +174,11 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         await bot.send_message(uid, exc.user_message)
         return
     await request_runtime.finish_waiting()
-    metadata = {"mode": mode, "lisa_mask": result["mask"], "day_part": day_part}
+    metadata = {"mode": mode, "lisa_mask": result["mask"]}
+    if choice:
+        metadata.update(choice=choice, context=context)
+    else:
+        metadata["day_part"] = day_part
     if weather:
         metadata["weather"] = weather
     if previous:
@@ -173,7 +228,7 @@ async def start(message: Message):
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work)
 
 
-@router.message(Command(*apples.COMMAND_MODES, "mylouvre", "pebble"))
+@router.message(Command(*apples.COMMAND_MODES, "pebble"))
 async def command(message: Message, command: CommandObject):
     if command.args:
         await message.answer("Отправь команду отдельно, без дополнительного текста.")
@@ -183,10 +238,10 @@ async def command(message: Message, command: CommandObject):
         if command.command == "pebble":
             await cmd_pebble(message)
             return
-        if command.command == "mylouvre":
-            await cmd_louvre(message, command)
-            return
         old = None if active and active.is_retry else _new_entry()
+        if command.command == "liza":
+            await _menu(message, old)
+            return
         await _write(message.bot, mode=apples.COMMAND_MODES[command.command], old_button=old)
 
     active = model_context.experiment.get()
@@ -194,7 +249,45 @@ async def command(message: Message, command: CommandObject):
                               resume=bool(active and active.is_retry))
 
 
-router.message.register(on_louvre_location, F.location)
+@router.callback_query(F.data.in_(apples.CONTEXTS))
+async def select_context(callback: CallbackQuery):
+    active = model_context.experiment.get()
+    retry = bool(active and active.is_retry)
+
+    def valid():
+        # run проверяет идентификатор и заменяет latest под одной блокировкой.
+        latest = request_runtime.bot_state(request_runtime.load_state(), callback.bot.id)["latest"]
+        if retry:
+            return latest.get("id") == f"callback:{callback.id}" and "context" in active.turn
+        return isinstance(callback.message, Message) and latest.get("context_menu") == callback.message.message_id
+
+    async def work():
+        if not session.get():
+            session.start()
+        await _write(callback.bot, choice=callback.data)
+
+    await callback.answer()
+    await request_runtime.run(callback.bot, userctx.current_uid(), f"callback:{callback.id}", work,
+                              guard=valid, resume=retry)
+
+
+async def restore_entry(bot: Bot):
+    """Восстановить только последнюю прерванную запись до её доставки."""
+    uid = userctx.current_uid()
+    current = session.get()
+    if not current or not users.is_allowed(uid):
+        return
+    latest = request_runtime.bot_state(request_runtime.load_state(), bot.id)["latest"]
+    entry = latest.get("entry")
+    if not entry or entry["session_id"] != current.id or latest["status"] not in {"running", "interrupted", "failed"}:
+        return
+    if session_log.session_events(current.id):
+        return
+
+    async def work():
+        await _write(bot, choice=entry["choice"], context=entry["context"], chosen=entry["chosen"])
+
+    await request_runtime.run(bot, uid, latest["id"], work, resume=True)
 
 
 @router.message(F.text.startswith("/"))

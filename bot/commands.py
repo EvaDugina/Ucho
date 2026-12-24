@@ -19,9 +19,6 @@ PEBBLE = BotCommand(command="pebble", description="Бросить камень")
 # Совместимость с архивным редактором. Меню действующего бота ниже.
 STUDIO_COMMANDS = [
     PEBBLE,
-    BotCommand(command="telo", description="Получить миниатюру Лизы"),
-    BotCommand(command="mylouvre", description="Выбрать место для сада Лизы"),
-    BotCommand(command="whereismylouvre", description="Где живёт Лиза"),
     BotCommand(command="ask", description="Задать вопрос по теме или затравке"),
     BotCommand(command="mirror", description="Разбор всего дневника"),
     BotCommand(command="leta", description="Удалить дневник (снимки хранятся до ротации)"),
@@ -31,10 +28,8 @@ STUDIO_COMMANDS = [
 
 
 BOT_COMMANDS = [
-    BotCommand(command="liza", description="Свободная запись Лизы"),
-    BotCommand(command="telo", description="Запись по погоде"),
+    BotCommand(command="liza", description="Выбрать контекст записи Лизы"),
     BotCommand(command="poem", description="Визуальная поэзия"),
-    BotCommand(command="mylouvre", description="Выбрать место на карте"),
     PEBBLE,
 ]
 

@@ -52,8 +52,6 @@ REACTION_FILES = {f"masks/lisa-{key}.md": name for key, name in MANUAL_REACTIONS
 GROUPS = {
     "Запись": ["mood", "select_mask", "process", "reaction"],
     "/ask": ["select_mask", "ask"],
-    "/telo": ["miniature"],
-    "/mylouvre": [], "/whereismylouvre": [],
     "/mirror": ["communication", "diary-entry", "diary-links", "mood", "about", "diary-mirror"],
     "/pebble": [], "/start": [], "/help": [], "/leta": [],
 }

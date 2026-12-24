@@ -158,6 +158,9 @@ class Drafts:
         step = next((k for k, (_, path, _) in self.steps.items() if path == name), None)
         previous = None
         for row in self.db.execute("SELECT * FROM versions ORDER BY id"):
+            # Миграция подставляет новое поле только при открытии, его истории ещё не было.
+            if name == apples.PLACE_FILE and name not in json.loads(row["data"])["prompts"]:
+                continue
             data = self.edition_type.model_validate_json(row["data"]).model_dump()
             if name not in data["prompts"]:
                 continue

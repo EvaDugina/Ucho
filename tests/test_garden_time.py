@@ -1,27 +1,30 @@
-"""Лиза знает местную часть суток без доступа к прогнозу и точным часам."""
+"""Календарь и свет в Венеции рассчитываются независимо от сводки."""
 from datetime import UTC, datetime
 
 import pytest
 
-from bot.services import garden_time, louvre, waiting_messages
+from bot.services import garden_time, waiting_messages
 
 
 @pytest.mark.parametrize("hour,minute,expected", [
-    (2, 59, "ночь"), (3, 0, "утро"), (8, 59, "утро"), (9, 0, "день"),
-    (14, 59, "день"), (15, 0, "вечер"), (20, 59, "вечер"), (21, 0, "ночь"),
+    (4, 59, "ночь"), (5, 0, "утро"), (10, 59, "утро"), (11, 0, "день"),
+    (16, 59, "день"), (17, 0, "вечер"), (22, 59, "вечер"), (23, 0, "ночь"),
 ])
-def test_petersburg_boundaries(hour, minute, expected):
+def test_venice_boundaries(hour, minute, expected):
     instant = datetime(2026, 12, 31, hour, minute, tzinfo=UTC)
-    assert garden_time.at_point(louvre.PETERSBURG, instant) == expected
+    assert garden_time.snapshot(instant)["day_part"] == expected
 
 
-def test_garden_zone_follows_location_and_summer_time(as_user, weather_http):
-    assert louvre.garden() == louvre.PETERSBURG
-    new_york = louvre.Point(latitude=40.74, longitude=-74)
-    winter = datetime(2026, 1, 15, 10, 30, tzinfo=UTC)
-    assert garden_time.at_point(louvre.garden(), winter) == "день"
-    assert garden_time.at_point(new_york, winter) == "ночь"
-    assert garden_time.at_point(new_york, winter.replace(month=7)) == "утро"
+def test_venice_clock_and_light(weather_http):
+    winter = datetime(2026, 12, 31, 23, 47, tzinfo=UTC)
+    assert garden_time.snapshot(winter) == {
+        "day_part": "ночь",
+        "time": {"season": "зима", "month": "январь", "day": 1, "hour": 0, "minute": 47, "light": "темно"},
+    }
+    summer = garden_time.snapshot(datetime(2026, 6, 21, 18, 15, tzinfo=UTC))
+    assert summer["time"] == {
+        "season": "лето", "month": "июнь", "day": 21, "hour": 20, "minute": 15, "light": "светло",
+    }
     weather_http.get.assert_not_called()
 
 
