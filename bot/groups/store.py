@@ -36,6 +36,53 @@ def _seal(key, obj):
     return Fernet(key).encrypt(json.dumps(obj, ensure_ascii=False).encode())
 
 
+# Версия 71e25c1 передаёт все верхние поля в Room(**data). В panels она
+# обращается только к десятичным UID и сохраняет остальные записи как есть.
+# Так расширение переживает откат и пишется атомарно вместе с согласиями.
+_EXTENSION = "_ucho_group_v2"
+_EXTRA_FIELDS = (
+    "last_service_mid", "unconfirmed", "missing_ids", "last_failure",
+    "presence", "revision", "publication_epoch", "last_lisa",
+)
+
+
+def _encode_room(room: Room) -> dict:
+    data = asdict(room)
+    extra = {name: data.pop(name) for name in _EXTRA_FIELDS}
+    if room.stage == "active" and (
+        room.presence != "active" or room.unconfirmed or room.replies or room.automatic
+    ):
+        # Старый обработчик не знает о паузе и ручном подтверждении доставки.
+        # До возврата новой версии он не должен запускать эти задачи.
+        data["stage"] = "suspended_v2"
+        extra["held"] = {
+            "replies": data["replies"], "automatic": data["automatic"],
+            "grants": data["grants"].copy(),
+        }
+        data["replies"], data["automatic"] = [], {}
+    data["panels"][_EXTENSION] = extra
+    return data
+
+
+def _decode_room(data: dict) -> Room:
+    extra = data.get("panels", {}).pop(_EXTENSION, None)
+    if extra is not None:
+        held = extra.pop("held", None)
+        if set(extra) != set(_EXTRA_FIELDS) or data.keys() & extra.keys():
+            raise ValueError("Неизвестный формат состояния беседы")
+        data.update(extra)
+        if held is not None:
+            # Выход или отзыв согласия во время отката важнее прежней очереди.
+            if data["stage"] == "suspended_v2" and held["grants"] == data["grants"]:
+                data["replies"], data["automatic"] = held["replies"], held["automatic"]
+            else:
+                data["unconfirmed"] = {}
+                data["retry_at"] = 0
+            if data["stage"] == "suspended_v2":
+                data["stage"] = "active"
+    return Room(**data)
+
+
 class Store:
     on_revoke = None
     publication_pending = None
@@ -110,7 +157,7 @@ class Store:
             epoch = token()
             _write(self._permit(room), f"{room.invite}:{epoch}".encode())
             room.publication_epoch = epoch
-        _write(path, _seal(key.read_bytes(), asdict(room)))
+        _write(path, _seal(key.read_bytes(), _encode_room(room)))
 
     def chats(self):
         for folder in self.root.glob("*/state.bin"):
@@ -120,7 +167,7 @@ class Store:
     def load(self, chat):
         path = self._dir(chat) / "state.bin"
         key = self._key(chat).read_bytes()
-        room = Room(**json.loads(Fernet(key).decrypt(path.read_bytes())))
+        room = _decode_room(json.loads(Fernet(key).decrypt(path.read_bytes())))
         if room.chat != chat:
             raise ValueError("Чужая беседа")
         if not room.publication_epoch and not self._permit(room).exists():
