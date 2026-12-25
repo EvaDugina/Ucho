@@ -6,20 +6,22 @@ import logging
 import time
 from collections import defaultdict
 
-from aiogram.exceptions import TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 
-from .. import config
-from ..errors import LLMFormatError
+from .. import config, ratelimit
+from ..errors import LLMError
 from . import delivery, voice
-from .state import Room, sunday
+from .state import Room
 from .store import Store
 
 log = logging.getLogger(__name__)
+MAX_ATTEMPTS = 3
 
 
 class Runtime:
-    def __init__(self, bot, *, store=None, clock=time.time):
+    def __init__(self, bot, *, store=None, clock=time.time, jobs_enabled=None):
         self.bot = bot
+        self.jobs_enabled = config.GROUP_JOBS_ENABLED if jobs_enabled is None else jobs_enabled
         self.store = store or Store(bot.id)
         self.clock = clock
         self.rooms = {}
@@ -56,8 +58,10 @@ class Runtime:
         self.interrupt(room)
         room.stage = "left"
         room.replies.clear()
+        room.unconfirmed.clear()
         room.set_admin(False, self.now())
         room.automatic = {}
+        room.retry_at = 0
         self.store.save(room)
 
     def interrupt(self, room, *, automatic_only=False):
@@ -76,7 +80,7 @@ class Runtime:
         def finished(_):
             self.tasks.pop(chat, None)
             latest = self.rooms[chat]
-            if latest.replies or latest is not room:
+            if latest.replies or latest is not room or (latest.automatic.get("resumed") and latest.due(self.now())):
                 self.enqueue(latest)
 
         task.add_done_callback(finished)
@@ -86,7 +90,8 @@ class Runtime:
             if (room.stage in {"approved", "leaving"}
                     or (room.stage == "pending" and not room.request_id)
                     or (room.stage == "uncertain" and not room.notice_id)
-                    or room.replies or (config.GROUP_JOBS_ENABLED and room.due(self.now()))):
+                    or any(not job.get("notice_id") for job in room.unconfirmed.values())
+                    or room.replies or (self.jobs_enabled and room.due(self.now()))):
                 self.enqueue(room)
 
     async def shutdown(self):
@@ -106,6 +111,23 @@ class Runtime:
             delay = exc.retry_after if isinstance(exc, TelegramRetryAfter) else 60
             room.retry_at = self.now() + max(1, delay)
 
+    def _failed(self, room, job, exc):
+        # Ошибки формата уже прошли один повтор внутри generate_json.
+        permanent = isinstance(exc, (TelegramBadRequest, TelegramForbiddenError, ValueError)) or (
+            isinstance(exc, LLMError) and not exc.retryable
+        )
+        failures = job.get("failures", 0) + 1
+        if permanent or failures >= MAX_ATTEMPTS:
+            room.last_failure = dict(kind=job["kind"], seq=job["seq"], at=self.now(),
+                                     attempts=failures, reason=type(exc).__name__)
+            room.finish_job(job, self.now())
+        else:
+            job["failures"] = failures
+            delay = exc.retry_after if isinstance(exc, TelegramRetryAfter) else 60 * failures
+            room.retry_at = self.now() + max(1, delay)
+        self.store.save(room)
+        log.warning("group job failed (%s/%s): %s", failures, MAX_ATTEMPTS, type(exc).__name__)
+
     async def _run(self, chat):
         async with self.locks[chat]:
             room = self.rooms[chat]
@@ -114,7 +136,7 @@ class Runtime:
             if room.stage in {"pending", "uncertain"}:
                 await delivery.notify(self.bot, self.store, room)
                 return
-            if not await self.check(room):
+            if room.stage != "active" and not await self.check(room):
                 return
             if room.stage == "leaving":
                 await self.bot.leave_chat(chat)
@@ -125,14 +147,22 @@ class Runtime:
                 return
             if room.stage != "active":
                 return
+            if not room.replies and room.unconfirmed:
+                await delivery.notify_delivery(self.bot, self.store, room)
             if room.replies:
                 job = room.replies[0]
-            elif config.GROUP_JOBS_ENABLED and (kind := room.due(self.now())):
+            elif self.jobs_enabled and (kind := room.due(self.now())):
                 if room.automatic.get("kind") != kind:
                     room.automatic = {"kind": kind, "seq": room.seq}
                     self.store.save(room)
                 job = room.automatic
             else:
+                return
+            try:
+                if not await self.check(room):
+                    return
+            except Exception as exc:
+                self._failed(room, job, exc)
                 return
 
         def valid():
@@ -144,16 +174,18 @@ class Runtime:
 
         # Пока модель отвечает, продолжаем принимать сообщения и отзывы согласий.
         text = job.get("text")
-        if not text and not job.get("sending"):
-            generation = asyncio.create_task(voice.generate(self.store, room, job, self.now(), valid))
+        if not valid():
+            return
+        if not text:
+            generation = asyncio.create_task(self.generate(room, job, valid))
             self.generating[chat] = (job, generation)
             try:
                 text = await generation
-            except LLMFormatError:
-                # generate_json уже повторил этот шаг. Планировщик не должен
-                # бесконечно посылать тот же самый запрос каждую минуту.
-                log.warning("group reply skipped after JSON retry")
-                text = None
+            except Exception as exc:
+                async with self.locks[chat]:
+                    if valid():
+                        self._failed(room, job, exc)
+                return
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise
@@ -161,23 +193,24 @@ class Runtime:
             finally:
                 self.generating.pop(chat, None)
         async with self.locks[chat]:
-            if not valid() or not await self.check(room) or not valid():
+            try:
+                if not valid() or not await self.check(room) or not valid():
+                    return
+                if text:
+                    job["text"] = text
+                    await delivery.send_job(self.bot, self.store, room, job, text, self.now())
+            except Exception as exc:
+                if job.get("sending") and not valid():
+                    await delivery.notify_delivery(self.bot, self.store, room)
+                elif valid():
+                    self._failed(room, job, exc)
                 return
-            if text and not job.get("sending"):
-                job["text"] = text
-                await delivery.send_job(self.bot, self.store, room, job, text, self.now())
-            if job["kind"] == "reply":
-                room.replies.pop(0)
-            elif room.automatic is job:
-                # Невыполненный повод снимаем без обнуления счётчиков беседы.
-                room.automatic = {}
-                if job["kind"] == "sunday":
-                    room.next_sunday = sunday(self.now() + 1)
-                elif job["kind"] == "burst":
-                    room.burst = False
-                else:
-                    room.reached = 0
+            room.finish_job(job, self.now())
             self.store.save(room)
+
+    async def generate(self, room, job, valid):
+        async with ratelimit.public(chat=room.chat, uid=job.get("uid")):
+            return await voice.generate(self.store, room, job, self.now(), valid)
 
     async def membership(self, change, update_id):
         chat = change.chat.id
@@ -202,7 +235,7 @@ class Runtime:
                     self.interrupt(previous)
                     room.seq = room.reset = previous.seq
                     room.grants = previous.grants
-                    room.service = previous.service
+                    room.last_service_mid = previous.last_service_mid
                 self.rooms[chat] = room
             room.member_update = update_id
             room.member_at = at

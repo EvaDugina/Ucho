@@ -12,7 +12,16 @@ from jiter import from_json
 from openai import APIStatusError, AsyncOpenAI
 from pydantic import ValidationError
 
-from . import about, communication, model_context, mood_file, moods, request_runtime, vault
+from . import (
+    about,
+    communication,
+    model_context,
+    mood_file,
+    moods,
+    ratelimit,
+    request_runtime,
+    vault,
+)
 from .atomic import atomic_write_json
 from .config import (
     DOMAINS,
@@ -211,6 +220,7 @@ def _models_for(task: str) -> tuple[str, ...]:
 
 def _raise_models_unavailable(
     task: str, errors: list[str], models: tuple[str, ...], *, billing: bool = False,
+    retryable: bool = True,
 ) -> None:
     route = " → ".join(models) if models else "нет настроенных моделей"
     detail = "; ".join(errors)
@@ -227,15 +237,18 @@ def _raise_models_unavailable(
         "LLM request failed for all models: " + detail,
         user_message=f"Модели {LLM_PROVIDER_NAME} сейчас недоступны: {route}. Попробуй позже.",
         billing=billing,
+        retryable=retryable,
     )
 
 
 async def _completion(task: str, messages: list[dict], temperature: float) -> Completion:
     active = model_context.experiment.get()
     if active:
+        await ratelimit.before_call()
         return await active.generate(_client, task, messages, temperature)
     errors: list[str] = []
     billing_models: set[str] = set()
+    retryable = False
     route = {"diary-mirror": "mirror", "diary-week": "mirror", "miniature": "margins",
              "lisa_entry": "margins", "lisa_poem": "margins", "lisa_reaction": "reaction",
              "lisa_dialogue": "reaction", "lisa_question": "reaction",
@@ -243,6 +256,7 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
     models = _models_for(route)
     for model in models:
         request_runtime.check()
+        await ratelimit.before_call()
         try:
             response = await _client.chat.completions.create(
                 model=model,
@@ -254,6 +268,8 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
             request_runtime.check()
             if _is_billing_error(exc):
                 billing_models.add(model)
+            elif not isinstance(exc, APIStatusError) or exc.status_code in {408, 409, 429} or exc.status_code >= 500:
+                retryable = True
             errors.append(f"{model}: {type(exc).__name__} HTTP {getattr(exc, 'status_code', '-')}")
             continue
         request_runtime.check()
@@ -261,7 +277,7 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
         return Completion.from_response(response, model)
     if billing_models:
         await _alert_billing_outage(billing_models)
-    _raise_models_unavailable(task, errors, models, billing=bool(billing_models))
+    _raise_models_unavailable(task, errors, models, billing=bool(billing_models), retryable=retryable)
 
 
 async def generate_json(task: str, messages: list[dict], temperature: float, *, page: int | None = None,

@@ -109,3 +109,49 @@ def test_startup_rotation_removes_excess_old_copies(tmp_path):
     assert backup.prune_backups(destination, keep=3) == 1
     assert not paths[0].exists()
     assert len(backup._snapshots(destination)) == 3
+
+
+@pytest.mark.parametrize("keep", [1, 4])
+def test_invalid_snapshot_never_displaces_verified_copy(tmp_path, caplog, capsys, keep):
+    source, copies = tmp_path / "data", tmp_path / "backups"
+    source.mkdir()
+    start = datetime(2026, 9, 1, tzinfo=timezone.utc)
+    good = [backup.create_backup(source, copies, now=start + timedelta(days=i)).path
+            for i in range(keep)]
+    for date in ("20260925", "20261332"):
+        bad = copies / f"backup-{date}T000000000000Z"
+        bad.mkdir()
+        (bad / "manifest.json").write_text("{}")
+    assert backup.prune_backups(copies, keep=keep) == 0
+    assert all(backup.verify_backup(path) for path in good)
+    assert not backup.has_backup_this_week(copies, now=start + timedelta(days=24))
+    assert backup.main(["latest", str(copies)]) == 0
+    assert capsys.readouterr().out.strip() == good[-1].name
+    assert "не прошёл проверку" in caplog.text
+    assert bad.exists()
+
+
+def test_mislabeled_or_damaged_snapshot_is_ignored_by_rotation(tmp_path):
+    source, copies = tmp_path / "source", tmp_path / "copies"
+    source.mkdir()
+    (source / "log").write_text("data")
+    valid, renamed, broken = [
+        backup.create_backup(source, copies, now=datetime(2026, 9, day, tzinfo=timezone.utc)).path
+        for day in (1, 2, 3)
+    ]
+    renamed.rename(copies / "backup-20260904T000000000000Z")
+    (broken / "data/log").write_text("oops")
+    assert backup.prune_backups(copies, keep=1) == 0
+    assert backup.verify_backup(valid)
+
+
+def test_failed_verification_before_publication_preserves_previous(tmp_path, monkeypatch):
+    source, copies = tmp_path / "data", tmp_path / "backups"
+    source.mkdir()
+    first = backup.create_backup(source, copies, keep=1)
+    verify = backup.verify_backup
+    monkeypatch.setattr(backup, "verify_backup", lambda path: not path.name.endswith(".tmp") and verify(path))
+    with pytest.raises(ValueError, match="verification"):
+        backup.create_backup(source, copies, keep=1)
+    assert list(copies.iterdir()) == [first.path]
+    assert verify(first.path)

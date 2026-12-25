@@ -34,6 +34,42 @@ body.collapsed #sidebar{display:none}
 .compose-area,#timeline>.thread{width:min(790px,calc(100% - 56px));margin-inline:auto}
 .compose-area{padding:12px 0 22px}
 .welcome{text-align:center;margin-bottom:25px}
+.chat-modes{display:inline-flex;gap:3px;padding:4px;border-radius:24px;background:var(--pale);margin-top:23px}
+.chat-modes button{font-size:14px;padding:7px 16px;border-radius:20px;color:var(--muted)}
+.chat-modes button[aria-pressed=true]{color:white;background:var(--accent)}
+.chat-modes button[aria-pressed=false]:hover{background:var(--line)}
+#public-start{text-align:center;margin-top:18px}
+.workspace:not(.empty) #public-start{display:none}
+.workspace.simulating{display:grid;grid-template-columns:minmax(0,1fr) minmax(265px,28%);grid-template-rows:minmax(0,1fr) auto}
+#simulation{grid-area:1/2/3/3;border-left:1px solid var(--line);padding:8px 22px 32px;overflow:auto;font-size:14px}
+#simulation h3,.sim-invite h2{font:500 23px/1.15 var(--serif);margin:0 0 10px}
+.sim-invite h2{font-size:32px}
+.sim-invite{max-width:430px;margin:9vh auto 0}
+.sim-invite .sim-line{margin-top:24px}
+.sim-line{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.sim-times{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
+.sim-section{padding:18px 0;border-bottom:1px solid var(--line);margin-bottom:4px}
+.sim-section:first-child{padding-top:0}
+.sim-section p{margin:8px 0 12px;line-height:1.5}
+.sim-section .button,.sim-section .primary{font-size:13px;padding:6px 10px}
+.sim-section .link,#simulation>.link{font-size:13px;margin-top:8px}
+.sim-clock{font-variant-numeric:tabular-nums;color:var(--accent);margin-bottom:12px}
+.sim-stat,.sim-message .link,#group-author{font-size:13px;color:var(--muted)}
+.sim-message{margin-bottom:22px}
+.sim-message .link{padding:3px 0;color:var(--accent)}
+.sim-quote{padding-left:10px;border-left:2px solid #a5b195;color:var(--muted);font-size:13px;overflow-wrap:anywhere;margin:4px 0}
+.sim-person{padding:4px 12px 4px 8px;background:var(--pale);border:1px solid var(--line);border-radius:7px}
+#group-author{margin-bottom:8px}
+.sim-progress{color:var(--accent)}
+#simulation[aria-busy=true]{opacity:.65;pointer-events:none}
+@media(max-width:1050px){
+  .workspace.simulating{display:flex}
+  #simulation{flex:0 0 auto;max-height:29vh;border:0;border-bottom:1px solid var(--line);padding:8px 20px 16px}
+  .sim-section{padding:10px 0}
+  .sim-section p{margin:4px 0 8px}
+  .sim-invite{margin-top:12px}
+  .chat-modes button{padding:7px 10px;font-size:13px}
+}
 h1{font:400 clamp(42px,4.2vw,67px)/1.12 var(--serif);letter-spacing:-.045em;margin:0}
 .workspace:not(.empty) .welcome,.workspace:not(.empty) .quick{display:none}
 #composer{border:1px solid #d9d9d4;border-radius:18px;box-shadow:0 3px 12px #20241c07;background:white;transition:box-shadow .15s,border-color .15s}

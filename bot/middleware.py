@@ -36,6 +36,8 @@ class AccessMiddleware(BaseMiddleware):
         if experiment:
             if uid != experiment.uid:
                 return
+            if not experiment.owner and (not self.public_dialogue or isinstance(event, CallbackQuery)):
+                return
         elif not users.is_allowed(uid) and (not self.public_dialogue or isinstance(event, CallbackQuery)):
             return
         with userctx.user_scope(uid):

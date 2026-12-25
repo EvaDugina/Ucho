@@ -51,6 +51,7 @@ class Room:
     grants: dict[str, str] = field(default_factory=dict)
     panels: dict[str, dict] = field(default_factory=dict)
     service: list[list[int]] = field(default_factory=list)
+    last_service_mid: int = 0
     # Позиции журнала сохраняются и после удаления отдельных сообщений.
     seq: int = 0
     reset: int = 0
@@ -64,6 +65,9 @@ class Room:
     reached: int = 0
     replies: list[dict] = field(default_factory=list)
     automatic: dict = field(default_factory=dict)
+    unconfirmed: dict[str, dict] = field(default_factory=dict)
+    missing_ids: int = 0
+    last_failure: dict = field(default_factory=dict)
     retry_at: int = 0
 
     def know(self, uid):
@@ -77,7 +81,27 @@ class Room:
         self.count = self.reached = 0
         self.window = []
         self.burst = False
-        self.automatic = {}
+        if self.automatic:
+            self.retry_at = 0
+            self.automatic = {}
+
+    def finish_job(self, job, now):
+        self.retry_at = 0
+        if self.replies and self.replies[0] is job:
+            self.replies.pop(0)
+        elif self.automatic is job:
+            self.automatic = {}
+            if job["kind"] == "sunday":
+                self.next_sunday = sunday(now + 1)
+            elif job["kind"] == "burst":
+                self.burst = False
+            else:
+                self.reached = 0
+
+    def hold_delivery(self, job, now):
+        """Отделяем неподтверждённую часть от очереди до решения владельца."""
+        self.finish_job(job, now)
+        self.unconfirmed[token()] = job
 
     def set_admin(self, enabled, at):
         if enabled == self.admin:
@@ -112,6 +136,10 @@ class Room:
     def due(self, now):
         if self.stage != "active" or not self.admin or self.replies or now < self.last_at + QUIET:
             return None
+        if self.automatic.get("resumed"):
+            return self.automatic["kind"]
+        if self.unconfirmed:
+            return None
         if self.next_sunday and now >= self.next_sunday:
             return "sunday"
         if self.burst:
@@ -123,7 +151,9 @@ class Room:
     def arrived(self, mid, at):
         self.last_mid = max(mid, self.last_mid)
         self.last_at = max(at, self.last_at)
-        self.automatic = {}
+        if self.automatic:
+            self.retry_at = 0
+            self.automatic = {}
 
     def accept(self, row):
         """Применение уже записанного текста одинаково в обработчике и после сбоя."""

@@ -57,6 +57,7 @@ class Devices:
     def authorized(self, request):
         hashed = digest(request.cookies.get(COOKIE, ""))
         if request["mobile"]:
+            request["phone_id"] = hashed
             return self.phone.get(hashed, 0) > time.time()
         return self.db.execute("SELECT 1 FROM devices WHERE digest=? AND expires>?",
                                (hashed, time.time())).fetchone() is not None
@@ -69,6 +70,10 @@ class Devices:
         url = f"http://{self.wifi}/"
         qr = segno.make_qr(url + "#pair=" + code, error="m")
         return {"url": url, "code": code, "expires": PAIR_SECONDS, "png": qr.png_data_uri(scale=7)}
+
+    def expire_phones(self):
+        now = time.time()
+        self.phone = {key: end for key, end in self.phone.items() if end > now}
 
     def exchange(self, code):
         if not self.invitation:

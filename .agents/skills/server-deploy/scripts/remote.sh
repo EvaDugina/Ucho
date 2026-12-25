@@ -7,6 +7,10 @@ export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o Con
 exec 3>&1 >/dev/null 2>&1
 stage=arguments
 switching=0
+# Разрешён только проверенный переход между двумя версиями файла в Git.
+legacy=b7a178bf1e2964fc95d00c59364c00741265585f
+with_keys=518830d3be40821bce49ed220026ba8186baeefb
+keys_volume=ucho_group-keys
 
 report() { printf '%s\n' "$*" >&3; }
 inspect_bot() { docker container inspect --format "$1" ucho-bot; }
@@ -32,39 +36,105 @@ check_tree() {
     [[ -z $status ]]
 }
 
+compose_blob() {
+    local blob
+    blob=$(git rev-parse --verify "$1:docker-compose.yml") || return 1
+    [[ $blob == "$legacy" || $blob == "$with_keys" ]] || return 1
+    [[ $(git ls-tree "$1" -- docker-compose.yml) == "100644 blob $blob"$'\tdocker-compose.yml' ]] || return 1
+    printf '%s\n' "$blob"
+}
+
+# Для тома важны имя и владелец, путь Docker на хосте непереносим.
+# Запрещены и подмены через driver_opts местного драйвера.
+keys_identity() {
+    local found meta
+    found=$(docker volume ls --filter "name=^$keys_volume$" --format '{{.Name}}') || return 1
+    [[ -n $found ]] || return 0
+    [[ $found == "$keys_volume" ]] || return 1
+    meta=$(docker volume inspect --format '{{.Driver}} {{.Scope}} {{if .Options}}custom{{else}}plain{{end}} {{index .Labels "com.docker.compose.project"}} {{index .Labels "com.docker.compose.volume"}} {{.CreatedAt}}' "$keys_volume") || return 1
+    [[ $meta == 'local local plain ucho group-keys '?* ]] || return 1
+    printf '%s\n' "$meta"
+}
+
+live_layout() {
+    local mounts binds
+    mounts=$(inspect_bot '{{range .Mounts}}{{if eq .Type "volume"}}{{println .Type .Name .Destination .RW}}{{else}}{{println .Type .Source .Destination .RW}}{{end}}{{end}}' | sed '/^$/d' | sort) || return 1
+    binds=$(printf 'bind %s %s true\n' "$app/.logs" /app/.logs "$BACKUP_HOST_PATH" /backups "$VAULT_HOST_PATH" /vault | sort) || return 1
+    if [[ $mounts == "$binds" ]]; then
+        printf '%s\n' "$legacy"
+    elif [[ $mounts == "$binds"$'\n'"volume $keys_volume /group-keys true" ]]; then
+        printf '%s\n' "$with_keys"
+    else
+        return 1
+    fi
+}
+
+# Сравниваем только метаданные закрытых файлов. Fast-forward вправе
+# обновить один docker-compose.yml, но не override и не .env.
+settings_stamp() { stat -c '%d:%i:%y:%z' ../compose.server.yml .env; }
+
+check_files() {
+    local volumes expected=''
+    [[ -f docker-compose.yml && ! -L docker-compose.yml ]] || return 1
+    [[ $(git hash-object --no-filters docker-compose.yml) == "$disk" ]] || return 1
+    [[ $(settings_stamp) == "$settings" ]] || return 1
+    [[ $(compose_bot config --services) == bot && $(compose_bot config --images) == ucho-bot ]] || return 1
+    if [[ $disk == "$with_keys" ]]; then expected=group-keys; fi
+    volumes=$(compose_bot config --volumes) || return 1
+    [[ $volumes == "$expected" ]]
+}
+
+check_volume() {
+    local identity
+    identity=$(keys_identity) || return 1
+    if [[ $1 == "$with_keys" ]]; then
+        [[ -n $identity ]] || return 1
+        # Запоминаем созданный Compose том и сверяем его вплоть до конца
+        # проверки Telegram, в том числе при откате.
+        if [[ -z $keys_before ]]; then keys_before=$identity; fi
+    fi
+    [[ $identity == "$keys_before" ]]
+}
+
+# RW у подключения не гарантирует доступ UID бота к каталогу нового тома.
+# Проверяем от штатного пользователя, без чтения ключей и пробных файлов.
+check_keys_access() {
+    docker exec "$1" sh -ec 'test -d /group-keys && test -r /group-keys && test -w /group-keys && test -x /group-keys'
+}
+
 check_layout() {
-    local mounts created file
-    [[ $(owner) == 'ucho bot ucho-bot' ]]
-    [[ $(inspect_bot '{{index .Config.Labels "com.docker.compose.project.config_files"}}') == "$app/docker-compose.yml,$base/compose.server.yml" ]]
-    [[ $(inspect_bot '{{.HostConfig.NetworkMode}} {{len .HostConfig.PortBindings}}') == 'ucho_default 0' ]]
-    mounts=$(inspect_bot '{{range .Mounts}}{{println .Type .Source .Destination .RW}}{{end}}' | sed '/^$/d' | sort)
-    [[ $mounts == "$(printf 'bind %s %s true\n' "$app/.logs" /app/.logs "$BACKUP_HOST_PATH" /backups "$VAULT_HOST_PATH" /vault | sort)" ]]
-    [[ $(compose_bot config --services) == bot && $(compose_bot config --images) == ucho-bot ]]
-    [[ $(compose_bot ps -q bot) == "$(inspect_bot '{{.Id}}')" ]]
-    # config --hash и метка контейнера в Compose 2.40 могут расходиться даже
-    # при одинаковых настройках. Изменения файлов после запуска требуют проверки.
-    created=$(inspect_bot '{{.Created}}')
-    [[ -n $created ]]
-    created=$(date -d "$created" +%s)
-    for file in docker-compose.yml ../compose.server.yml .env; do
-        [[ -f $file && ! -L $file && $(stat -c %Z "$file") -lt $created ]]
-    done
+    check_files || return 1
+    [[ $(owner) == 'ucho bot ucho-bot' ]] || return 1
+    [[ $(inspect_bot '{{index .Config.Labels "com.docker.compose.project.config_files"}}') == "$app/docker-compose.yml,$base/compose.server.yml" ]] || return 1
+    [[ $(inspect_bot '{{.HostConfig.NetworkMode}} {{len .HostConfig.PortBindings}}') == 'ucho_default 0' ]] || return 1
+    [[ $(compose_bot ps -q bot) == "$(inspect_bot '{{.Id}}')" ]] || return 1
+    [[ $(live_layout) == "$1" ]] || return 1
+    check_volume "$1"
 }
 
 check_original() {
     [[ $(inspect_bot '{{.Id}} {{.Image}} {{.State.Status}}') == "$original $previous running" ]]
     [[ $(config_id) == "$config" ]]
     [[ $(image_id ucho-bot) == "$previous" ]]
-    check_layout
+    check_layout "$initial"
 }
 
 # Меню может остаться от старого запуска. Отдельно ждём polling именно этого процесса.
 healthy() {
-    local id started deadline
+    local id started deadline actual
     id=$(inspect_bot '{{.Id}}') || return 1
     [[ $id =~ ^[a-f0-9]{64}$ ]] || return 1
     [[ $(inspect_bot '{{.Image}} {{.State.Status}}') == "$1 running" ]] || return 1
-    [[ $(config_id) == "$config" ]] || return 1
+    check_layout "$2" || return 1
+    actual=$(config_id) || return 1
+    [[ $actual =~ ^[a-f0-9]{64}$ ]] || return 1
+    # config --hash и метка контейнера в Compose 2.40 могут расходиться.
+    # Новую метку принимаем только при первом подключении проверенного тома.
+    if [[ $2 == "$initial" ]]; then
+        [[ $actual == "$config" ]] || return 1
+    else
+        [[ $initial == "$legacy" && $2 == "$with_keys" && $actual != "$config" ]] || return 1
+    fi
     started=$(inspect_bot '{{.State.StartedAt}}') || return 1
     timeout 100 docker exec "$id" python -m deploy.verify_menu || return 1
     # До polling бот может восстанавливать ответ, прерванный перезапуском.
@@ -78,6 +148,8 @@ healthy() {
                 /Run polling for bot|Connection established/ {failed=0}
                 /Failed to fetch updates|TelegramConflictError|Polling stopped/ {failed=1}
                 END {exit failed}' || return 1
+            [[ $(config_id) == "$actual" ]] || return 1
+            check_layout "$2" || return 1
             return 0
         fi
         sleep 2
@@ -100,10 +172,19 @@ rollback() {
         [[ $(owner) == 'ucho bot ucho-bot' ]] || return 1
     fi
     docker image tag "$backup" ucho-bot || return 1
-    if [[ $active != "$original" || $(inspect_bot '{{.State.Status}}') != running ]]; then
-        start_bot || return 1
+    # Compose мог успеть создать том, но ещё не заменить контейнер.
+    if [[ -z $keys_before && $disk == "$with_keys" ]]; then
+        keys_before=$(keys_identity) || return 1
     fi
-    healthy "$previous"
+    if [[ $active == "$original" && $(inspect_bot '{{.State.Status}}') == running ]]; then
+        healthy "$previous" "$initial" || return 1
+        return 0
+    fi
+    # Возвращаем образ на текущем Compose. Ключи остаются в том же томе.
+    check_files || return 1
+    check_volume "$initial" || return 1
+    start_bot || return 1
+    healthy "$previous" "$disk"
 }
 
 finish() {
@@ -127,7 +208,7 @@ trap finish EXIT
 release() {
     # EXIT выполняется после выхода из функции. Состояние отката нужно оставить
     # доступным до завершения процесса, в том числе при срабатывании errexit.
-    local mode=$1 target=$2 head path
+    local mode=$1 target=$2 head path created next_disk
     [[ $target =~ ^[a-f0-9]{40}$ ]]
     case "$mode" in
         check) [[ $# == 3 && $3 =~ ^[a-f0-9]{40}$ ]] ;;
@@ -160,8 +241,30 @@ release() {
     previous=$(inspect_bot '{{.Image}}')
     config=$(config_id)
     [[ $head =~ ^[a-f0-9]{40}$ && $original =~ ^[a-f0-9]{64}$ && $previous =~ ^sha256:[a-f0-9]{64}$ && $config =~ ^[a-f0-9]{64}$ ]]
+    disk=$(compose_blob "$head")
+    initial=$(live_layout)
+    keys_before=$(keys_identity)
+    settings=$(settings_stamp)
+    created=$(inspect_bot '{{.Created}}')
+    [[ -n $created && -n $settings ]]
+    created=$(date -d "$created" +%s)
+    for path in ../compose.server.yml .env; do
+        [[ -f $path && ! -L $path && $(stat -c %Z "$path") -lt $created ]]
+    done
+    if [[ $disk == "$initial" ]]; then
+        [[ $(stat -c %Z docker-compose.yml) -lt $created ]]
+    else
+        # Незавершённая сборка после fast-forward: до переключения мог
+        # остаться исходный контейнер без тома. Требуем закреплённый образ.
+        [[ $initial == "$legacy" && $disk == "$with_keys" ]]
+        [[ $(image_id "ucho-bot:rollback-${previous#sha256:}") == "$previous" ]]
+    fi
     check_original
     [[ $(image_id "$previous") == "$previous" ]]
+    if [[ $initial == "$with_keys" ]]; then
+        stage=keys-access
+        check_keys_access "$original"
+    fi
     stage=refs
     if [[ $mode == check ]]; then
         check_refs "$3"
@@ -177,11 +280,13 @@ release() {
     git fetch --quiet --no-tags origin refs/heads/stable:refs/remotes/origin/stable
     [[ $(git rev-parse --verify FETCH_HEAD) == "$target" ]]
     git merge-base --is-ancestor "$head" "$target"
-    git diff --quiet "$head" "$target" -- docker-compose.yml .dockerignore
+    git diff --quiet "$head" "$target" -- .dockerignore
+    next_disk=$(compose_blob "$target")
+    [[ $next_disk == "$disk" || ( $disk == "$legacy" && $next_disk == "$with_keys" ) ]]
     check_tree "$head"
-    if [[ $head == "$target" && $(image_id "ucho-bot:stable-$target") == "$previous" ]]; then
+    if [[ $initial == "$disk" && $head == "$target" && $(image_id "ucho-bot:stable-$target") == "$previous" ]]; then
         stage=current
-        healthy "$previous"
+        healthy "$previous" "$disk"
         report "CURRENT $target $previous"
         return
     fi
@@ -193,6 +298,7 @@ release() {
     report "BACKUP $backup"
     stage=fast-forward
     git merge --ff-only --quiet "$target"
+    disk=$next_disk
     check_tree "$target"
     check_refs "$target"
     check_original
@@ -218,9 +324,12 @@ release() {
     docker image tag "$candidate" ucho-bot
     switching=1
     start_bot
+    if [[ $disk == "$with_keys" ]]; then
+        stage=keys-access
+        check_keys_access "$(inspect_bot '{{.Id}}')"
+    fi
     stage=health
-    check_layout
-    healthy "$candidate"
+    healthy "$candidate" "$disk"
     switching=0
     stage=mark
     docker image tag "$candidate" "ucho-bot:stable-$target"

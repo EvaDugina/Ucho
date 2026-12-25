@@ -6,6 +6,10 @@ import unittest
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1] / "scripts" / "remote.sh"
+COMPOSE = (PACKAGE.parents[4] / "docker-compose.yml").read_text(encoding="utf-8")
+LEGACY = COMPOSE.replace("      GROUP_KEYS_PATH: /group-keys\n", "").removesuffix(
+    "      - group-keys:/group-keys\n\nvolumes:\n  group-keys:\n"
+)
 
 # Состояние Docker вынесено из репозитория, чтобы проверить и защиту грязной копии.
 DOCKER = r"""#!/bin/bash
@@ -19,13 +23,22 @@ case "$*" in
         case "$4" in
             *working_dir*) echo "$LAB/app";;
             *config_files*) echo "$LAB/app/docker-compose.yml,$LAB/compose.server.yml";;
-            *config-hash*) echo "$config";;
+            *config-hash*)
+                if [[ -f mounted || ( $fault == drift && $image == "$new" ) ]]; then
+                    echo "$updated"
+                else
+                    echo "$config"
+                fi;;
             *compose.project*) echo "ucho bot ucho-bot";;
             *NetworkMode*) echo 'ucho_default 0';;
             *Mounts*)
                 echo "bind $LAB/app/.logs /app/.logs true"
                 echo "bind $LAB/vault /vault true"
-                echo "bind $LAB/backups /backups true";;
+                echo "bind $LAB/backups /backups true"
+                if [[ -f mounted ]]; then
+                    echo "volume $(cat mounted) /group-keys true"
+                fi
+                if [[ $fault == extra ]]; then echo "bind /tmp /other true"; fi;;
             '{{.Id}} {{.Image}} {{.State.Status}}') echo "$id $image $status";;
             '{{.Image}} {{.State.Status}}') echo "$image $status";;
             '{{.Id}} {{.State.Status}} {{.State.StartedAt}}') echo "$id $status start";;
@@ -37,6 +50,11 @@ case "$*" in
             *) exit 44;;
         esac;;
     'container ls '*) echo "$id";;
+    'volume ls --filter name=^ucho_group-keys$ --format {{.Name}}')
+        if [[ -f volume ]]; then echo ucho_group-keys; fi;;
+    'volume inspect '*)
+        [[ ${!#} == ucho_group-keys ]]
+        cat volume;;
     'image inspect '*)
         if [[ $5 == sha256:* ]]; then echo "$5"; else cat "$5"; fi;;
     'image tag '*)
@@ -47,6 +65,8 @@ case "$*" in
         case "$*" in
             'config --services') echo bot;;
             'config --images') echo ucho-bot;;
+            'config --volumes')
+                if grep -q '^  group-keys:' app/docker-compose.yml; then echo group-keys; fi;;
             'ps -q bot') echo "$id";;
             '-f - build bot')
                 grep -q 'image: ucho-bot:candidate' || exit 47
@@ -55,13 +75,24 @@ case "$*" in
                 echo "$new" > ucho-bot:candidate;;
             'up -d --no-deps --no-build --pull never --force-recreate bot')
                 image=$(cat ucho-bot)
+                if grep -q '^  group-keys:' app/docker-compose.yml; then
+                    if [[ ! -f volume ]]; then echo "local local plain ucho group-keys first" >volume; fi
+                    [[ $fault != before_recreate ]]
+                    echo ucho_group-keys >mounted
+                    if [[ $fault == wrong_mount && $image == "$new" ]]; then echo other >mounted; fi
+                fi
                 echo "$next $image running" >live
                 [[ $fault != switch || $image != "$new" ]];;
             *) exit 45;;
         esac;;
     'run --rm --pull never --network none '*)
         [[ $* == *"$new pytest "*"tests/smoke" && $fault != tests ]]
-        if [[ $fault == race ]]; then git -C origin update-ref refs/heads/master "$before"; fi;;
+        if [[ $fault == race ]]; then git -C origin update-ref refs/heads/master "$before"; fi
+        if [[ $fault == override ]]; then touch compose.server.yml; fi
+        if [[ $fault == replace ]]; then echo "local local plain ucho group-keys replaced" >volume; fi;;
+    'exec '*' sh -ec '*)
+        [[ $2 == "$id" && -f mounted && $fault != keys_denied ]]
+        [[ $5 == 'test -d /group-keys && test -r /group-keys && test -w /group-keys && test -x /group-keys' ]];;
     'exec '*)
         [[ $* == *'python -m deploy.verify_menu' ]]
         [[ $fault != both && ( $fault != menu || $image != "$new" ) ]];;
@@ -84,11 +115,12 @@ class ReleaseTest(unittest.TestCase):
         self.env = dict(
             PATH=f"{self.lab}:/usr/bin:/bin", HOME=folder.name, LAB=folder.name,
             GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_NOSYSTEM="1",
-            old=self.old, new=self.new, config="c" * 64, next="d" * 64, fault="",
+            old=self.old, new=self.new, config="c" * 64, updated="f" * 64, next="d" * 64, fault="",
         )
         self.git("init", "--bare", "origin")
         self.git("init", "-b", "master", "source")
         self.git("-C", "source", "remote", "add", "origin", str(self.lab / "origin"))
+        (self.lab / "source/docker-compose.yml").write_text(LEGACY)
         self.before = self.commit("before")
         self.env["before"] = self.before
         self.git("-C", "source", "push", "origin", "master", "master:stable")
@@ -120,11 +152,15 @@ else exec /usr/bin/git "$@"; fi
                               text=True, capture_output=True).stdout.strip()
 
     def commit(self, label):
-        (self.lab / "source/docker-compose.yml").touch()
         (self.lab / "source/version").write_text(label)
         self.git("-C", "source", "add", ".")
         self.git("-C", "source", "commit", "-m", label)
         return self.git("-C", "source", "rev-parse", "HEAD")
+
+    def update_compose(self, content=COMPOSE):
+        (self.lab / "source/docker-compose.yml").write_text(content)
+        self.target = self.commit("compose")
+        self.git("-C", "source", "push", "origin", "master")
 
     def remote(self, *args, ok=True):
         result = subprocess.run(["bash", "-s", "--", *args], input=PACKAGE.read_text(),
@@ -153,6 +189,105 @@ else exec /usr/bin/git "$@"; fi
         self.assertEqual(self.git("-C", "app", "rev-parse", "HEAD"), self.before)
         self.assertIn("LIVE " + self.target, self.remote("deploy", self.target, *args[1:]))
         self.assertEqual(self.git("-C", "app", "rev-parse", "HEAD"), self.target)
+
+    def test_group_keys_and_next_release(self):
+        self.update_compose()
+        self.assertIn("LIVE " + self.target, self.remote(*self.publish()))
+        self.assertEqual((self.lab / "mounted").read_text().strip(), "ucho_group-keys")
+        args = self.remote("check", self.target, self.target).split()
+        self.assertIn("CURRENT ", self.remote("deploy", self.target, *args[1:]))
+        self.assertEqual((self.lab / "calls").read_text().count("up -d"), 1)
+        self.before = self.target
+        self.env["old"] = self.new
+        self.env["new"] = "sha256:" + "9" * 64
+        self.target = self.commit("next")
+        self.git("-C", "source", "push", "origin", "master")
+        self.assertIn("LIVE " + self.target, self.remote(*self.publish()))
+        self.assertIn("first", (self.lab / "volume").read_text())
+
+    def test_group_keys_retry_after_failed_smoke(self):
+        self.update_compose()
+        self.failure("tests", "STOP smoke", 0)
+        self.env["fault"] = ""
+        args = self.remote("check", self.target, self.target).split()
+        self.assertIn("LIVE ", self.remote("deploy", self.target, *args[1:]))
+
+    def test_group_keys_rollback(self):
+        self.update_compose()
+        self.failure("menu", "ROLLED_BACK health", 2)
+        self.assertIn("first", (self.lab / "volume").read_text())
+        self.assertEqual((self.lab / "mounted").read_text().strip(), "ucho_group-keys")
+        self.assertIn("READY ", self.remote("check", self.target, self.target))
+        self.assertNotIn("volume rm", (self.lab / "calls").read_text())
+
+    def test_wrong_new_mount_rolls_back(self):
+        self.update_compose()
+        self.failure("wrong_mount", "ROLLED_BACK health", 2)
+
+    def test_failure_after_volume_creation_keeps_original(self):
+        self.update_compose()
+        self.failure("before_recreate", "ROLLED_BACK switch", 1)
+        self.assertFalse((self.lab / "mounted").exists())
+        self.assertIn("first", (self.lab / "volume").read_text())
+
+    def test_missing_keys_volume(self):
+        self.update_compose()
+        self.assertIn("LIVE ", self.remote(*self.publish()))
+        (self.lab / "volume").unlink()
+        self.assertEqual(self.remote("check", self.target, self.target, ok=False), "STOP compose")
+
+    def test_keys_denied_on_first_start_rolls_back(self):
+        self.update_compose()
+        self.failure("keys_denied", "ROLLED_BACK keys-access", 2)
+        self.assertIn("first", (self.lab / "volume").read_text())
+
+    def test_keys_denied_on_running_bot_blocks_release(self):
+        self.update_compose()
+        self.assertIn("LIVE ", self.remote(*self.publish()))
+        self.env["fault"] = "keys_denied"
+        self.assertEqual(self.remote("check", self.target, self.target, ok=False), "STOP keys-access")
+        self.assertEqual((self.lab / "calls").read_text().count("up -d"), 1)
+
+    def test_dockerignore_still_protected(self):
+        (self.lab / "source/.dockerignore").write_text("changed")
+        self.update_compose()
+        self.assertEqual(self.remote(*self.publish(), ok=False), "STOP fetch")
+        self.assertNotIn("image tag", (self.lab / "calls").read_text())
+
+    def test_unapproved_compose_change(self):
+        self.update_compose(COMPOSE.replace("/group-keys", "/wrong"))
+        self.assertEqual(self.remote(*self.publish(), ok=False), "STOP fetch")
+        self.assertEqual(self.git("-C", "app", "rev-parse", "HEAD"), self.before)
+
+    def test_cannot_remove_group_keys(self):
+        self.update_compose()
+        self.assertIn("LIVE ", self.remote(*self.publish()))
+        self.before = self.target
+        self.update_compose(LEGACY)
+        self.assertEqual(self.remote(*self.publish(), ok=False), "STOP fetch")
+
+    def test_foreign_or_redirected_volume(self):
+        self.update_compose()
+        for meta in ("local local plain other group-keys first",
+                     "local local custom ucho group-keys first"):
+            (self.lab / "volume").write_text(meta)
+            self.assertEqual(self.remote("check", self.target, self.before, ok=False), "STOP compose")
+
+    def test_replaced_volume(self):
+        (self.lab / "volume").write_text("local local plain ucho group-keys first")
+        self.update_compose()
+        self.failure("replace", "STOP before-switch", 0)
+
+    def test_extra_mount(self):
+        self.env["fault"] = "extra"
+        self.assertEqual(self.remote("check", self.target, self.before, ok=False), "STOP compose")
+
+    def test_changed_override(self):
+        self.update_compose()
+        self.failure("override", "STOP before-switch", 0)
+
+    def test_unexpected_config_hash(self):
+        self.failure("drift", "ROLLED_BACK health", 2)
 
     def test_unavailable_remote(self):
         self.git("-C", "app", "remote", "set-url", "origin", str(self.lab / "missing"))

@@ -785,3 +785,42 @@ async def test_memory_pages_survive_partial_success(as_user, count, stub_complet
                                 text="Новая запись", metadata={"dialogue": True})
     await dialogue_memory.refresh(bot_id, edition)
     assert json.loads(model.await_args.args[1][1]["content"]) == [{"turn": 0, "user": "Новая запись"}]
+
+
+@pytest.mark.asyncio
+async def test_index_compacts_seen_without_replaying_old_messages_or_buttons(as_user):
+    state = request_runtime.load_state()
+    record = request_runtime.bot_state(state, 1)
+    record["seen"] = ["tap:early", *(f"message:{n}" for n in range(10000))]
+    request_runtime.save_state(state)
+    reloaded = request_runtime.load_state()
+    assert len(request_runtime.bot_state(reloaded, 1)["seen"]) <= request_runtime.RECENT_IDS
+    assert (userctx.user_root() / "_request.json").stat().st_size < 4096
+    edit = AsyncMock(return_value=True)
+    work = AsyncMock()
+    assert not await request_runtime.run(SimpleNamespace(id=1), as_user, "message:1", work)
+    assert not await request_runtime.edit_controls(1, as_user, "tap:early", edit)
+    work.assert_not_awaited()
+    edit.assert_not_awaited()
+    assert await request_runtime.edit_controls(2, as_user, "tap:early", edit)
+    assert await request_runtime.edit_controls(1, as_user, "tap:new", edit)
+    assert not await request_runtime.edit_controls(1, as_user, "tap:new", edit)
+    assert (1, as_user) not in request_runtime._locks
+
+
+def test_interrupted_index_migration_does_not_truncate_old_record(as_user, monkeypatch):
+    from bot.id_index import IdIndex
+
+    ids = [f"message:{n}" for n in range(100)]
+    state = {"bots": {"1": {"seen": ids.copy()}}}
+    path = userctx.user_root() / "_request.json"
+    path.write_text(json.dumps(state))
+
+    def fail(*args):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(IdIndex, "add", fail)
+    with pytest.raises(OSError):
+        request_runtime.save_state(state)
+    assert request_runtime.load_state()["bots"]["1"]["seen"] == ids
+    assert state["bots"]["1"]["seen"] == ids

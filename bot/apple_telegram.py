@@ -9,6 +9,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from . import (
     model_context,
+    ratelimit,
     request_runtime,
     session,
     session_log,
@@ -34,7 +35,9 @@ router.callback_query.outer_middleware(AccessMiddleware())
 def _can_manage():
     active = model_context.experiment.get()
     uid = userctx.current_uid()
-    return uid == active.uid if active else users.is_allowed(uid)
+    if active:
+        return uid == active.uid and active.owner
+    return users.is_allowed(uid)
 
 
 def _button(label, value):
@@ -440,7 +443,13 @@ async def react(message: Message):
 
     async def work():
         prepared = request_runtime.current().prepared
-        await _write(message.bot, event=prepared["event"], old_button=prepared.pop("old_button", None))
+        kwargs = dict(event=prepared["event"], old_button=prepared.pop("old_button", None))
+        if _can_manage() or (active and not getattr(active.chat, "phone", False)):
+            await _write(message.bot, **kwargs)
+        else:
+            # prepare уже записал raw. Ожидание можно отменить новой репликой.
+            async with ratelimit.public(uid=message.chat.id):
+                await _write(message.bot, **kwargs)
 
     active = model_context.experiment.get()
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work, prepare=prepare,

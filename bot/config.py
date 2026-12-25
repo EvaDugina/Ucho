@@ -162,7 +162,9 @@ LLM_TIMEOUT = float(os.getenv("LLM_TIMEOUT", "90"))
 # Анти-DoS/анти-спам на внешний LLM: минимальный интервал (сек) между
 # LLM-операциями одного пользователя. Вместе с single-flight (1 активный вызов
 # на пользователя) не даёт одному гостю спамом запросов занять весь контур.
-LLM_COOLDOWN_SEC = float(os.getenv("LLM_COOLDOWN_SEC", "4"))
+LLM_COOLDOWN_SEC = max(0.0, float(os.getenv("LLM_COOLDOWN_SEC", "4")))
+LLM_PUBLIC_CONCURRENCY = max(1, int(os.getenv("LLM_PUBLIC_CONCURRENCY", "4")))
+LLM_PUBLIC_CALLS_PER_MINUTE = max(1, int(os.getenv("LLM_PUBLIC_CALLS_PER_MINUTE", "60")))
 
 OWNER_TELEGRAM_ID = int(os.environ["OWNER_TELEGRAM_ID"])
 

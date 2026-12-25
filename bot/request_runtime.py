@@ -8,9 +8,11 @@ from collections.abc import Awaitable, Callable
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from weakref import WeakValueDictionary
 
 from . import model_context, userctx
 from .atomic import atomic_write_json
+from .id_index import IdIndex
 
 log = logging.getLogger(__name__)
 FAILURE_MESSAGE = "Не получилось подготовить ответ. Попробуй позже."
@@ -34,7 +36,8 @@ class Request:
 _current: ContextVar[Request | None] = ContextVar("manual_request", default=None)
 _deferred: ContextVar[asyncio.Event | None] = ContextVar("deferred_requests", default=None)
 _active: dict[tuple[int, int], Request] = {}
-_locks: dict[tuple[int, int], asyncio.Lock] = {}
+_locks = WeakValueDictionary()
+RECENT_IDS = 64
 
 
 def current() -> Request | None:
@@ -61,7 +64,25 @@ def bot_state(state: dict, bot_id: int) -> dict:
     return state["bots"].setdefault(str(bot_id), {"seen": [], "latest": {}, "waiting": None})
 
 
+def _index():
+    return IdIndex(userctx.user_root() / ".ucho" / "requests.sqlite3")
+
+
+def _seen(record, bot_id, request_id):
+    return request_id in record["seen"] or (
+        record.get("indexed") and _index().contains(f"{bot_id}:{request_id}".encode())
+    )
+
+
 def save_state(state: dict) -> None:
+    for bot_id, record in state["bots"].items():
+        ids = record.get("seen", [])
+        if len(ids) > RECENT_IDS:
+            # Сначала фиксируем старые ID. После сбоя повторная вставка безопасна.
+            split = len(ids) - RECENT_IDS // 2
+            _index().add(f"{bot_id}:{item}".encode() for item in ids[:split])
+            record["indexed"] = True
+            del ids[:split]
     atomic_write_json(userctx.user_root() / "_request.json", state)
 
 
@@ -71,7 +92,7 @@ async def edit_controls(bot_id, uid, request_id, edit):
     async with _locks.setdefault(key, asyncio.Lock()):
         state = load_state()
         record = bot_state(state, bot_id)
-        if key in _active or request_id in record["seen"] or not await edit(record):
+        if key in _active or _seen(record, bot_id, request_id) or not await edit(record):
             return False
         # За время редактирования клавиатуры другой бот мог обновить свой раздел.
         state = load_state()
@@ -191,7 +212,7 @@ async def run(
     async with _locks.setdefault(key, asyncio.Lock()):
         state = load_state()
         record = bot_state(state, bot.id)
-        if not resume and request_id in record["seen"]:
+        if not resume and _seen(record, bot.id, request_id):
             return False
         previous = _active.get(key)
         # Проверка и захват права на вариант атомарны относительно приёма нового текста.

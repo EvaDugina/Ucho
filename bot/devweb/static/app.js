@@ -5,6 +5,7 @@ import {page} from "./studio.js";
 import {actions, forgetArena} from "./lab.js";
 import {setupEditor} from "./editor.js";
 import {openDiary,openCollection} from "./books.js";
+import {groupChat} from "./simulation.js";
 
 const $ = id => document.getElementById(id);
 export function element(tag, cls, value) {
@@ -40,8 +41,26 @@ let sending = false;
 let draftMask = "";
 let editor;
 let thread;
+let mode = "owner", simulation;
+const roleNames = {owner:"Владелец", public:"Обычный пользователь", group:"Группа"};
+function chooseMode(value) {
+  mode = value;
+  $("workspace").classList.toggle("simulating", mode === "group");
+  $("simulation").hidden = $("group-author").hidden = mode !== "group";
+  $("chat-modes").hidden = !studio.commands?.liza || Boolean(studio.current);
+  for (const item of $("chat-modes").children) item.setAttribute("aria-pressed", item.dataset.mode === mode);
+  $("public-start").hidden = mode !== "public";
+  document.querySelector(".quick").hidden = mode !== "owner";
+  $("command-toggle").parentElement.hidden = mode === "group";
+  for (const item of $("commands").children) item.hidden = mode !== "owner" && item.dataset.cmd !== "pebble";
+  $("breadcrumb").textContent = "Чат с Лизой · " + roleNames[mode];
+  $("input").placeholder = mode === "group" ? "Сообщение в группу…" : "Напиши Лизе…";
+  $("input").disabled = mode === "group";
+  hideCommands();
+}
 const draftKey = id => "ucho-draft-" + (id || "new");
 function storeDraft() {
+  if (mode === "group") return;
   const key=draftKey(studio.current?.id);
   const text=$("input").value;
   try {
@@ -77,6 +96,10 @@ function removeChat(id) {
     studio.source?.close();
     studio.current=studio.source=null;
     sessionStorage.removeItem("ucho-chat");
+    simulation = null;
+    $("simulation").replaceChildren();
+    $("group-author").replaceChildren();
+    chooseMode("owner");
     thread.replaceChildren();
     $("workspace").classList.add("empty");
     loadDraft(null);
@@ -88,7 +111,7 @@ function setPanel(name) {
   $("books").hidden = true;
   for (const panel of ["login", "workspace", "editor", "page"]) $(panel).hidden = panel !== name;
   document.querySelectorAll("[data-panel]").forEach(n => n.classList.toggle("active", n.dataset.panel === ui.panel));
-  $("breadcrumb").textContent = name === "editor" ? "Редактор промптов" : "Чат с Лизой";
+  $("breadcrumb").textContent = name === "editor" ? "Редактор промптов" : "Чат с Лизой · " + roleNames[mode];
   document.body.classList.remove("drawer-open");
 }
 function historyList() {
@@ -134,7 +157,7 @@ function inputs() {
   mask.disabled = true;
   mask.closest("label").title = "Маска Лизы";
   mask.setAttribute("aria-label", "Маска Лизы");
-  $("send").disabled = sending || !$("input").value.trim();
+  $("send").disabled = sending || $("input").disabled || !$("input").value.trim();
 }
 function fresh() {
   if (!canLeave()) return;
@@ -145,6 +168,11 @@ function selectChat(chat) {
   $("diary-status").hidden=true;
   studio.source?.close();
   studio.current = chat;
+  simulation = null;
+  $("simulation").removeAttribute("aria-busy");
+  $("simulation").replaceChildren();
+  $("group-author").replaceChildren();
+  chooseMode(chat?.mode || "owner");
   sessionStorage.setItem("ucho-chat", chat?.id || "");
   setPanel("workspace");
   $("model").value = chat?.model || Object.keys(studio.models)[0];
@@ -155,6 +183,10 @@ function selectChat(chat) {
   $("workspace").classList.add("empty");
   historyList();
   if (!chat) return;
+  if (chat.mode === "group") {
+    $("workspace").classList.remove("empty");
+    simulation = groupChat(chat, thread, scrollEnd);
+  }
   const source = new EventSource("/api/chats/" + chat.id + "/events");
   studio.source = source;
   function on(name, fn) {
@@ -163,6 +195,7 @@ function selectChat(chat) {
     });
   }
   on("info",updateChat);
+  on("group", () => simulation?.refresh());
   on("warning",notice);
   on("deleted",()=>{
     removeChat(chat.id);
@@ -170,6 +203,11 @@ function selectChat(chat) {
   });
   let waiting = null;
   on("snapshot", state => {
+    if (chat.mode === "group") {
+      updateChat(state);
+      simulation.refresh();
+      return;
+    }
     waiting = state.waiting;
     if (state.cleared) {
       if ($("dialog").open) close();
@@ -226,7 +264,7 @@ function selectChat(chat) {
       }).catch(e=>notice(e.message));
     }
   };
-  source.onopen = () => { if (!$("workspace").hidden) $("breadcrumb").textContent = "Чат с Лизой"; };
+  source.onopen = () => { if (!$("workspace").hidden) $("breadcrumb").textContent = "Чат с Лизой · " + roleNames[mode]; };
 }
 function nearEnd() {
   const list = $("timeline");
@@ -291,7 +329,12 @@ function renderTurn(turn, waiting) {
   if (!turn.variant && !turn.confirmed) {
     node.append(element("div", "user-text", turn.input), copyMessage(turn.input, "Скопировать своё сообщение"));
   }
-  const tools = turn.steps.length ? actions(turn, {chat: studio.current.id, turn: turn.id}) : null;
+  if (mode === "public" && turn.status === "готово" && !turn.messages.length && !turn.steps.length) {
+    node.append(element("small", "status", "Команда недоступна обычному пользователю."));
+    return node;
+  }
+  const tools = turn.steps.length ? actions(mode === "public" ? {...turn,task:null} : turn,
+    {chat: studio.current.id, turn: turn.id}) : null;
   const speaker = element("div", "speaker");
   speaker.append(element("b", "", "Лиза"));
   if (turn.steps.length) {
@@ -397,6 +440,10 @@ function renderTurn(turn, waiting) {
 }
 async function submit(button) {
   if (sending || (!button && !$("input").value.trim())) return;
+  if (mode === "group") {
+    if (!button && simulation) await simulation.send().catch(err => notice(err.message));
+    return;
+  }
   const model = $("model").value;
   const mask = $("mask").disabled ? null : $("mask").value || null;
   const original = $("input").value;
@@ -406,7 +453,7 @@ async function submit(button) {
   try {
     let chat = studio.current;
     if (!chat) {
-      chat = await api("chats", "POST");
+      chat = await api("chats", "POST", {mode});
       studio.chats.unshift(chat);
       const pending = sessionStorage.getItem(draftKey(null));
       if(pending)sessionStorage.setItem(draftKey(chat.id),pending);
@@ -488,10 +535,10 @@ async function boot() {
   editor = setupEditor(() => navigate("workspace"));
   try {
     const params = new URLSearchParams(location.hash.slice(1));
-    const key = params.get("key"), pair = params.get("pair");
-    if (key || pair) {
+    const key = params.get("key");
+    if (key) {
       history.replaceState(null, "", location.pathname);
-      await api("login", "POST", {key, pair});
+      await api("login", "POST", {key});
     }
     const data = await api("catalog");
     $("provider-status").hidden = data.llm_ready;
@@ -516,6 +563,7 @@ async function boot() {
     for (const [id, label] of Object.entries(data.models)) $("model").add(new Option(label, id));
     for (const [command, desc] of Object.entries(data.commands)) {
       const button = element("button");
+      button.dataset.cmd = command;
       button.type = "button";
       button.append(element("code", "", "/" + command), element("small", "", desc));
       button.onclick = () => pickCommand("/" + command, false);
@@ -525,21 +573,12 @@ async function boot() {
   } catch (err) {
     setPanel("login");
     $("new-chat").disabled = $("open-editor").disabled = true;
-    const mobile = location.port === "8081";
-    $("phone-login").hidden = !mobile;
-    $("desktop-login").hidden = mobile;
+    $("desktop-login").hidden = false;
     if (err.status !== 401 || err.message !== "В этом браузере нужно войти на стенд.") {
       $("login-error").textContent = err.message;
     }
   }
 }
-$("phone-login").onsubmit = async event => {
-  event.preventDefault();
-  try {
-    await api("login","POST",{pair:$("phone-code").value.trim()});
-    location.replace("/");
-  } catch (err) { $("login-error").textContent = err.message; }
-};
 $("logout").onclick = async () => {
   if (!canLeave()) return;
   try {
@@ -570,6 +609,7 @@ async function connectPhone() {
   tick();
   countdown = setInterval(tick,1000);
   modal("Подключить телефон",note("Подключи телефон к той же сети Wi-Fi и наведи камеру на QR-код."),
+    note("Откроется отдельный временный чат с публичной Лизой. Используй доверенную сеть, соединение по HTTP не зашифровано."),
     image,note("Или открой в браузере телефона"),element("code","",invitation.url),
     note("и введи код"),pin,status,
     row(button("Новый код",connectPhone),button("Отключить телефоны",async () => {
@@ -581,6 +621,28 @@ $("connect").onclick = () => connectPhone().catch(err=>notice(err.message));
 $("collection-open").onclick = () => openCollection(studio.current.id).catch(e=>notice(e.message));
 $("diary-open").onclick = () => openDiary(studio.current.id).catch(e=>notice(e.message));
 $("new-chat").onclick = fresh;
+for (const item of $("chat-modes").children) item.onclick = async () => {
+  if (sending || studio.current) return;
+  if (item.dataset.mode !== "group") {
+    chooseMode(item.dataset.mode);
+    $("input").focus();
+    return;
+  }
+  sending = true;
+  inputs();
+  try {
+    const chat = await api("chats", "POST", {mode:"group"});
+    studio.chats.unshift(chat);
+    if (!studio.current && ui.panel === "workspace") {
+      const model = $("model").value;
+      selectChat(chat);
+      if (model !== chat.model) {
+        updateChat(await api("chats/" + chat.id + "/model", "PUT", {model}));
+      }
+    }
+  } catch (error) { notice(error.message); }
+  finally { sending = false; inputs(); }
+};
 $("expand").onclick = $("collapse").onclick = $("backdrop").onclick = drawer;
 document.querySelectorAll("[data-panel]").forEach(btn => {
   btn.onclick = () => navigate(btn.dataset.panel).catch(err => notice(err.message));

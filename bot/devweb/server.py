@@ -7,6 +7,7 @@ import logging
 import secrets
 import sqlite3
 from contextlib import suppress
+from contextvars import copy_context
 from pathlib import Path
 
 from aiogram import Dispatcher
@@ -21,11 +22,12 @@ from ..services.session_messages import DOMAIN_LABELS
 from . import books
 from .chat import DIARY_COMMAND, RETENTION_MS, Chat, now_ms
 from .devices import Devices
-from .history import History
+from .history import History, _clear_runtime
 from .lab import Job, fork, scenario
 from .provider import probe
 from .scenarios import CASES
 from .settings import MODELS, Drafts, compare
+from .simulation import Simulation
 
 STATIC = Path(__file__).with_name("static")
 # Старые сообщения в истории ссылаются на исходное фото и стикер.
@@ -41,6 +43,7 @@ class Studio:
         self.devices = Devices(drafts.db, key, wifi)
         self.drafts = drafts
         self.chats = {}
+        self.phone_chats = {}
         self.jobs = {}
         self.history = history
         self.single = isinstance(drafts.edition, apples.AppleEdition)
@@ -60,11 +63,15 @@ class Studio:
         chat.on_clear = self.forget
         self.chats[str(chat.uid)] = chat
 
-    def new_chat(self):
+    def new_chat(self, mode="owner"):
+        if mode not in (("owner", "public", "group") if self.single else ("owner",)):
+            raise ValueError("Неизвестный режим чата.")
         uid = secrets.randbits(48) + 1
         while str(uid) in self.chats or userctx.root_for(uid).exists():
             uid = secrets.randbits(48) + 1
-        chat = Chat(uid)
+        chat = Chat(uid, mode)
+        if mode == "group":
+            chat.title = "Группа с Лизой"
         if not self.drafts.edition.reaction.auto_mask:
             chat.reaction_mask = self.drafts.edition.manual_mask()
         return chat
@@ -87,6 +94,14 @@ class Studio:
         if request.path.startswith("/api/") and request.path != "/api/login":
             if not self.devices.authorized(request):
                 raise web.HTTPUnauthorized(text="В этом браузере нужно войти на стенд.")
+        if request["mobile"]:
+            # Разрешаем только конкретные обработчики. Новый маршрут студии
+            # по умолчанию остаётся доступен исключительно с компьютера.
+            if request.path.startswith("/api/"):
+                if handler not in (self.login, self.logout, self.catalog, self.phone_chat):
+                    raise web.HTTPForbidden(text="Эта функция доступна только с компьютера.")
+            elif request.path not in {"/", "/phone.js", "/app.css", "/studio.css", "/lisa-gothic.woff"}:
+                raise web.HTTPForbidden()
         try:
             response = await handler(request)
         except sqlite3.Error:
@@ -108,7 +123,10 @@ class Studio:
         return self.devices.login(request, await body(request))
 
     async def logout(self, request):
-        return self.devices.logout(request)
+        response = self.devices.logout(request)
+        if request["mobile"]:
+            await self.clean_phones()
+        return response
 
     async def pair(self, request):
         if request["mobile"]:
@@ -116,6 +134,7 @@ class Studio:
         if request.method == "DELETE":
             self.devices.phone.clear()
             self.devices.invitation = None
+            await self.clean_phones()
             return web.json_response({"ok": True})
         return web.json_response(self.devices.invite())
 
@@ -123,6 +142,8 @@ class Studio:
         return web.json_response(await probe(llm._client))
 
     async def catalog(self, request):
+        if request["mobile"]:
+            return web.json_response({"mobile": True, "chats": []})
         return web.json_response({
             "wifi": bool(self.devices.wifi), "mobile": request["mobile"],
             "chats": self.list_chats(),
@@ -131,6 +152,53 @@ class Studio:
             "commands": ({item.command: item.description for item in BOT_COMMANDS} if self.single else
                          {item.command: item.description for item in STUDIO_COMMANDS} | {"dnevnik": DIARY_COMMAND}),
         })
+
+    async def phone_chat(self, request):
+        if not request["mobile"] or not self.single:
+            raise web.HTTPForbidden(text="Чат доступен только на подключённом телефоне в студии Лизы.")
+        text = None
+        if request.method == "POST":
+            data = await body(request)
+            text = data.get("text")
+            if set(data) != {"text"} or not isinstance(text, str) or not 1 <= len(text.strip()) <= 10000:
+                raise web.HTTPBadRequest(text="Пришли текст до 10 000 знаков.")
+            text = text.strip()
+            if text.startswith("/") and text not in {"/start", "/pebble"}:
+                raise web.HTTPForbidden(text="Доступны /start и /pebble.")
+        if not self.devices.authorized(request):
+            raise web.HTTPUnauthorized()
+        key = request["phone_id"]
+        chat = self.phone_chats.get(key)
+        if text:
+            if not chat:
+                chat = self.new_chat("public")
+                chat.phone = True
+                self.phone_chats[key] = chat
+            if chat.tasks:
+                raise web.HTTPConflict(text="Дождись ответа Лизы.")
+            with userctx.user_scope(chat.uid):
+                chat.submit(self.dispatcher, self.drafts, text, chat.model, None)
+            # Прошлые ходы нужны телефону только для отображения. Источник
+            # контекста Лизы — отдельный временный raw, как у обычного чата.
+            del chat.turns[:-50]
+        turns = []
+        if chat:
+            for turn in chat.turns:
+                answers = [m["text"] for m in turn["messages"]]
+                if turn["status"] == "ошибка":
+                    answers = ["Не удалось получить ответ. Попробуй позже."]
+                turns.append({"input": turn["input"], "answers": answers})
+        return web.json_response({"busy": bool(chat and chat.tasks), "turns": turns})
+
+    async def clean_phones(self):
+        self.devices.expire_phones()
+        expired = [self.phone_chats.pop(key) for key in self.phone_chats.keys() - self.devices.phone.keys()]
+        for chat in expired:
+            for task in chat.tasks:
+                task.cancel()
+            await asyncio.gather(*chat.tasks, return_exceptions=True)
+            await chat.bot.session.close()
+            copy_context().run(_clear_runtime, chat.uid)
 
     def list_chats(self, query=""):
         cutoff = now_ms() - RETENTION_MS
@@ -169,6 +237,9 @@ class Studio:
 
     async def remove(self, chat):
         cid = str(chat.uid)
+        if chat.simulation:
+            await chat.simulation.shutdown()
+            await chat.simulation.bot.session.close()
         self.history.erase(chat.uid)
         self.chats.pop(cid)
         self.forget(cid)
@@ -178,6 +249,7 @@ class Studio:
         await chat.bot.session.close()
 
     async def expire(self):
+        await self.clean_phones()
         cutoff = now_ms() - RETENTION_MS
         if self.single:
             self.drafts.import_trials(self.history)
@@ -209,14 +281,38 @@ class Studio:
                     job.cancel()
 
     async def create_chat(self, request):
-        chat = self.new_chat()
+        data = await body(request) if request.can_read_body else {}
+        chat = self.new_chat(data.get("mode", "owner"))
+        if chat.mode == "group":
+            chat.simulation = Simulation(chat, self.drafts, self.history.folder)
+            await chat.simulation.act({"action": "invite", "version": chat.next_id})
         self.register(chat)
         chat.save()
         return web.json_response(chat.info(), status=201)
 
+    async def group(self, request):
+        data = await body(request) if request.method == "POST" else None
+        chat = self.chat(request)
+        if chat.mode != "group":
+            raise web.HTTPNotFound(text="Это личный чат.")
+        if not chat.simulation:
+            chat.simulation = Simulation(chat, self.drafts, self.history.folder)
+        if data is not None:
+            task = asyncio.current_task()
+            chat.tasks.add(task)
+            try:
+                await chat.simulation.act(data)
+            finally:
+                chat.tasks.discard(task)
+        return web.json_response(chat.simulation.view())
+
     async def submit(self, request):
         data = await body(request)
         chat = self.chat(request)
+        if chat.mode == "group":
+            raise web.HTTPConflict(text="Выбери участника и отправь сообщение в группу.")
+        if chat.mode == "public" and ("menu" in data or data.get("mask") is not None):
+            raise web.HTTPForbidden(text="У пользователя нет кнопок владельца.")
         if self.single and "menu" in data:
             menu, value = data["menu"], data.get("value")
             if not isinstance(value, str) or type(menu) is not int or menu not in chat.menus or chat.tasks:
@@ -303,6 +399,8 @@ class Studio:
 
     async def select_reaction_mask(self, request):
         chat = self.chat(request)
+        if chat.mode != "owner":
+            raise web.HTTPForbidden(text="Только владелец может менять настроение.")
         mask = (await body(request)).get("mask")
         edition = self.drafts.edition
         if edition.reaction.auto_mask or not isinstance(mask, str) or mask not in edition.available():
@@ -495,6 +593,8 @@ class Studio:
         return response
 
     async def shutdown(self, app):
+        self.devices.phone.clear()
+        await self.clean_phones()
         for job in self.jobs.values():
             if not job.task.done():
                 job.cancel()
@@ -506,6 +606,9 @@ class Studio:
         await request_runtime.shutdown()
         for chat in self.chats.values():
             await asyncio.gather(*chat.tasks, return_exceptions=True)
+            if chat.simulation:
+                await chat.simulation.shutdown()
+                await chat.simulation.bot.session.close()
             await chat.bot.session.close()
         self.drafts.db.close()
         if self.history:
@@ -525,7 +628,7 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
     app = web.Application(middlewares=[studio.local_access], client_max_size=4_000_000)
 
     async def asset(request):
-        name = request.path.lstrip("/") or "index.html"
+        name = request.path.lstrip("/") or ("phone.html" if request["mobile"] else "index.html")
         if mime := MIRROR_IMAGES.get(name):
             return web.FileResponse(STATIC.parents[1] / "assets" / name, headers={"Content-Type": mime})
         return web.FileResponse(STATIC / name)
@@ -540,9 +643,9 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     app.on_response_prepare.append(headers)
-    for name in ("", "app.css", "app.js", "history.js", "editor.js", "studio.js", "lab.js", "lisa-gothic.woff",
+    for name in ("", "app.css", "app.js", "phone.js", "history.js", "editor.js", "studio.js", "lab.js", "lisa-gothic.woff",
                  "controls.js", "guide.js", "articles.js", "help.js", "parameters.js", "studio.css", "guide.css",
-                 "prompt-map.js", "prompt-map.css", "books.js", "books.css", "icons.svg",
+                 "prompt-map.js", "prompt-map.css", "books.js", "books.css", "icons.svg", "simulation.js",
                  *MIRROR_IMAGES):
         app.router.add_get("/" + name, asset)
     if not studio.single:
@@ -553,10 +656,12 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
             web.post("/api/chats/{cid}/collection/tour", studio.collection),
         ])
     app.add_routes([
+        web.get("/api/phone", studio.phone_chat), web.post("/api/phone", studio.phone_chat),
         web.get("/api/provider", studio.provider),
         web.post("/api/pair", studio.pair), web.delete("/api/pair", studio.pair),
         web.post("/api/logout", studio.logout), web.post("/api/login", studio.login), web.get("/api/catalog", studio.catalog),
         web.get("/api/chats", studio.chat_list), web.post("/api/chats", studio.create_chat),
+        web.get("/api/chats/{cid}/group", studio.group), web.post("/api/chats/{cid}/group", studio.group),
         web.patch("/api/chats/{cid}", studio.manage_chat), web.delete("/api/chats/{cid}", studio.manage_chat),
         web.put("/api/chats/{cid}/model", studio.select_model),
         web.put("/api/chats/{cid}/reaction-mask", studio.select_reaction_mask),

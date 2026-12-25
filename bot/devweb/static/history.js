@@ -38,7 +38,8 @@ function entry(chat, recent) {
   const open = button("",()=>ui.chat(chat),"history-entry");
   const when = el("time","muted",(recent ? clock : date).format(chat.lastAt));
   when.dateTime = new Date(chat.lastAt).toISOString();
-  const meta = [ui.studio.models[chat.model] || chat.model, chat.voiceName].filter(Boolean);
+  const role = {owner:"Владелец", public:"Пользователь", group:"Группа"}[chat.mode];
+  const meta = [role, ui.studio.models[chat.model] || chat.model, chat.voiceName].filter(Boolean);
   open.append(el("span","history-name",chat.title),el("small","",meta.join(" · ")));
   const tools = row(button("Переименовать",()=>rename(chat),"link"),button("Удалить",()=>remove(chat),"link"));
   tools.classList.add("history-tools");

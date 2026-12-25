@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -16,6 +17,7 @@ from zoneinfo import ZoneInfo
 from .atomic import atomic_write_json
 
 _SNAPSHOT_NAME = re.compile(r"^backup-\d{8}T\d{12}Z$")
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -32,8 +34,25 @@ def _snapshots(destination: Path) -> list[Path]:
         if path.is_dir()
         and not path.is_symlink()
         and _SNAPSHOT_NAME.fullmatch(path.name)
-        and (path / "manifest.json").is_file()
     )
+
+
+def _verified(destination: Path, *, zone=None, week=None):
+    """Повреждённые копии оставляем для диагностики вне лимита ротации."""
+    for path in reversed(_snapshots(destination)):
+        try:
+            stamp = datetime.strptime(path.name, "backup-%Y%m%dT%H%M%S%fZ").replace(
+                tzinfo=timezone.utc
+            )
+        except ValueError:
+            log.warning("Некорректная дата снимка %s", path.name)
+            continue
+        if week is not None and stamp.astimezone(zone).isocalendar()[:2] != week:
+            continue
+        if verify_backup(path):
+            yield path
+        else:
+            log.warning("Снимок не прошёл проверку %s", path.name)
 
 
 def has_backup_this_week(
@@ -47,13 +66,7 @@ def has_backup_this_week(
         return False
     zone = ZoneInfo(tz_name)
     week = (now or datetime.now(timezone.utc)).astimezone(zone).isocalendar()[:2]
-    for path in _snapshots(destination):
-        stamp = datetime.strptime(path.name, "backup-%Y%m%dT%H%M%S%fZ").replace(
-            tzinfo=timezone.utc
-        )
-        if stamp.astimezone(zone).isocalendar()[:2] == week and verify_backup(path):
-            return True
-    return False
+    return next(_verified(destination, zone=zone, week=week), None) is not None
 
 
 def prune_backups(destination: Path, *, keep: int = 4) -> int:
@@ -63,7 +76,7 @@ def prune_backups(destination: Path, *, keep: int = 4) -> int:
     if not destination.is_dir():
         return 0
     root = destination.resolve(strict=True)
-    old_paths = _snapshots(root)[:-keep]
+    old_paths = list(_verified(root))[keep:]
     for old in old_paths:
         if old.resolve(strict=False).parent != root:
             raise ValueError("unsafe backup retention path")
@@ -139,6 +152,8 @@ def create_backup(
         manifest["file_count"] = count
         manifest["total_bytes"] = total
         atomic_write_json(staging / "manifest.json", manifest)
+        if not verify_backup(staging):
+            raise ValueError("backup verification failed")
         os.replace(staging, final)
     except Exception:
         if staging.resolve(strict=False).parent == destination:
@@ -151,7 +166,10 @@ def create_backup(
 
 def _matches_manifest(data: Path, manifest: dict) -> bool:
     files = manifest["files"]
-    if not isinstance(manifest["created_at"], str):
+    if not isinstance(manifest["created_at"], str) or not _SNAPSHOT_NAME.fullmatch("backup-" + manifest["created_at"]):
+        return False
+    datetime.strptime(manifest["created_at"], "%Y%m%dT%H%M%S%fZ")
+    if type(manifest["file_count"]) is not int or type(manifest["total_bytes"]) is not int:
         return False
     if not isinstance(files, dict) or data.is_symlink() or not data.is_dir():
         return False
@@ -166,7 +184,7 @@ def _matches_manifest(data: Path, manifest: dict) -> bool:
         if not item.is_file() or name not in files:
             return False
         expected = files[name]
-        if item.stat().st_size != expected["bytes"]:
+        if type(expected["bytes"]) is not int or item.stat().st_size != expected["bytes"]:
             return False
         with item.open("rb") as handle:
             if hashlib.file_digest(handle, "sha256").hexdigest() != expected["sha256"]:
@@ -182,7 +200,10 @@ def verify_backup(path: Path) -> bool:
         manifest_path = path / "manifest.json"
         if path.is_symlink() or manifest_path.is_symlink() or not manifest_path.is_file():
             return False
-        return _matches_manifest(path / "data", json.loads(manifest_path.read_text("utf-8")))
+        manifest = json.loads(manifest_path.read_text("utf-8"))
+        if _SNAPSHOT_NAME.fullmatch(path.name) and path.name != "backup-" + manifest["created_at"]:
+            return False
+        return _matches_manifest(path / "data", manifest)
     except (OSError, ValueError, KeyError, TypeError):
         return False
 
@@ -228,10 +249,10 @@ def main(argv: list[str] | None = None) -> int:
     restore.add_argument("destination", type=Path)
     args = parser.parse_args(argv)
     if args.command == "latest":
-        snapshots = _snapshots(args.directory)
-        if not snapshots:
+        latest_valid = next(_verified(args.directory), None)
+        if not latest_valid:
             parser.exit(1, "Готовых снимков нет\n")
-        print(snapshots[-1].name)
+        print(latest_valid.name)
         return 0
     if args.command == "create":
         result = create_backup(args.source, args.destination, keep=args.keep)

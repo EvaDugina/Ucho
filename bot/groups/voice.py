@@ -59,7 +59,7 @@ def history(store, room, job, budget):
     return rows
 
 
-async def generate(store, room, job, now, valid):
+async def generate(store, room, job, now, valid, *, virtual=False):
     kind = job["kind"]
     edition = apples.active_edition()
     if len(edition.choices()) != 15:
@@ -71,7 +71,8 @@ async def generate(store, room, job, now, valid):
     if not dialogue:
         data = garden_time.snapshot(datetime.fromtimestamp(now, MOSCOW))
         data["place"] = edition.prompts[apples.PLACE_FILE].strip()
-        weather = await garden_weather.current()
+        # Для перемотанного дня текущая сводка Open-Meteo была бы ложной.
+        weather = None if virtual else await garden_weather.current()
         if weather:
             data["weather"] = {k: weather[k] for k in apples.WEATHER_FIELDS}
         mode = "weather" if weather else "free"

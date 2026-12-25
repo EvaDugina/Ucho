@@ -22,10 +22,11 @@ class LLMError(UchoError):
     """Сбой обращения к LLM или некорректный/неразбираемый ответ модели."""
 
     def __init__(
-        self, message: str, *, user_message: str | None = None, billing: bool = False,
+        self, message: str, *, user_message: str | None = None, billing: bool = False, retryable: bool = True,
     ):
         super().__init__(message)
         self.billing = billing
+        self.retryable = retryable and not billing
         self.user_message = (
             BILLING_MESSAGE if billing
             else user_message or "LLM-провайдер сейчас недоступен. Попробуй позже."
@@ -39,6 +40,7 @@ class LLMUnavailable(LLMError):
 class LLMFormatError(LLMError):
     def __init__(self, task: str):
         super().__init__(f"invalid LLM format: {task}",
+                         retryable=False,
                          user_message="Модель дважды вернула ответ в неверном формате. Попробуй ещё раз.")
 
 

@@ -137,6 +137,7 @@ class Rig:
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "LLM_COOLDOWN_SEC", 0)
     monkeypatch.setattr(config, "OWNER_TELEGRAM_ID", OWNER)
     monkeypatch.setattr(config, "GROUP_JOBS_ENABLED", True)
     monkeypatch.setattr(garden_weather, "current", AsyncMock(return_value=None))
@@ -306,6 +307,34 @@ async def test_revoke_restored_archive_and_rejoin(rig, tmp_path):
     assert set(room.grants) == {"3"}
     assert {r["text"] for r in restored.events(room)} == {FIRST, "Оставляем"}
     assert backup.verify_backup(result.path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", [0, 1])
+async def test_expired_invite_only_manages_own_grants_after_rejoin(rig, tmp_path, decision):
+    await rig.active()
+    link = "/start g_" + rig.room.invite
+    stale = await rig.agree()
+    await rig.text("Удаляем со старым ключом")
+    snapshot = backup.create_backup(rig.store.root.parent.parent, tmp_path / "snapshots")
+    await rig.join("left")
+    await rig.join("member")
+    await rig.press(rig.sent[-1][0], decision)
+    rig.start()
+    count = len(rig.sent)
+    await rig.press(stale, uid=2)
+    await rig.text(link, uid=3, chat=3)
+    assert len(rig.sent) == count and "2" in rig.room.grants
+    await rig.text(link, chat=2)
+    fresh = rig.sent[-1][0]
+    assert fresh.chat.id == 2 and len(fresh.reply_markup.inline_keyboard[0]) == 1
+    await rig.press(fresh, uid=2)
+    assert not rig.room.grants and not rig.sent[-1][0].reply_markup
+    rig.start()
+    assert not rig.room.grants
+    assert not any(r["uid"] == 2 for r in rig.rows())
+    restored = Store(1, root=backup.restore_backup(snapshot.path, tmp_path / "restored"), keys=tmp_path / "keys")
+    assert not restored.load(CHAT).grants
 
 
 @pytest.mark.asyncio
@@ -527,3 +556,208 @@ async def test_replies_use_all_masks(rig):
         await rig.text(mask, parent=first)
         assert rig.rows()[-1]["mask"] == mask
     assert llm._completion.await_count == 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_lost_confirmation_of_reply_survives_restart(rig, repeat):
+    first = await rig.active()
+    await rig.agree()
+    rig.fail = True
+    question = await rig.text("Ответь мне", parent=first)
+    notice = rig.sent[-1][0]
+    assert notice.chat.id == OWNER and "не подтвердил" in notice.text
+    assert "Ответ Лизы" not in notice.text
+    assert not rig.room.replies and len(rig.room.unconfirmed) == 1
+    rig.start()
+    await rig.tick()
+    await rig.press(notice, uid=2)
+    assert rig.sent[-1][0] == notice and len(rig.rows()) == 2
+    await rig.press(notice, int(repeat))
+    await rig.press(notice, 1)
+    rig.start()
+    await rig.tick()
+    assert len([m for m, _ in rig.sent if m.text == "Ответ Лизы"]) == 1 + int(repeat)
+    assert not rig.room.unconfirmed and len(rig.rows()) == 3
+    assert rig.rows()[-1]["parent"] == question.message_id
+    assert len(rig.rows()[-1]["ids"]) == int(repeat)
+    assert llm._completion.await_count == 2
+    original = next(m for m, _ in reversed(rig.sent) if m.text == "Ответ Лизы")
+    await rig.text("Продолжим?", parent=original)
+    history = json.loads(llm._completion.await_args.args[1][1]["content"])["history"]
+    assert [item["text"] for item in history] == [FIRST, "Ответь мне", "Ответ Лизы", "Продолжим?"]
+    assert rig.rows()[2]["ids"] == [original.message_id]
+    assert rig.room.missing_ids == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_interrupted_multipart_delivery_keeps_known_ids(rig, repeat):
+    first = await rig.active()
+    await rig.agree()
+    rig.runtime.replaying = True
+    await rig.text("Длинный ответ", parent=first)
+    text = "Глава " * 1600
+    from bot.services.session_messages import split_for_telegram
+    parts = split_for_telegram(text)
+    assert len(parts) == 3
+    rig.room.replies[0].update(text=text, sending=True, ids=[98], at=rig.now)
+    rig.store.save(rig.room)
+    rig.start()
+    await rig.tick()
+    notice = rig.sent[-1][0]
+    assert "2 из 3" in notice.text
+    count = len(rig.sent)
+    await rig.press(notice, int(repeat))
+    assert [m.text for m, _ in rig.sent[count:]] == parts[2 - int(repeat):]
+    result = rig.rows()[-1]
+    assert result["text"] == text and result["ids"] == [98, *(m.message_id for m, _ in rig.sent[count:])]
+    llm._completion.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_failed_notice_can_be_recovered_and_dismissed_by_owner(rig):
+    first = await rig.active()
+    await rig.agree()
+
+    def fail_notice(chat_id, text, **kwargs):
+        if chat_id == OWNER:
+            raise TimeoutError
+        return rig.send(chat_id, text, **kwargs)
+
+    rig.bot.send_message.side_effect = fail_notice
+    rig.fail = True
+    await rig.text("Проверка", parent=first)
+    assert rig.room.unconfirmed
+    rig.start()
+    rig.bot.send_message.side_effect = rig.send
+    rig.now += 60
+    await rig.tick()
+    notice = rig.sent[-1][0]
+    assert notice.chat.id == OWNER
+    await rig.press(notice, 2)
+    await rig.press(notice, 1)
+    assert not rig.room.unconfirmed
+    assert [m.text for m, _ in rig.sent if m.chat.id == CHAT] == [FIRST, "Ответ Лизы"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("repeat", [False, True])
+async def test_owner_can_resolve_lost_sunday_confirmation(rig, repeat):
+    await rig.active()
+    rig.now = at("2026-04-12 07:00")
+    rig.fail = True
+    await rig.tick()
+    notice = rig.sent[-1][0]
+    rig.start()
+    await rig.tick()
+    assert rig.room.unconfirmed
+    await rig.press(notice, int(repeat))
+    await rig.tick()
+    assert not rig.room.unconfirmed and not rig.room.automatic
+    assert [r["kind"] for r in rig.rows()] == ["first", "sunday"]
+    assert len([m for m, _ in rig.sent if m.chat.id == CHAT]) == 2 + int(repeat)
+    assert llm._completion.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_unknown_automatic_delivery_is_not_retried_after_revocation(rig):
+    await rig.active()
+    panel = await rig.agree()
+    rig.now = at("2026-04-12 07:00")
+    rig.fail = True
+    await rig.tick()
+    notice = rig.sent[-1][0]
+    assert rig.room.unconfirmed and not rig.room.automatic
+    await rig.text("Продолжим")
+    rig.start()
+    await rig.tick()
+    assert rig.room.unconfirmed
+    count = len(rig.sent)
+    await rig.press(notice, 1)
+    assert len(rig.sent) == count
+    await rig.press(panel, uid=2)
+    await rig.press(notice)
+    assert not rig.room.unconfirmed and [row["kind"] for row in rig.rows()] == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_failed_reply_exhausts_retries_and_releases_next_branch(rig):
+    first = await rig.active()
+    await rig.agree()
+    llm._completion.side_effect = [
+        TimeoutError("private"), TimeoutError(), TimeoutError(),
+        Completion('{"mask":"plain"}', "stub"), Completion('{"text":"Второй","mood":"тихо"}', "stub"),
+    ]
+    await rig.text("Первый", parent=first)
+    second = await rig.text("Второй", parent=first)
+    for delay in (60, 120):
+        rig.start()
+        assert rig.room.retry_at == rig.now + delay
+        rig.now += delay
+        await rig.tick()
+    assert not rig.room.replies and not rig.room.retry_at
+    assert rig.rows()[-1]["parent"] == second.message_id
+    assert llm._completion.await_count == 5
+    rig.start()
+    assert rig.room.last_failure == dict(kind="reply", seq=2, at=rig.now, attempts=3, reason="TimeoutError")
+
+
+@pytest.mark.asyncio
+async def test_group_budget_is_shared_by_senders_and_revocation_never_waits(rig, monkeypatch):
+    from bot import ratelimit
+
+    first = await rig.active()
+    await rig.agree()
+    panel = await rig.agree(3)
+    waiting = asyncio.Event()
+
+    async def pause(delay):
+        waiting.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(config, "LLM_COOLDOWN_SEC", 30)
+    monkeypatch.setattr(ratelimit, "sleep", pause)
+    await rig.text("Первая", parent=first)
+    await rig.text("Вторая", uid=3, parent=first, wait=False)
+    await asyncio.wait_for(waiting.wait(), 2)
+    assert llm._completion.await_count == 2 and rig.rows()[-1]["text"] == "Вторая"
+    await asyncio.wait_for(rig.press(panel, uid=3), 2)
+    assert not rig.room.replies and not any(row["uid"] == 3 for row in rig.rows())
+
+
+@pytest.mark.asyncio
+async def test_billing_and_format_failure_have_no_scheduler_retries(rig):
+    from bot.errors import LLMError
+
+    first = await rig.active()
+    await rig.agree()
+    llm._completion.side_effect = [LLMError("billing", billing=True), Completion("bad", "stub"), Completion("bad", "stub")]
+    await rig.text("Отказ", parent=first)
+    assert not rig.room.retry_at and rig.room.last_failure["reason"] == "LLMError"
+    await rig.text("Снова", parent=first)
+    rig.now += 600
+    await rig.tick()
+    assert not rig.room.replies and rig.room.last_failure["reason"] == "LLMFormatError"
+    assert llm._completion.await_count == 3
+
+
+def test_legacy_service_index_matches_exact_pairs_across_restart(rig):
+    from dataclasses import asdict
+
+    from bot.groups.store import _seal, _write
+
+    room = Room(CHAT, "Тест")
+    rig.store.save(room)
+    legacy = asdict(room)
+    legacy.pop("last_service_mid")
+    legacy["service"] = [[987654321, mid] for mid in range(1, 20001, 2)]
+    file = rig.store._dir(CHAT) / "state.bin"
+    _write(file, _seal(rig.store._key(CHAT).read_bytes(), legacy))
+    rig.start()
+    assert not rig.room.service and rig.room.last_service_mid == 19999
+    assert file.stat().st_size < 4096
+    store = Store(1, root=rig.store.root.parent.parent, keys=rig.store.keys.parent)
+    assert store.is_service(987654321, 1) and store.is_service(987654321, 19999)
+    assert not store.is_service(987654321, 2) and not store.is_service(3, 1)
+    assert b"987654321" not in store.service.path.read_bytes()

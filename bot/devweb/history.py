@@ -77,6 +77,7 @@ def _restore(uid, data):
 
 def _metadata(chat):
     state = {"title": chat.title, "model": chat.model, "next": chat.next_id,
+             "mode": chat.mode, "virtualTime": chat.virtual_time,
              "reactionMask": chat.reaction_mask, "diaryEnabled": chat.diary_enabled,
              "menus": chat.menus, "renamed": chat.renamed}
     if chat.last_failure:
@@ -102,6 +103,7 @@ def _interrupt(turn):
 
 class History:
     def __init__(self, path):
+        self.folder = Path(path).parent
         self.db = sqlite3.connect(path)
         self.db.executescript("""
             PRAGMA foreign_keys = ON;
@@ -172,12 +174,13 @@ class History:
         return snapshot
 
     def load(self, drafts):
-        with self.db:
-            self.db.execute("DELETE FROM chats WHERE last_at<=?", (now_ms() - RETENTION_MS,))
+        for (uid,) in self.db.execute("SELECT uid FROM chats WHERE last_at<=?", (now_ms() - RETENTION_MS,)).fetchall():
+            self.erase(uid, runtime=False)
         for uid, last_at, state, vault_data in self.db.execute("SELECT * FROM chats ORDER BY last_at"):
             _root(uid)
-            chat = copy_context().run(Chat, uid)
             state = _unpack(state)
+            chat = copy_context().run(Chat, uid, state.get("mode", "owner"))
+            chat.virtual_time = state.get("virtualTime")
             chat.title, chat.model = state["title"], state["model"]
             chat.reaction_mask = state.get("reactionMask")
             chat.diary_enabled = state.get("diaryEnabled", False)
@@ -253,6 +256,9 @@ class History:
             yield chat
 
     def erase(self, uid, *, runtime=True):
+        from .simulation import erase_group
+
+        erase_group(self.folder, uid)
         with self.db:
             self.db.execute("DELETE FROM chats WHERE uid=?", (uid,))
         if runtime:

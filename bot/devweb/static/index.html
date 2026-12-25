@@ -51,14 +51,10 @@
         <button id="copy-login" class="button">Скопировать команду</button>
         <p class="muted">Вход на этом компьютере сохранится на 30 дней. Никому не отправляй ссылку владельца.</p>
       </div>
-      <form id="phone-login" hidden>
-        <p>На компьютере нажми «Подключить телефон». Отсканируй QR-код или введи восемь цифр с экрана.</p>
-        <label>Одноразовый код<input id="phone-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required></label>
-        <button class="primary">Войти</button>
-      </form>
       <p id="login-error" role="alert"></p>
     </section>
     <section id="workspace" class="workspace empty" hidden>
+      <aside id="simulation" aria-label="Управление группой" hidden></aside>
       <template id="copy-message">
         <button type="button" class="icon-btn copy-message">
           <svg class="icon" aria-hidden="true"><use href="/icons.svg#copy"></use></svg>
@@ -66,7 +62,14 @@
       </template>
       <div id="timeline" aria-label="Переписка"></div>
       <div class="compose-area">
-        <div class="welcome"><h1>Что обсудим?</h1></div>
+        <div class="welcome"><h1>Что обсудим?</h1>
+          <div class="chat-modes" id="chat-modes" role="group" aria-label="Режим нового чата" hidden>
+            <button data-mode="owner" aria-pressed="true">Владелец</button>
+            <button data-mode="public" aria-pressed="false">Пользователь</button>
+            <button data-mode="group" aria-pressed="false">Группа</button>
+          </div>
+        </div>
+        <div id="group-author" hidden></div>
         <p id="diary-status" class="provider-status" role="status" hidden>Лиза пишет в дневнике…</p>
         <form id="composer">
           <textarea id="input" rows="2" aria-label="Сообщение Лизе" placeholder="Напиши Лизе…"></textarea>
@@ -79,6 +82,7 @@
           </div>
         </form>
         <p id="provider-status" class="provider-status" hidden>Для ответов модели укажи <code>OPENROUTER_API_KEY</code> или <code>AITUNNEL_API_KEY</code> в <code>.env</code>. Локальные команды и редактор уже доступны.</p>
+        <div id="public-start" hidden><button class="button" data-command="/start">Начать знакомство</button></div>
         <div class="quick">
           <button data-command="/liza"><svg class="icon" aria-hidden="true"><use href="/icons.svg#ask"></use></svg><span>Выбрать контекст записи</span><code>/liza</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>
           <button data-command="/ask"><svg class="icon" aria-hidden="true"><use href="/icons.svg#chat"></use></svg><span>Попросить Лизу задать вопрос</span><code>/ask</code><svg class="icon" aria-hidden="true"><use href="/icons.svg#right"></use></svg></button>

@@ -12,7 +12,7 @@ from .state import token
 
 GROUP_TYPES = {"group", "supergroup"}
 LINK = re.compile(r"^/start(?:@\w+)?\s+g_([\w-]+)\s*$")
-OWNER_ACTIONS = {"allow", "deny", "again", "seen"}
+OWNER_ACTIONS = {"allow", "deny", "again", "seen", "skip"}
 # Служебные обновления состава и реакции не означают продолжение разговора.
 CONTENT = {
     "text", "photo", "video", "audio", "document", "voice", "video_note", "animation",
@@ -21,12 +21,13 @@ CONTENT = {
 }
 
 
-async def _panel(runtime, room, uid, prefix=""):
+async def _panel(runtime, room, uid, prefix="", *, revoke_only=False):
     allowed = str(uid) in room.grants
     nonce = token()
     if allowed:
         text = ("Обработка сообщений разрешена. При отзыве Лиза удалит твои сообщения из "
-                "архива этой группы и перестанет их учитывать. В самом Telegram они останутся.")
+                "архива этой группы и перестанет их учитывать. В самом Telegram они останутся. "
+                "Все свои согласия можно открыть в личном чате через /start g_mine.")
         actions = [("Отозвать согласие", "revoke")]
     else:
         text = ("Ответь через «Ответить» на реплику Лизы. В обычном режиме Лиза видит эти обращения. "
@@ -43,11 +44,27 @@ async def _panel(runtime, room, uid, prefix=""):
     )
     mid = delivery.remember(room, uid, sent)
     room.panels[str(uid)] = {"mid": mid, "nonce": nonce}
+    if revoke_only:
+        room.panels[str(uid)]["revoke_only"] = True
     runtime.store.save(room)
 
 
 async def _owner(runtime, room, action, nonce, mid):
-    if nonce != room.attempt:
+    job = room.unconfirmed.get(nonce)
+    if job and action in {"seen", "again", "skip"}:
+        if room.stage != "active" or job.get("notice_id") != mid:
+            return False
+        if action == "skip":
+            del room.unconfirmed[nonce]
+            runtime.store.save(room)
+            return True
+        if not runtime.replaying and not await runtime.check(room):
+            return False
+        if not delivery.resolve_job(runtime.store, room, nonce, action == "seen", runtime.now()):
+            return False
+        runtime.enqueue(room)
+        return True
+    if nonce != room.attempt or action == "skip":
         return False
     if action in {"allow", "deny"}:
         if room.stage != "pending" or mid != room.request_id:
@@ -70,14 +87,21 @@ async def _owner(runtime, room, action, nonce, mid):
 
 async def _participate(runtime, room, uid, action, nonce, mid):
     key = str(uid)
-    if room.panels.get(key) != {"mid": mid, "nonce": nonce}:
+    panel = room.panels.get(key, {})
+    if panel.get("mid") != mid or panel.get("nonce") != nonce:
         return False
     if action == "revoke" and key in room.grants:
         runtime.interrupt(room)
         runtime.store.revoke(room, uid)
-        await _panel(runtime, room, uid, "Согласие отозвано. Твои сообщения удалены из архива группы.\n\n")
+        text = "Согласие отозвано. Твои сообщения удалены из архива группы."
+        if panel.get("revoke_only") or room.stage not in {"active", "uncertain"}:
+            sent = await runtime.bot.send_message(uid, f"«{room.title}»\n{text}")
+            delivery.remember(room, uid, sent)
+            runtime.store.save(room)
+        else:
+            await _panel(runtime, room, uid, text + "\n\n")
         return True
-    if room.stage not in {"active", "uncertain"} or key in room.grants:
+    if panel.get("revoke_only") or room.stage not in {"active", "uncertain"} or key in room.grants:
         return False
     if action == "grant":
         try:
@@ -168,6 +192,8 @@ async def incoming(runtime, message):
         if valid_text and str(uid) in room.grants:
             parent = message.reply_to_message
             thread = (message.message_thread_id or 0) if message.is_topic_message else 0
+            if direct:
+                runtime.store.bind_reply(room, parent, thread)
             runtime.store.append(
                 room, uid=uid, text=text, ids=[mid], at=at, thread=thread,
                 parent=parent.message_id if parent and parent.chat.id == chat else 0,
@@ -215,18 +241,21 @@ def make_router(runtime):
         if not message.from_user or message.from_user.id != uid or message.from_user.is_bot:
             return
         room = runtime.room_for(LINK.fullmatch(message.text).group(1))
-        if room:
-            async with runtime.locks[room.chat]:
-                if runtime.rooms[room.chat] is room and (
-                    room.stage in {"active", "uncertain"} or str(uid) in room.grants
-                ):
-                    await _panel(runtime, room, uid)
+        # У старых снимков нет соответствия между устаревшей ссылкой и группой.
+        # По такой ссылке и по /start g_mine доступны только собственные отзывы.
+        candidates = [room] if room else [r for r in runtime.rooms.values() if str(uid) in r.grants]
+        for current in candidates:
+            async with runtime.locks[current.chat]:
+                if runtime.rooms[current.chat] is not current:
+                    continue
+                revoke_only = not room or current.stage not in {"active", "uncertain"}
+                if not revoke_only or str(uid) in current.grants:
+                    await _panel(runtime, current, uid, revoke_only=revoke_only)
 
     def service_reply(message: Message):
         original = message.reply_to_message
-        return bool(original and message.chat.type == "private" and any(
-            [message.chat.id, original.message_id] in room.service for room in runtime.rooms.values()
-        ))
+        return bool(original and message.chat.type == "private"
+                    and runtime.store.is_service(message.chat.id, original.message_id))
 
     @router.message(service_reply)
     async def ignore_service_reply(message: Message):

@@ -39,6 +39,20 @@ def _stub_client(monkeypatch, results):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("status,retryable", [(401, False), (402, False), (429, True), (503, True)])
+async def test_group_retry_decision_after_provider_failure(monkeypatch, status, retryable):
+    from bot import ratelimit
+
+    monkeypatch.setattr(llm, "_models_for", lambda task: ("primary", "fallback"))
+    api = _stub_client(monkeypatch, [_api_error(status), _api_error(status)])
+    async with ratelimit.public(uid=100, chat=-100):
+        with pytest.raises(LLMError) as failed:
+            await llm._completion("lisa_dialogue", [], 0.5)
+    assert failed.value.retryable is retryable
+    assert len(ratelimit._budget.calls) == api.await_count == 2
+
+
+@pytest.mark.asyncio
 async def test_billing_alert_once_until_api_recovers(monkeypatch):
     monkeypatch.setattr(llm, "_models_for", lambda task: ("primary",))
     _stub_client(monkeypatch, [

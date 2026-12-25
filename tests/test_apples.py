@@ -566,6 +566,7 @@ def test_local_season_and_privacy(monkeypatch, lat, month, expected):
 
 @pytest_asyncio.fixture
 async def tg(as_user, monkeypatch):
+    monkeypatch.setattr("bot.config.LLM_COOLDOWN_SEC", 0)
     await request_runtime.shutdown()
     monkeypatch.setattr(users, "is_allowed", lambda uid: uid == as_user)
     calls = []
@@ -657,6 +658,43 @@ async def test_private_start_dialogue_and_unauthorized_buttons(tg, stub_completi
     assert [m["text"] for m in history[:3]] == [question.text, "Саша", LONG_ENTRY["text"]]
     assert history[3]["text"].endswith("?") and history[3]["text"] != question.text
     assert not session_log.iter_events() and userctx.current_uid() == tg.uid
+
+
+@pytest.mark.asyncio
+async def test_quick_public_replacements_keep_raw_and_only_start_latest(tg, stub_completion, monkeypatch):
+    from bot import config, ratelimit
+
+    guest = tg.uid + 400000
+    waiting, release = asyncio.Event(), asyncio.Event()
+    delays = []
+
+    async def pause(delay):
+        delays.append(delay)
+        waiting.set()
+        await release.wait()
+
+    monkeypatch.setattr(config, "LLM_COOLDOWN_SEC", 30)
+    monkeypatch.setattr(ratelimit, "sleep", pause)
+    model = AsyncMock(side_effect=[CHOSEN, REACTION, {"items": []}, CHOSEN, REACTION])
+    stub_completion(model)
+    async with asyncio.timeout(5):
+        await tg.feed("Первая", uid=guest)
+        second = asyncio.create_task(tg.feed("Вторая", uid=guest))
+        await waiting.wait()
+        waiting.clear()
+        third = asyncio.create_task(tg.feed("Третья", uid=guest))
+        await waiting.wait()
+        await second
+        assert model.await_count == 2 and len(delays) == 2
+        with userctx.user_scope(guest):
+            rows = session_log.iter_events()
+            assert len(rows) == 4
+            assert {e["telegram_message_id"]: e["text"] for e in rows if e["kind"] == "note"} == {
+                1: "Первая", 2: "Вторая", 3: "Третья",
+            }
+        release.set()
+        await third
+    assert json.loads(model.await_args.args[1][1]["content"])["message"] == "Третья"
 
 
 @pytest.mark.asyncio

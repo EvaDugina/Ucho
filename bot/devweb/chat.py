@@ -116,8 +116,12 @@ class LocalTransport(BaseSession):
 
 
 class Chat:
-    def __init__(self, uid):
+    def __init__(self, uid, mode="owner"):
         self.uid = uid
+        self.mode = mode
+        self.phone = False
+        self.simulation = None
+        self.virtual_time = None
         self.title = "Новый чат"
         self.model = DEFAULT_MODEL
         self.reaction_mask = None
@@ -157,7 +161,7 @@ class Chat:
         # Имя берём из версии готового ответа. Поздние правки маски не меняют историю.
         voice = next((turn["voiceName"] for turn in reversed(self.turns)
                       if turn.get("status") == "готово" and turn.get("voiceName")), None)
-        return {"id": str(self.uid), "title": self.title, "model": self.model, "voiceName": voice,
+        return {"id": str(self.uid), "mode": self.mode, "title": self.title, "model": self.model, "voiceName": voice,
                 "reactionMask": self.reaction_mask,
                 "diaryEnabled": self.diary_enabled,
                 "lastAt": self.last_at, "expiresAt": self.last_at + RETENTION_MS}
@@ -166,7 +170,8 @@ class Chat:
         return Message.model_validate({
             "message_id": number, "date": datetime.now(timezone.utc),
             "chat": {"id": self.uid, "type": "private"}, "text": text,
-            "from": {"id": self.uid, "is_bot": False, "first_name": "Владелец"},
+            "from": {"id": self.uid, "is_bot": False,
+                     "first_name": "Пользователь" if self.mode == "public" else "Владелец"},
         }).as_(self.bot)
 
     def emit(self, event, payload):

@@ -57,7 +57,7 @@ def snapshot_files(*, analysis_only=False):
     root = userctx.user_root()
     return {path.relative_to(root): zlib.compress(path.read_bytes(), 1)
             for path in root.rglob("*") if path.is_file() and not path.is_symlink()
-            and path.name != "_request.json" and path.suffix != ".tmp"
+            and path.name not in {"_request.json", "requests.sqlite3"} and path.suffix != ".tmp"
             and (not analysis_only or analysis_file(path.relative_to(root)))}
 
 
@@ -66,6 +66,7 @@ class Experiment:
         self.chat = chat
         self.turn = turn
         self.uid = chat.uid
+        self.owner = getattr(chat, "mode", "owner") == "owner"
         self.mask = mask
         # В браузере ID стабилен между запусками. AITunnel принимает короткие имена.
         model = turn["model"]
@@ -156,14 +157,15 @@ class Experiment:
         auxiliary = task in {apples.CHOOSE_TASK, "lisa_memory"}
         mode = task if auxiliary else self.apple_mode or task
         temperature = default_temperature if auxiliary else self.edition.temperature(mode, self.voice, default_temperature)
-        speaking = mode in {"reaction", "ask"}
+        # Группа отправляет только подтверждённое целое сообщение, без личного снимка Arena.
+        speaking = mode in {"reaction", "ask"} and self.chat.mode != "group"
         if task == "miniature":
             self.turn["voiceName"] = "Миниатюра"
         if speaking:
             self.turn.update(voice=self.voice, task=mode, voiceName=self.edition.masks[self.voice].name)
             if self.override is not None:
                 temperature = self.override
-            if not self.replay:
+            if not self.replay and not getattr(self.chat, "phone", False):
                 # Снимок остаётся на сервере. Будущая ветка не увидит более поздние записи.
                 self.chat.replays[self.turn["id"]] = {
                     "task": mode, "messages": messages[1:], "domain": self.domain, "deltas": self.deltas,
@@ -207,7 +209,8 @@ class Experiment:
             step["sections"] = self.edition.sections(task, self.voice)
         self.turn["steps"].append(step)
         # Raw и ожидающее событие должны пережить остановку между вызовами провайдера.
-        if task not in PRIVATE_STEPS:
+        # Групповой журнал уже записан в Store. Трасса не должна дублировать отзываемые тексты в SQLite.
+        if task not in PRIVATE_STEPS and self.chat.mode != "group":
             self.chat.save(self.turn, checkpoint=True)
         self.chat.changed(self.turn)
         started = time.monotonic()

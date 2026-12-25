@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,interactive-widget=resizes-content">
+  <title>Яблонная — разговор с Лизой</title>
+  <link rel="stylesheet" href="/app.css">
+  <link rel="stylesheet" href="/studio.css">
+  <script type="module" src="/phone.js"></script>
+</head>
+<body>
+  <main>
+    <header class="topbar">
+      <span class="brand">Яблонная</span><span class="spacer"></span>
+      <button id="logout" class="link" hidden>Выйти</button>
+    </header>
+    <section class="login" id="login" hidden>
+      <h1>Разговор с Лизой</h1>
+      <form id="phone-login">
+        <p>Нажми «Подключить телефон» на компьютере. Отсканируй QR-код или введи восемь цифр с экрана.</p>
+        <label>Одноразовый код<input id="phone-code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8" required></label>
+        <button class="primary">Войти</button>
+      </form>
+    </section>
+    <section class="workspace empty" id="workspace" hidden>
+      <div id="timeline" aria-label="Переписка"><div class="thread" id="thread"></div></div>
+      <div class="compose-area">
+        <div class="welcome"><h1>Что обсудим?</h1>
+          <p>Это временный чат. После выхода переписка исчезнет.</p>
+          <p>Сообщения передаются модели. Используй доверенную сеть Wi-Fi и вымышленные данные.</p>
+        </div>
+        <form id="composer">
+          <textarea id="input" rows="2" maxlength="10000" aria-label="Сообщение Лизе" placeholder="Напиши Лизе…" required></textarea>
+          <div class="toolbar">
+            <button class="tool" type="button" id="pebble">/pebble</button>
+            <span class="spacer"></span><span id="status" class="status" role="status"></span>
+            <button class="send" id="send" aria-label="Отправить">↑</button>
+          </div>
+        </form>
+        <div class="quick"><button type="button" id="start">Начать знакомство<code>/start</code></button></div>
+      </div>
+    </section>
+    <p class="compose-area" id="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>

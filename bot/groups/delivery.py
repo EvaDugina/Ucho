@@ -1,7 +1,7 @@
 """Заявка, доставка первой фразы и отправка частей групповой реплики."""
 from __future__ import annotations
 
-from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import config
@@ -89,26 +89,89 @@ async def welcome(bot, store, room, now):
     await notify(bot, store, room)
 
 
+def progress(job):
+    return len(job.get("ids", [])) + len(job.get("manual_parts", []))
+
+
+async def notify_delivery(bot, store, room):
+    for nonce, job in room.unconfirmed.items():
+        if job.get("notice_id"):
+            continue
+        part = progress(job) + 1
+        total = len(split_for_telegram(job["text"]))
+        detail = f" в ответ на сообщение №{job['mid']}" if job.get("mid") else ""
+        text = (f"Telegram не подтвердил отправку в группу «{room.title}»{detail}. "
+                f"Проверь часть {part} из {total}. Повтор может создать дубликат.")
+        markup = buttons(room, nonce, ("Уже отправлено", "seen"), ("Повторить часть", "again"),
+                         ("Пропустить", "skip"))
+        sent = await bot.send_message(config.OWNER_TELEGRAM_ID, text, reply_markup=markup)
+        job["notice_id"] = remember(room, config.OWNER_TELEGRAM_ID, sent)
+        store.save(room)
+
+
 async def send_job(bot, store, room, job, text, now):
     parts = split_for_telegram(text)
     ids = job.setdefault("ids", [])
-    for part in parts[len(ids):]:
+    for part in parts[progress(job):]:
         keyboard = None
-        if job["kind"] == "sunday" and room.needs_button() and len(ids) + 1 == len(parts):
+        if job["kind"] == "sunday" and room.needs_button() and progress(job) + 1 == len(parts):
             keyboard = help_button(room, (await bot.me()).username)
-        job["sending"] = True
-        store.save(room)
+        job.update(sending=True, attempt_at=now, attempt_mid=room.last_mid)
+        try:
+            store.save(room)
+        except Exception:
+            # Сетевого вызова ещё не было.
+            job["sending"] = False
+            raise
         try:
             sent = await send_group_part(bot, room.chat, part, parent=job.get("mid", 0),
                                          thread=job.get("thread", 0), keyboard=keyboard)
-        except (TelegramBadRequest, TelegramRetryAfter):
+        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
             job["sending"] = False
+            store.save(room)
+            raise
+        except BaseException:
+            # Включая отмену при остановке процесса. Повтор без проверки может
+            # продублировать уже принятую Telegram часть.
+            room.hold_delivery(job, now)
             store.save(room)
             raise
         ids.append(sent.message_id)
         job.update(sending=False, at=int(sent.date.timestamp()))
         store.save(room)
+    confirm_job(store, room, job, now)
+
+
+def resolve_job(store, room, nonce, seen, now):
+    job = room.unconfirmed[nonce]
+    complete = seen and progress(job) + 1 == len(split_for_telegram(job["text"]))
+    if not complete and job["kind"] != "reply" and (
+        not room.admin or room.automatic or room.replies or room.seq != job["seq"]
+        or room.last_mid != job.get("attempt_mid")
+    ):
+        # За время ручной проверки беседа могла возобновиться.
+        return False
+    if seen:
+        job["at"] = job.get("attempt_at", now)
+        job.setdefault("manual_parts", []).append([progress(job), job["at"], now])
+    job.pop("notice_id")
+    job["sending"] = False
+    del room.unconfirmed[nonce]
+    if complete:
+        confirm_job(store, room, job, now)
+    elif job["kind"] == "reply":
+        room.replies.append(job)
+    else:
+        job["resumed"] = True
+        room.automatic = job
+    store.save(room)
+    return True
+
+
+def confirm_job(store, room, job, now):
     at = job.get("at", now)
-    store.append(room, uid=0, at=at, ids=ids, text=text, kind=job["kind"], mask=job.get("mask"),
-                 parent=job.get("mid", 0), thread=job.get("thread", 0))
-    room.appearance(at)
+    store.append(room, uid=0, at=at, ids=job.get("ids", []), text=job["text"], kind=job["kind"],
+                 mask=job.get("mask"), parent=job.get("mid", 0), thread=job.get("thread", 0),
+                 missing=job.get("manual_parts"))
+    if at >= room.last_at and room.last_mid == job.get("attempt_mid", room.last_mid):
+        room.appearance(at)

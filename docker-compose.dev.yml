@@ -46,6 +46,7 @@ services:
       TELEGRAM_BOT_TOKEN: "1:local-only"
       OWNER_TELEGRAM_ID: "1"
       UCHO_WEB_LAN_IP: ${UCHO_WEB_LAN_IP:-}
+      UCHO_WEB_GROUP_KEYS: /studio-keys
     ports:
       - "127.0.0.1:8080:8080"
       # Без LAN-адреса второй HTTP-обработчик не запускается.
@@ -57,6 +58,7 @@ services:
     volumes:
       - web-drafts:/drafts
       - web-history:/history
+      - web-group-keys:/studio-keys
       - ./prompts/published:/app/prompts/published
     logging:
       driver: none
@@ -64,3 +66,4 @@ services:
 volumes:
   web-drafts:
   web-history:
+  web-group-keys:

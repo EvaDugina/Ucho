@@ -1,6 +1,7 @@
 """Единственный журнал беседы. У каждого периода согласия собственный ключ вне снимков."""
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -10,6 +11,7 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 
 from .. import config, userctx
+from ..id_index import IdIndex
 from .state import Room, token
 
 
@@ -42,6 +44,18 @@ class Store:
             raise ValueError("Ключи групп должны находиться вне архива и резервных копий")
         self.root = vault / "groups" / str(int(bot_id))
         self.keys = keys / str(int(bot_id))
+        self.service = IdIndex(self.root / "service.sqlite3")
+        self.service_key = self.keys / "service.key"
+
+    @staticmethod
+    def _service_id(key, uid, mid):
+        # В общий индекс не попадают открытые идентификаторы участников.
+        return hmac.digest(key, f"{uid}:{mid}".encode(), "sha256")
+
+    def is_service(self, uid, mid):
+        if not self.service.path.exists() and not self.service_key.exists():
+            return False
+        return self.service.contains(self._service_id(self.service_key.read_bytes(), uid, mid))
 
     def _dir(self, chat):
         folder = self.root / str(int(chat))
@@ -62,6 +76,13 @@ class Store:
 
     def save(self, room):
         path = self._dir(room.chat) / "state.bin"
+        if room.service:
+            if not self.service_key.exists() and not self.service.path.exists():
+                _write(self.service_key, os.urandom(32))
+            key_bytes = self.service_key.read_bytes()
+            self.service.add(self._service_id(key_bytes, uid, mid) for uid, mid in room.service)
+            room.last_service_mid = max(room.last_service_mid, max(mid for _, mid in room.service))
+            room.service.clear()
         key = self._key(room.chat)
         if not key.exists() and not path.exists():
             _write(key, Fernet.generate_key())
@@ -78,6 +99,14 @@ class Store:
         room = Room(**json.loads(Fernet(key).decrypt(path.read_bytes())))
         if room.chat != chat:
             raise ValueError("Чужая беседа")
+        if room.service:
+            self.save(room)
+        # Процесс мог оборваться прямо в sendMessage. Сохраняем неопределённость
+        # до применения новых событий, которые сбрасывают автоматический повод.
+        for job in [*room.replies[:1], room.automatic]:
+            if job.get("sending"):
+                room.hold_delivery(job, job.get("attempt_at", room.last_at))
+                self.save(room)
         for uid, tag in list(room.grants.items()):
             # Снимок может быть старше отзыва. Новый период имеет другой ключ.
             if not self._key(chat, tag).exists():
@@ -121,25 +150,58 @@ class Store:
         del room.grants[str(uid)]
         room.panels.pop(str(uid), None)
         room.clear_activity()
-        room.replies = [{k: job[k] for k in ("kind", "mid", "uid", "seq", "thread")}
-                        for job in room.replies if job["uid"] != uid]
+        room.unconfirmed.clear()
+        room.retry_at = 0
+        room.replies = [{k: job[k] for k in ("kind", "mid", "uid", "seq", "thread", "failures") if k in job}
+                        for job in room.replies if job["uid"] != uid and not job.get("ids")
+                        and not job.get("manual_parts")]
         if room.admin:
             for row in reversed(list(self.events(room, after=room.reset))):
                 if row["uid"]:
                     room.activity(row["uid"], row["at"])
         self.save(room)
 
-    def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None):
+    def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None, missing=None):
         tag = room.grants[str(uid)] if uid else "room"
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
                    thread=thread, kind=kind, mask=mask, invite=room.invite)
+        if missing:
+            row["missing"] = missing
         path = self._raw(room) / f"{seq:016d}.{tag}.bin"
         _write(path, _seal(self._key(room.chat, tag).read_bytes(), row))
         if uid:
             room.accept(row)
         else:
             room.seq = seq
+            room.missing_ids += len(missing or [])
+
+    def bind_reply(self, room, original, thread):
+        """Подтверждённый вручную ответ впервые получает ID из Reply самого Telegram."""
+        from ..services.session_messages import split_for_telegram
+
+        if not room.missing_ids or not original.text:
+            return
+        at = int(original.date.timestamp())
+        match = None
+        for row in self.events(room):
+            if original.message_id in row["ids"]:
+                return
+            if row["uid"] or row["thread"] != thread:
+                continue
+            for item in row.get("missing", []):
+                index, start, end = item
+                if start <= at <= end and split_for_telegram(row["text"])[index] == original.text:
+                    if match:
+                        return  # Нельзя склеить две ветки с одинаковым ответом.
+                    match = row, item
+        if match:
+            row, item = match
+            row["ids"].append(original.message_id)
+            row["missing"].remove(item)
+            path = self._raw(room) / f"{row['seq']:016d}.room.bin"
+            _write(path, _seal(self._key(room.chat).read_bytes(), row))
+            room.missing_ids -= 1
 
     def events(self, room, *, after=0, until=None):
         """С конца журнала. Не расшифровываем начало для короткого контекста."""
