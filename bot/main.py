@@ -2,7 +2,6 @@ import asyncio
 import logging
 
 from aiogram import Bot, Dispatcher
-from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.types import ErrorEvent
 
 from . import backup, llm, recovery, request_runtime, session, session_log, userctx, vault
@@ -29,6 +28,7 @@ from .logging_setup import configure_logging
 from .scheduler import start_scheduler
 from .services import waiting_messages
 from .services.apples import validate_prompts
+from .telegram_session import TelegramSession
 
 log = logging.getLogger("ucho.main")
 
@@ -38,7 +38,7 @@ async def _send_billing_alert(bot: Bot) -> None:
 
 
 def create_bot() -> Bot:
-    return Bot(token=TELEGRAM_BOT_TOKEN, session=AiohttpSession(proxy=TELEGRAM_PROXY_URL or None))
+    return Bot(token=TELEGRAM_BOT_TOKEN, session=TelegramSession(proxy=TELEGRAM_PROXY_URL or None))
 
 
 async def main() -> None:

@@ -3,7 +3,7 @@
 ## brunelleschi_stage
 
 - Стадия — POC B
-- Последнее обновление — 24 декабря 2026 года
+- Последнее обновление — 25 декабря 2026 года
 - [Архив прежней версии](technical-masks.md)
 
 ## technology
@@ -21,6 +21,14 @@ Python 3.12, aiogram, aiohttp, Pydantic, SQLite, Astral 3.2, Docker Compose.
 `BotCommandScopeAllPrivateChats` содержит /pebble, `BotCommandScopeChat` владельца
 содержит /liza, /poem, /ask и /pebble. Общее меню пустое. Проверку трёх областей
 после запуска выполняет `deploy.verify_menu`.
+
+`bot.telegram_session.TelegramSession` повторяет `getChatMember` и `getMe`
+при сетевом сбое или временной ошибке сервера. Допускается до пяти попыток
+в пределах тайм-аута запроса с паузами 0,5, 1, 2 и 4 секунды. Для
+`sendMessage` и `answerCallbackQuery` повтор разрешён только при сбое
+установки соединения до отправки HTTP-заголовков. Потерянный ответ после
+отправки приветствия по-прежнему требует решения владельца. Polling и
+обработка ограничений Telegram сохраняют собственные правила повторов.
 
 Для каждого сообщения создаётся независимая сессия.
 Событие в `users/<uid>/00_raw/sessions` получает fsync до обращения
