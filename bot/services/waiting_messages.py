@@ -13,8 +13,9 @@ from functools import lru_cache
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
 from aiogram.types import MessageEntity
 
-from .. import request_runtime
+from .. import model_context, request_runtime
 from ..config import PROMPTS_DIR
+from .session_messages import pre_entity
 
 log = logging.getLogger(__name__)
 SIZES = {"common": 270, "reaction": 90, "free": 90, "weather": 90, "poem": 90}
@@ -33,10 +34,15 @@ class Finding:
     kind: str
     text: str
 
-    def entities(self) -> list[MessageEntity]:
+    def render(self, chat_id: int) -> tuple[str, list[MessageEntity]]:
         title, caption = self.text.split("\n")
+        if chat_id > 0 and model_context.experiment.get() is None:
+            text = f"{title}\n> {caption} ▌"
+            return text, [pre_entity(text)]
+
+        # В студии курсив отличает системную подпись от имени файла.
         size = _length(title)
-        return [
+        return self.text, [
             MessageEntity(type="code", offset=0, length=size),
             MessageEntity(type="italic" if self.kind == "system" else "code",
                           offset=size + 1, length=_length(caption)),
@@ -147,9 +153,10 @@ class WaitingMessage:
                 return
             request_runtime.check()
             finding = next_finding(r.bot_id, r.uid, self.mode)
+            text, entities = finding.render(r.uid)
             async with asyncio.timeout(API_TIMEOUT):
                 sent = await r.bot.send_message(
-                    r.uid, finding.text, entities=finding.entities(), disable_notification=True, parse_mode=None,
+                    r.uid, text, entities=entities, disable_notification=True, parse_mode=None,
                 )
             self.message_id = sent.message_id
             state = request_runtime.load_state()
@@ -177,9 +184,10 @@ class WaitingMessage:
             request_runtime.check()
             pending = pending or next_finding(r.bot_id, r.uid, self.mode)
             try:
+                text, entities = pending.render(r.uid)
                 async with asyncio.timeout(API_TIMEOUT):
                     await r.bot.edit_message_text(
-                        text=pending.text, entities=pending.entities(), chat_id=r.uid,
+                        text=text, entities=entities, chat_id=r.uid,
                         message_id=self.message_id, parse_mode=None,
                     )
                 pending = None

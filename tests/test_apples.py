@@ -999,7 +999,7 @@ async def test_another_keeps_input_and_previous_answers(tg, stub_completion, wea
     await tg.feed(apples.ANOTHER, tap=mid)
     assert model.await_count == 5
     mode = initial[-1]["metadata"]["mode"]
-    pool = {f.text: f.entities() for f in waiting_messages.catalog()[mode]}
+    pool = dict(f.render(tg.uid) for f in waiting_messages.catalog()[mode])
     shown = [m for m in tg.calls if m.disable_notification is True]
     assert len(shown) == 2 and shown[0].text != shown[1].text
     assert all(m.entities == pool[m.text] for m in shown)
@@ -1049,7 +1049,7 @@ async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completi
     assert model.await_count == 3
     mode = initial[-1]["metadata"]["mode"]
     shown = [m.text for m in tg.calls if m.disable_notification is True]
-    assert len(shown) == 2 and set(shown) <= {f.text for f in waiting_messages.catalog()[mode]}
+    assert len(shown) == 2 and set(shown) <= {f.render(tg.uid)[0] for f in waiting_messages.catalog()[mode]}
     task, messages = model.await_args.args
     assert task == model.await_args_list[1].args[0]
     assert messages[1] == model.await_args_list[1].args[1][1]

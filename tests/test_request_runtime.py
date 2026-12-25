@@ -192,13 +192,28 @@ def test_waiting_draws_a_fresh_interval(monkeypatch):
     assert tuple(waiting_messages.next_delay() for _ in range(2)) == interval
 
 
-def test_finding_styles_preserve_text_and_unicode_offsets():
-    finding = waiting_messages.Finding("system", "🍎.jpg\nНет доступа.")
-    code, italic = finding.entities()
-    assert (code.type, code.offset, code.length) == ("code", 0, 6)
-    assert (italic.type, italic.offset, italic.length) == ("italic", 7, 12)
-    files = waiting_messages.Finding("files", "я.txt\nя (2).txt")
-    assert [e.type for e in files.entities()] == ["code", "code"]
+def test_private_telegram_terminal_for_every_finding():
+    for group in waiting_messages.catalog().values():
+        for finding in group:
+            title, caption = finding.text.split("\n")
+            text, (block,) = finding.render(42)
+            assert text == f"{title}\n> {caption} ▌"
+            assert (block.type, block.offset, block.length) == ("pre", 0, len(text.encode("utf-16-le")) // 2)
+
+
+def test_finding_terminal_only_in_private_chat_and_unicode_offsets():
+    finding = waiting_messages.Finding("system", "C:\\ЛИЗА\\САД\\🍎.jpg\nНет доступа.")
+    text, (block,) = finding.render(42)
+    assert text == "C:\\ЛИЗА\\САД\\🍎.jpg\n> Нет доступа. ▌"
+    assert (block.type, block.offset, block.length) == ("pre", 0, 35)
+    text, (code, italic) = finding.render(-100123)
+    assert text == finding.text
+    assert (code.type, code.offset, code.length) == ("code", 0, 18)
+    assert (italic.type, italic.offset, italic.length) == ("italic", 19, 12)
+    files = waiting_messages.Finding("files", "C:\\ЛИЗА\\САД\\я.txt\nя (2).txt")
+    text, entities = files.render(-10)
+    assert text == files.text
+    assert [e.type for e in entities] == ["code", "code"]
 
 
 @pytest.mark.parametrize("text", [
@@ -230,8 +245,14 @@ async def test_animation_deleted_before_answer_and_absent_from_raw(rig, monkeypa
     frames = [m for m in rig.calls if isinstance(m, (SendMessage, EditMessageText))]
     assert len(frames) >= 2 and frames[0].disable_notification
     assert all(isinstance(m, EditMessageText) and m.message_id == 10000 for m in frames[1:])
-    common = {f.text: f.entities() for f in waiting_messages.catalog()["common"]}
-    assert all(m.entities == common[m.text] and m.parse_mode is None for m in frames)
+    common = {f.text for f in waiting_messages.catalog()["common"]}
+    for frame in frames:
+        title, caption = frame.text.split("\n")
+        assert caption.startswith("> ") and caption.endswith(" ▌")
+        assert f"{title}\n{caption[2:-2]}" in common
+        block, = frame.entities
+        assert (block.type, block.offset, block.length) == ("pre", 0, len(frame.text.encode("utf-16-le")) // 2)
+        assert frame.parse_mode is None
     assert frames[0].text != frames[1].text
     release.set()
     await asyncio.wait_for(task, 1)
