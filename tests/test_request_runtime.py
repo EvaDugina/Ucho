@@ -207,15 +207,15 @@ def test_private_telegram_terminal_for_every_finding():
         for finding in group:
             title, caption = finding.text.split("\n")
             text, (block,) = finding.render(42)
-            assert text == f"{title}\n> {caption} ▌"
+            assert text == f"{title}\n> {caption}"
             assert (block.type, block.offset, block.length) == ("pre", 0, len(text.encode("utf-16-le")) // 2)
 
 
 def test_finding_terminal_only_in_private_chat_and_unicode_offsets():
     finding = waiting_messages.Finding("system", "C:\\ЛИЗА\\САД\\🍎\\\nНет доступа.")
     text, (block,) = finding.render(42)
-    assert text == "C:\\ЛИЗА\\САД\\🍎\\\n> Нет доступа. ▌"
-    assert (block.type, block.offset, block.length) == ("pre", 0, 32)
+    assert text == "C:\\ЛИЗА\\САД\\🍎\\\n> Нет доступа."
+    assert (block.type, block.offset, block.length) == ("pre", 0, 30)
     text, (code, italic) = finding.render(-100123)
     assert text == finding.text
     assert (code.type, code.offset, code.length) == ("code", 0, 15)
@@ -261,8 +261,8 @@ async def test_animation_deleted_before_answer_and_absent_from_raw(rig, monkeypa
     common = {f.text for f in waiting_messages.catalog()["common"]}
     for frame in frames:
         title, caption = frame.text.split("\n")
-        assert caption.startswith("> ") and caption.endswith(" ▌")
-        assert f"{title}\n{caption[2:-2]}" in common
+        assert caption.startswith("> ")
+        assert f"{title}\n{caption[2:]}" in common
         block, = frame.entities
         assert (block.type, block.offset, block.length) == ("pre", 0, len(frame.text.encode("utf-16-le")) // 2)
         assert frame.parse_mode is None

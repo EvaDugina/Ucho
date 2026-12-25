@@ -37,7 +37,7 @@ class Finding:
     def render(self, chat_id: int) -> tuple[str, list[MessageEntity]]:
         title, caption = self.text.split("\n")
         if chat_id > 0 and model_context.experiment.get() is None:
-            text = f"{title}\n> {caption} ▌"
+            text = f"{title}\n> {caption}"
             return text, [pre_entity(text)]
 
         # В студии курсив отличает системную подпись от имени файла.
