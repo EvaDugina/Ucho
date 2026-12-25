@@ -89,8 +89,16 @@ async def prepare(case, selection, steps, source=None, *, day_part=None):
         try:
             if isinstance(snap.edition, apples.AppleEdition):
                 session.start()
-                conversation_service.prepare_probe_answer(case["input"], event_kind="note", message_id=number)
-                await apples.generate("reaction", text=case["input"], day_part=day_part)
+                dialogue = source.get("dialogue") if source else {}
+                saved = source.get("answerContext") if source else None
+                if saved:
+                    turn["answerContext"] = saved
+                conversation_service.prepare_probe_answer(
+                    case["input"], event_kind="note", message_id=number,
+                    metadata={"dialogue": dialogue is not None, "day_part": day_part},
+                )
+                await apples.generate("reaction", text=case["input"], day_part=day_part, dialogue=dialogue,
+                                      context=saved["data"] if saved else None)
             if source:
                 files = source["files"]
                 if source.get("before") is not None:
@@ -182,7 +190,11 @@ async def generate(snapshot, selection, turn, notify):
         try:
             task = snapshot["task"]
             if isinstance(snap.edition, apples.AppleEdition):
-                data = await apples.generate("reaction", text=snapshot["text"], day_part=snapshot["day_part"])
+                saved = snapshot.get("answerContext")
+                if saved:
+                    turn["answerContext"] = saved
+                data = await apples.generate("reaction", text=snapshot["text"], day_part=snapshot["day_part"],
+                                             dialogue=snapshot.get("dialogue"), context=saved["data"] if saved else None)
                 turn.update(answer=data["text"], domain="everyday", status="готово", preview="")
                 return
             messages = [{"role": "system", "content": llm._system(task, item["mask"])},
@@ -235,15 +247,31 @@ async def fork(snapshot, selection, answer, chat, source=None):
             if not restored:
                 raise ValueError("Не удалось восстановить контекст ответа.")
             current = session.get()
-            event = session_log.find_event(current.pending_answer_event_id)
+            # У повторного варианта pending уже снят после первой успешной отправки.
+            source_id = current.pending_answer_event_id or (current.dialogue_input or {}).get("event_id")
+            event = session_log.find_event(source_id)
             if snap.edition.reaction.process:
                 apply_processed({"personality_delta": snapshot["deltas"]}, raw_event_id=event["event_id"],
                                 at=event["ts"])
         voice = {"mask": item["mask"], "reason": "manual",
                  "replies": current.voice_replies + 1 if current.voice_mask == item["mask"] else 1}
+        meta = {"voice": voice, **({"source": "ask"} if ask else {})}
+        markup = None
+        if snapshot.get("dialogue") is not None and not ask:
+            from ..apple_telegram import variant_buttons
+
+            if not event:
+                raise ValueError("Не удалось восстановить исходную реплику.")
+            meta.update(dialogue=True, answer_to=event["event_id"], mode="reaction",
+                        day_part=snapshot["day_part"], lisa_mask=answer["disposition"])
+            current.pending_voice = None
+            current.dialogue_input = snapshot.get("answerContext") or {
+                "event_id": event["event_id"], "bot_id": chat.bot.id, "data": snapshot["dialogue"]}
+            markup = variant_buttons(answer["disposition"])
         await session_messages.send_question(
             chat.bot, chat.uid, q_num=vault.next_q_num(), domain=answer["domain"],
-            text=answer["answer"], plain=not ask, metadata={"voice": voice, **({"source": "ask"} if ask else {})},
+            text=answer["answer"], plain=not ask, metadata=meta, standalone=bool(meta.get("dialogue")),
+            reply_markup=markup,
             reply_to_message_id=None if ask else number,
         )
         if ask:
@@ -293,7 +321,7 @@ class Job:
         self.day_part = None
         if studio.single:
             self.day_part = (self.snapshot or {}).get("day_part")
-            if self.day_part not in garden_time.PARTS:
+            if self.day_part not in garden_time.PARTS and not (self.snapshot or {}).get("answerContext"):
                 self.day_part = garden_time.current()
                 if self.snapshot:
                     self.snapshot = {**self.snapshot, "day_part": self.day_part}

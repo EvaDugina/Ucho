@@ -57,12 +57,15 @@ async def test_release_verifies_actual_owner_menu(monkeypatch):
     client = Bot("1:test", session=transport)
     bound = [command.model_copy().as_(client) for command in BOT_COMMANDS]
     changed = [bound[0].model_copy(update={"description": "Прежнее описание"}), *bound[1:]]
-    transport.side_effect = [ConnectionResetError(), [], changed, bound[::-1], bound, bound, bound, []]
+    public = commands.PUBLIC_COMMANDS
+    transport.side_effect = [ConnectionResetError(), [], public, changed, public, bound[::-1], public,
+                             bound, [], bound, public, bound, bound, public, []]
     monkeypatch.setattr(verify_menu, "create_bot", lambda: client)
     monkeypatch.setattr(verify_menu.asyncio, "sleep", AsyncMock())
     await verify_menu.verify_menu()
-    assert transport.await_count == 8
-    assert transport.await_args_list[-2].args[1].scope.chat_id == OWNER_TELEGRAM_ID
+    assert transport.await_count == 15
+    assert transport.await_args_list[-2].args[1].scope.type == 'all_private_chats'
+    assert transport.await_args_list[-3].args[1].scope.chat_id == OWNER_TELEGRAM_ID
     assert transport.await_args.args[1].scope is None
     transport.close.assert_awaited_once()
 
@@ -71,10 +74,12 @@ async def test_release_verifies_actual_owner_menu(monkeypatch):
 async def test_setup_recovers_each_menu_separately(monkeypatch):
     bot = AsyncMock()
     bot.delete_my_commands.side_effect = [ConnectionResetError(), True]
-    bot.set_my_commands.side_effect = [TimeoutError(), True]
+    bot.set_my_commands.side_effect = [TimeoutError(), True, True]
     monkeypatch.setattr(commands.asyncio, "sleep", AsyncMock())
     await commands.setup_commands(bot)
-    assert bot.delete_my_commands.await_count == bot.set_my_commands.await_count == 2
+    assert bot.delete_my_commands.await_count == 2
+    assert bot.set_my_commands.await_count == 3
+    assert bot.set_my_commands.await_args_list[-2].kwargs['commands'] == commands.PUBLIC_COMMANDS
     assert bot.set_my_commands.await_args.kwargs["scope"].chat_id == OWNER_TELEGRAM_ID
 
 
@@ -86,4 +91,5 @@ async def test_default_menu_failure_does_not_skip_owner(monkeypatch, error, atte
     monkeypatch.setattr(commands.asyncio, "sleep", AsyncMock())
     await commands.setup_commands(bot)
     assert bot.delete_my_commands.await_count == attempts
-    bot.set_my_commands.assert_awaited_once()
+    assert bot.set_my_commands.await_count == 2
+    assert bot.set_my_commands.await_args.kwargs["scope"].chat_id == OWNER_TELEGRAM_ID

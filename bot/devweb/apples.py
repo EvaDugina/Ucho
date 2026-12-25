@@ -14,7 +14,7 @@ from .settings import Drafts
 class AppleDrafts(Drafts):
     edition_type = apples.AppleEdition
     baseline = staticmethod(apples.baseline)
-    steps = apples.STEPS
+    steps = {**apples.STEPS, "reaction": ("Разговор с Лизой", apples.DIALOGUE, apples.STEPS["reaction"][2])}
     labels = apples.LABELS
 
     def initialize(self):
@@ -31,6 +31,10 @@ class AppleDrafts(Drafts):
                 self.commit(current, "Лиза в яблоках · Теги для автовыбора")
             elif apples.PLACE_FILE not in previous["prompts"]:
                 self.commit(current, "Лиза в яблоках · Венеция глазами Лизы")
+            elif apples.DIALOGUE not in previous["prompts"]:
+                self.commit(current, "Лиза в яблоках · Разговор с Лизой")
+            elif apples.QUESTION_FILE not in previous["prompts"]:
+                self.commit(current, "Лиза в яблоках · Вопрос Лизы")
             elif any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
                 self.commit(current, "Лиза в яблоках · Дневник для себя")
         else:
@@ -49,8 +53,14 @@ class AppleDrafts(Drafts):
         labels[apples.EXAMPLES_FILE] = f"Эталонные реплики · {count}"
         shared = [path for path in labels if path in apples.SHARED or path in apples.MOOD_LABELS]
         fields = {k: v for k, v in SPEECH.items() if k not in self.edition.hidden_speech}
-        groups = {"Запись": ["reaction"], "/liza": ["free", "weather"], "/poem": ["poem"], "/pebble": []}
+        groups = {"Разговор": ["reaction"], "/liza": ["free", "weather"], "/poem": ["poem"],
+                  "/ask": ["question"], "/pebble": []}
         related = {k: shared for k, steps in groups.items() if steps}
+        related["Разговор"] = [path for path in labels if path in {
+            "core/lisa.md", apples.LANGUAGE_FILE, *apples.DIALOGUE_FILES, *apples.MOOD_FILES.values()
+        } and path != apples.DIALOGUE]
+        related["/ask"] = [apples.DIALOGUE, apples.PLACE_FILE,
+                           *(path for path in related["Разговор"] if path != apples.GREETING)]
         related["/liza"] = [apples.PLACE_FILE, *shared]
         related["/poem"] = [path for path in shared if path in apples.MOOD_LABELS
                             or path in {"core/lisa.md", apples.MASK_FILE}]
@@ -59,7 +69,8 @@ class AppleDrafts(Drafts):
         return {
             "revision": self.revision, "groups": groups,
             "shared": related,
-            "chooser": apples.CHOOSER, "contexts": apples.CONTEXTS,
+            "chooser": apples.CHOOSER, "dialogueChooser": apples.DIALOGUE_CHOOSER,
+            "contextSources": apples.SOURCES, "contextDefaults": apples.DEFAULT_SOURCES,
             "dispositions": {k: {"name": name, "path": apples.MOOD_FILES[k], "indices": ids}
                              for k, (name, _, ids) in self.edition.moods.items()},
             "steps": self.steps, "referenceCount": count, "base": {p: self.base[p] for p in labels},

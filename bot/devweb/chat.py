@@ -29,11 +29,26 @@ def now_ms():
     return int(time.time() * 1000)
 
 
-def variant_buttons(edition):
+def variant_buttons(edition, *, offer=False):
     # В студии достаточно места для полных названий из редактора промптов.
     moods = edition.moods
+    controls = [{"label": "Контекст", "value": "ctx:open"}]
+    if offer:
+        controls.append({"label": "Ответить заново", "value": "ctx:redo"})
     return [{"label": moods[key][0] if key else apples.ANOTHER_LABEL, "value": data, "mood": key}
-            for data, key in edition.variants.items()]
+            for data, key in edition.variants.items()] + controls
+
+
+def set_buttons(message, markup, edition):
+    buttons = [{"label": b.text, "value": b.callback_data}
+               for row in markup.inline_keyboard for b in row if b.callback_data]
+    values = {b["value"] for b in buttons}
+    if apples.ANOTHER in values:
+        message.pop("contextMenu", None)
+        buttons = variant_buttons(edition, offer="ctx:redo" in values)
+    elif any(value.startswith("ctx:") for value in values):
+        message["contextMenu"] = True
+    message["buttons"] = buttons
 
 
 class LocalTransport(BaseSession):
@@ -57,6 +72,9 @@ class LocalTransport(BaseSession):
                 else:
                     chat.show_waiting(chat.waiting["id"], method.message_id, "")
                 return True
+        if name == "editMessageReplyMarkup" and method.reply_markup:
+            active.markup = method.reply_markup
+            return True
         if name in {"deleteMessage", "editMessageReplyMarkup"}:
             chat.remove_output(method.message_id)
             return True
@@ -88,12 +106,7 @@ class LocalTransport(BaseSession):
         if name == "sendPhoto":
             output["photo"] = "/" + method.photo.filename
         if method.reply_markup:
-            output["buttons"] = variant_buttons(active.edition) if turn.get("disposition") in apples.MOODS else [
-                {"label": b.text, "value": b.callback_data}
-                for row in method.reply_markup.inline_keyboard for b in row
-            ]
-            if any(item["value"] in apples.CONTEXTS for item in output["buttons"]):
-                output["contextMenu"] = True
+            set_buttons(output, method.reply_markup, active.edition)
             chat.menus[number] = (active.mask, turn["model"])
         turn["messages"].append(output)
         chat.last_at = now_ms()
@@ -185,8 +198,10 @@ class Chat:
             return
         for turn in reversed(self.turns):
             for message in turn["messages"]:
-                if message["id"] in self.menus and turn.get("disposition") in apples.MOODS:
-                    message["buttons"] = variant_buttons(edition)
+                if (message["id"] in self.menus and turn.get("disposition") in apples.MOODS
+                        and not message.get("contextMenu")):
+                    offer = any(b["value"] == "ctx:redo" for b in message["buttons"])
+                    message["buttons"] = variant_buttons(edition, offer=offer)
                     self.changed(turn)
 
     def remove_output(self, number):
@@ -216,6 +231,27 @@ class Chat:
         self.title = "Новый чат"
         self.emit("snapshot", {**self.info(), "turns": self.turns, "cleared": True})
 
+    async def edit_context(self, dispatcher, drafts, source, message, value):
+        # У aiogram свой временный контейнер. У исходного хода меняется только клавиатура.
+        number = self.allocate()
+        update = Update(update_id=number, callback_query={
+            "id": str(number), "from": self.message(number, "").from_user, "chat_instance": str(self.uid),
+            "message": self.message(message["id"], message["text"]), "data": value,
+        })
+        active = Experiment(self, dict(source), drafts, apples.MASK)
+        active.markup = None
+        token = model_context.experiment.set(active)
+        try:
+            await dispatcher.feed_update(self.bot, update)
+            if not active.markup:
+                return False
+            set_buttons(message, active.markup, drafts.edition)
+            self.save(source, checkpoint=True)
+            self.changed(source)
+            return True
+        finally:
+            model_context.experiment.reset(token)
+
     def submit(self, dispatcher, drafts, text, model, mask, button=None):
         number = self.allocate()
         message = self.message(number, text)
@@ -241,9 +277,11 @@ class Chat:
             mask = None
         turn = {"id": number, "input": text, "model": model, "mask": mask, "status": "выполняется",
                 "preview": "", "messages": [], "steps": []}
-        if button and button[1] in apples.VARIANTS:
+        if button and button[1].startswith("ctx:write:"):
+            turn["confirmed"] = True
+        if button and (button[1] in apples.VARIANTS or button[1] == "ctx:redo"):
             turn["variant"] = True
-            if button[1] != apples.ANOTHER:
+            if button[1] not in {apples.ANOTHER, "ctx:redo"}:
                 turn["manualDisposition"] = True
         if self.cleared:
             self.turns.clear()
@@ -320,7 +358,9 @@ class Chat:
                     and (active.retry_prepared or update.callback_query or turn["input"].startswith("/"))):
                 turn["retryable"] = True
                 self.last_failure = (update, active)
-            if turn["status"] == "готово" and any(s["status"] == "ошибка" for s in turn["steps"]):
+            if turn["status"] == "готово" and any(
+                s["status"] == "ошибка" and s.get("task") != "lisa_memory" for s in turn["steps"]
+            ):
                 turn["status"] = "ошибка шага"
             model_context.experiment.reset(token)
             if any(item is turn for item in self.turns):

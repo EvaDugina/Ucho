@@ -4,21 +4,59 @@ const groups = [
   ["Инструкция модели", [
     ["traits","Шкалы характера","Теплота, откровенность и своенравие"],
     ["speech","Речевые привычки","Общие правила речи и настройки маски"],
-    ["examples","Дополнительные примеры","Сохранённые эталоны реакции"]
+    ["examples","Примеры речи","Прямая речь и сохранённые примеры разговора"]
   ]]
 ];
 
-const scenarios = {reaction:"Реакция", liza:"/liza", poem:"/poem", service:"Без модели"};
-function scenario(key, config, choice) {
-  const sources = key === "liza" ? ui.data.contexts[choice][1] : [];
+const scenarios = {reaction:"Разговор", memory:"Память", liza:"/liza", poem:"/poem", question:"/ask", service:"Без модели"};
+function scenario(key, config, sources) {
   const mode = key === "liza" ? (sources.includes("weather") ? "weather" : "free") : key;
   if (key === "service") return {
     intro:"Служебные действия",
     local:[["/pebble","Бросить камень. Ответ Лизы — «Больно.»"],
-      ["/start","Зеркальце с миниатюрой «Ещё одна страница»."]],
+      ["/start","Зеркальце с одной из шести подписей. Следом Лиза задаёт вопрос из редактора. Он остаётся в истории."]],
     foot:"Эти команды работают без обращения к модели."
   };
   const options = config.reaction_options;
+  if (key === "memory") return {
+    intro:"Перед ответом с памятью Лиза обрабатывает весь пропущенный разговор. Сохранение настроек не вызывает модель.",
+    steps:[{name:"Память разговора",when:"Если есть новые ходы, по одной порции за вызов",
+      system:[["Инструкция для выделения фактов и эпизодов","Редактор → Разговор → Память разговора"]],
+      data:[["До четырёх ходов этого чата","Слова собеседника и ответы Лизы. Если собеседник отвечал на /ask, также передаётся вопрос."]],
+      result:"До 12 воспоминаний с темами, ключевыми словами и номерами ходов"}],
+    foot:"Поиск по словам выполняется локально. При сбое индекса разговор продолжается. Записи /liza и стихи остаются вне памяти."
+  };
+  const fields = {
+    history:["Недавняя история","До 20 реплик, включая вопросы, дневник и стихи. До 12 000 знаков."],
+    memory:["Воспоминания","До 10 фактов и эпизодов"],
+    time:["Время в Венеции","Сезон, месяц, число, часы, минуты, часть суток и освещённость"],
+    weather:["Погода","Условия, температура, как ощущается, осадки и ветер"],
+    place:["Место","Венеция глазами Лизы · текст из редактора"]
+  };
+  const data = sources.map(source=>fields[source]);
+  data.push(["Контекст ответа",key === "reaction"
+    ? "Явная цитата или вопрос /ask в поле reply, даже без истории"
+    : "Явная цитата, если есть, передаётся при любом наборе источников"]);
+  if (key === "reaction" || key === "question") {
+    const asking = key === "question";
+    if (!asking) data.push(["Сообщение собеседника"]);
+    return {
+      intro:asking ? "Лиза обращается к тебе и заканчивает реплику вопросом. У /ask свой набор источников." :
+        "Лиза отвечает от своего лица. На следующую реплику она заново выбирает настроение.",
+      steps:[{name:"Выбор настроения",when:"Только при автовыборе",data,
+        system:[["Настроение в разговоре"],["Доступные маски","Названия, подсказки и теги"]],
+        result:"Идентификатор настроения Лизы"},
+        {name:asking ? "Вопрос Лизы" : "Разговор с Лизой",when:"При любом выборе",data,
+        system:[["Личность Лизы"],["Разговор от лица Лизы"],options.traits && ["Шкалы характера"],
+          options.speech && config.speech_enabled && ["Речевые привычки"],
+          config.prompts["apples/language.md"] && ["Язык и пунктуация"],["Расположение духа"],
+          options.examples && ["Примеры прямой речи"],options.examples && config.examples.length>0 && ["Дополнительные примеры"],
+          asking && ["Вопрос Лизы","Редактор → /ask → Вопрос Лизы"],
+          ["Формат ответа"]],result:asking ? "Реплика с вопросительным знаком в конце и настроение Лизы" : "Прямая речь и настроение Лизы"}],
+      foot:asking ? "Следующий ответ связан с последним доставленным вариантом вопроса. Явная цитата имеет приоритет." :
+        "В Telegram кнопки есть только у администратора. «Ответить заново» обновляет контекст. «Ещё вариант» сохраняет прежний вход. В память попадёт последний полный ответ."
+    };
+  }
   const common = [["Личность Лизы"],["Лиза в яблоках","Манера речи"],
     options.traits && ["Шкалы характера","Значения вне середины"]];
   const mood = ["Выбранная маска","Название и промпт настроения без тегов"];
@@ -30,29 +68,19 @@ function scenario(key, config, choice) {
     config.prompts["apples/language.md"] && ["Язык и пунктуация","Общее правило для всех масок"],
     ["Формат ответа","Обычно одно предложение, иногда два, редко три"],
     mood, ["Задача",ui.data.steps[mode][0]],
-    key==="reaction" && options.examples && config.examples.length>0 && ["Дополнительные примеры"],
     [ui.data.labels["apples/examples.txt"],"По абзацу на пример"],
     ["Избранные эталоны","Подборка для маски из текущей версии"]];
-  const part = ["Часть суток в Саду","Утро, день, вечер или ночь. Без даты и часов."];
-  const fields = {
-    time:["Время в Венеции","Сезон, месяц, число, часы, минуты, часть суток и освещённость"],
-    weather:["Погода","Условия, температура, как ощущается, осадки и ветер"],
-    place:["Место","Венеция глазами Лизы · текст из редактора"]
-  };
-  const data = {reaction:[part,["Текущая запись","Только одно сообщение"]], poem:[part],
-    liza:sources.length ? sources.map(source=>fields[source]) : [["Пустой объект {}","Нет сведений об окружении"]]};
   return {
     intro:"Лиза выбирает настроение для первой записи и по кнопке «Ещё вариант». Кнопка конкретной маски сразу запускает написание.",
-    steps:[{name:"Выбор настроения",when:"Только при автовыборе",data:data[key],
+    steps:[{name:"Выбор настроения",when:"Только при автовыборе",data,
       system:[["Промпт выбора"],["Режим"],["Доступные маски","Названия, подсказки и теги. «Ещё вариант» исключает предыдущую маску."]],
       result:"Идентификатор маски Лизы"},
-      {name:ui.data.steps[mode][0],when:"При любом выборе",system,data:data[key],
+      {name:ui.data.steps[mode][0],when:"При любом выборе",system,data,
       result:key==="poem" ? "Визуальная миниатюра и настроение Лизы к концу работы" :
         config.mood_set==="diary" ? "Настроение и текст одним абзацем" : "Запись одним абзацем и настроение Лизы к концу записи"}],
-    foot:key==="reaction" ? "Даже на прямой вопрос Лиза откликается записью о себе без обращения к читателю." :
-      key==="poem" ? "Тему Лиза выбирает сама. В Telegram доступна только кнопка «Ещё», в студии можно выбрать маску." :
+    foot:key==="poem" ? "Тему Лиза выбирает сама. В Telegram доступны «Ещё» и «Контекст», в студии можно выбрать маску." :
       sources.includes("weather") ? "Если сводки нет, Лиза получает остальные данные и пишет свободную запись. Варианты сохраняют этот набор." :
-      "Координаты в запрос не входят. Все варианты одной записи получают одинаковые данные."
+      "Координаты в запрос не входят. «Ответить заново» обновляет контекст и выбор настроения."
   };
 }
 
@@ -94,7 +122,7 @@ export function promptMap(config, changed, saveButton, info) {
     line.append(control, group("", el("strong","",label), el("span","pm-hint",description)));
     return info ? group("pm-switch",line,info(label,control)) : line;
   }
-  settings.append(toggle("Речевые привычки","Для дневниковых записей Лизы", "speech_enabled"));
+  settings.append(toggle("Речевые привычки","Для разговора, вопросов и дневника Лизы", "speech_enabled"));
   if (saveButton) settings.append(saveButton);
   const parts = group("pm-groups"), switches = new Map();
   function changeOptions(values) {
@@ -125,16 +153,16 @@ export function promptMap(config, changed, saveButton, info) {
   mask.setAttribute("aria-label","Маска для предпросмотра");
   const output=pre(""), preview=details("Системный промпт реакции",output);
   const builder=group("pm-builder",
-    group("pm-caption",el("h2","","Состав реакции"),
+    group("pm-caption",el("h2","","Состав разговора"),
       group("line",action("Без дополнений","button",()=>preset(false)),
         action("Включить всё","button",()=>preset(true)))),
-    el("p","pm-hint","Личность, манера речи, эталонные реплики и формат ответа остаются всегда."),
+    el("p","pm-hint","Личность, разговорная маска, настроение и формат ответа остаются всегда."),
     parts,group("pm-preview",mask,preview));
   let request=0;
   async function showPrompt() {
     const id=++request;
     try {
-      const sections=await ui.api("sections","POST",{edition:config,task:"reaction",mask:"apples",disposition:mask.value});
+      const sections=await ui.api("sections","POST",{edition:config,task:key,mask:"apples",disposition:mask.value});
       if (id===request) {
         output.textContent=Object.values(sections).join("\n\n");
         preview.querySelector("summary").textContent="Системный промпт · "+Object.keys(sections).join(" → ");
@@ -144,9 +172,20 @@ export function promptMap(config, changed, saveButton, info) {
     }
   }
   mask.onchange=showPrompt;
-  const choice = select(Object.fromEntries(Object.entries(ui.data.contexts).map(([id,[label]])=>[id,label])), "liza:none");
-  choice.setAttribute("aria-label","Контекст записи Лизы");
-  choice.onchange = draw;
+  const choice = group("pm-context");
+  const selections = Object.fromEntries(Object.entries(ui.data.contextDefaults).map(([mode,values])=>
+    [mode==="free" ? "liza" : mode,new Set(values)]));
+  choice.setAttribute("aria-label","Источники для примера");
+  for (const [id,label] of Object.entries(ui.data.contextSources)) {
+    const control = action(label,"pm-tab",()=>{
+      const values = selections[key];
+      if (values.has(id)) values.delete(id); else values.add(id);
+      selected = undefined;
+      draw();
+    });
+    control.dataset.source = id;
+    choice.append(control);
+  }
   options.append(choice,summary);
   tabs.setAttribute("role","group");
   tabs.setAttribute("aria-label","Сценарий");
@@ -166,8 +205,9 @@ export function promptMap(config, changed, saveButton, info) {
   root.append(el("strong","","Общие настройки версии"),settings, hint, tabs, builder, intro, options, flow, detail, foot, retry);
   detail.setAttribute("aria-live","polite");
   function draw() {
-    builder.hidden = key !== "reaction";
+    builder.hidden = key !== "reaction" && key !== "question";
     if (!builder.hidden) {
+      builder.querySelector("h2").textContent = key==="question" ? "Состав вопроса" : "Состав разговора";
       for (const [field,{control,hint,description}] of switches) {
         const locked = (field==="mood" && !config.mood_enabled) || (field==="speech" && !config.speech_enabled);
         control.disabled = locked;
@@ -176,8 +216,11 @@ export function promptMap(config, changed, saveButton, info) {
       }
       showPrompt();
     }
-    choice.hidden = key !== "liza";
-    const view = scenario(key, config, choice.value);
+    choice.hidden = !selections[key];
+    const values = selections[key] || new Set();
+    for (const node of choice.children) node.setAttribute("aria-pressed",String(values.has(node.dataset.source)));
+    const view = scenario(key, config, [...values]);
+    if (values.has("memory")) view.steps.unshift(scenario("memory",config,[]).steps[0]);
     for (const tab of tabs.children) tab.setAttribute("aria-pressed",String(tab.dataset.scenario === key));
     intro.textContent = view.intro;
     foot.textContent = view.foot;
@@ -190,8 +233,9 @@ export function promptMap(config, changed, saveButton, info) {
       return;
     }
     const steps = view.steps;
-    if (selected == null || steps[selected].skip) selected = view.selected ?? steps.length-1;
-    summary.textContent = "Вызовов без повторов · автовыбор 2 · вручную 1";
+    if (selected == null || !steps[selected] || steps[selected].skip) selected = view.selected ?? steps.length-1;
+    summary.textContent = key==="memory" ? "Один вызов на порцию" :
+      "Автовыбор 2 · вручную по снимку 1" + (values.has("memory") ? " · до автовыбора 1 на каждую новую порцию" : "");
     const focus = () => {
       const step = steps[selected];
       Array.from(flow.children).forEach((node,i)=>node.setAttribute("aria-pressed",String(i===selected)));

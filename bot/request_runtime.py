@@ -26,6 +26,7 @@ class Request:
     expired_menu_id: int | None = None
     prepared: dict = field(default_factory=dict)
     superseded: bool = False
+    failed: bool = False
     task: asyncio.Task | None = None
     waiting: object | None = None
 
@@ -62,6 +63,22 @@ def bot_state(state: dict, bot_id: int) -> dict:
 
 def save_state(state: dict) -> None:
     atomic_write_json(userctx.user_root() / "_request.json", state)
+
+
+async def edit_controls(bot_id, uid, request_id, edit):
+    """Меню не вытесняет последний запрос, в том числе неудачный."""
+    key = (bot_id, uid)
+    async with _locks.setdefault(key, asyncio.Lock()):
+        state = load_state()
+        record = bot_state(state, bot_id)
+        if key in _active or request_id in record["seen"] or not await edit(record):
+            return False
+        # За время редактирования клавиатуры другой бот мог обновить свой раздел.
+        state = load_state()
+        record["seen"].append(request_id)
+        state["bots"][str(bot_id)] = record
+        save_state(state)
+        return True
 
 
 def mark_raw(event: dict) -> None:
@@ -118,7 +135,7 @@ async def _execute(request: Request, work: Callable[[], Awaitable], gate: asynci
         await work()
         check()
         active_session = session.get()
-        status = "failed" if (
+        status = "failed" if request.failed or (
             request.raw_event_id and active_session
             and active_session.pending_answer_event_id == request.raw_event_id
         ) else "completed"
@@ -165,6 +182,7 @@ async def run(
     bot, uid: int, request_id: str, work: Callable[[], Awaitable],
     *, prepare: Callable[[], Awaitable[dict]] | None = None, resume: bool = False,
     guard: Callable[[], bool] | None = None,
+    claim: Callable[[dict], bool] | None = None,
 ) -> bool:
     """Приём сериализован отдельно от генерации; каждый принятый текст успевает в raw."""
     from . import session
@@ -179,6 +197,8 @@ async def run(
         # Проверка и захват права на вариант атомарны относительно приёма нового текста.
         if guard is not None and (previous is not None or not guard()):
             return False
+        if claim is not None and (previous is not None or not claim(record)):
+            return False
         expired_menu = record["latest"].get("context_menu")
         if resume:
             if previous is not None and previous.task is not None and not previous.task.done():
@@ -187,6 +207,7 @@ async def run(
             # Устойчивая замена записывается до отмены: kill здесь не воскресит старый raw.
             record["seen"].append(request_id)
             record["latest"] = {"id": request_id, "status": "running", "raw_event_id": None}
+            record.pop("context_editor", None)
             save_state(state)
             if previous is not None:
                 previous.superseded = True

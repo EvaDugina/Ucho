@@ -1,4 +1,4 @@
-"""Личный чат владельца и request-scoped user."""
+"""Изоляция личных чатов. Архивные маршруты по-прежнему доступны владельцу."""
 from __future__ import annotations
 
 import logging
@@ -7,7 +7,7 @@ from aiogram import BaseMiddleware
 from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
-from . import model_context, userctx, users
+from . import model_context, userctx, users, vault
 
 log = logging.getLogger(__name__)
 
@@ -24,16 +24,29 @@ def is_private_user_chat(event: Message | CallbackQuery, uid: int) -> bool:
 
 
 class AccessMiddleware(BaseMiddleware):
-    """Принимать сообщения и callback только в личном чате владельца."""
+    def __init__(self, *, public_dialogue=False):
+        self.public_dialogue = public_dialogue
 
     async def __call__(self, handler, event: TelegramObject, data: dict):
         user = data.get("event_from_user")
         uid = user.id if user is not None else None
         experiment = model_context.experiment.get()
-        allowed = uid == experiment.uid if experiment else users.is_allowed(uid)
-        if uid is None or not allowed or not is_private_user_chat(event, uid):
+        if uid is None or user.is_bot or not is_private_user_chat(event, uid):
             return
-        userctx.set_user(uid)
+        if experiment:
+            if uid != experiment.uid:
+                return
+        elif not users.is_allowed(uid) and (not self.public_dialogue or isinstance(event, CallbackQuery)):
+            return
+        with userctx.user_scope(uid):
+            if userctx.user_root().is_symlink():
+                log.error("ignored symlinked user directory uid=%s", uid)
+                return
+            if self.public_dialogue and not userctx.user_root().exists():
+                vault.ensure_layout()
+            return await self._dispatch(handler, event, data, uid)
+
+    async def _dispatch(self, handler, event, data, uid):
         if isinstance(event, Message):
             if event.text is None:
                 log.info(

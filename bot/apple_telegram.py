@@ -1,5 +1,7 @@
-"""Маршрут владельца. На один текст приходится одна независимая проба Лизы."""
+"""Личный разговор с Лизой и отдельные инструменты владельца."""
 from __future__ import annotations
+
+import secrets
 
 from aiogram import Bot, F, Router
 from aiogram.filters import Command, CommandObject, CommandStart
@@ -15,35 +17,55 @@ from . import (
     users,
     vault,
 )
-from .commands import BOT_COMMANDS
+from .commands import BOT_COMMANDS, PUBLIC_COMMANDS
 from .errors import LLMError
 from .handlers import cmd_pebble, cmd_start
 from .middleware import AccessMiddleware
-from .services import apples, garden_time, garden_weather, session_messages
+from .services import answer_context, apples, dialogue_memory, session_messages
 from .services.conversation_service import prepare_probe_answer
 from .services.telegram_voices import remove_buttons
 from .validation import safe_user_text
 
 router = Router()
-router.message.outer_middleware(AccessMiddleware())
+router.message.outer_middleware(AccessMiddleware(public_dialogue=True))
 router.callback_query.outer_middleware(AccessMiddleware())
 
 
-def variant_buttons(current: str, mode: str = "reaction") -> InlineKeyboardMarkup:
-    if mode == "poem":
-        return InlineKeyboardMarkup(inline_keyboard=[[
-            InlineKeyboardButton(text="Ещё", callback_data=apples.ANOTHER),
-        ]])
+def _can_manage():
+    active = model_context.experiment.get()
+    uid = userctx.current_uid()
+    return uid == active.uid if active else users.is_allowed(uid)
+
+
+def _button(label, value):
+    return InlineKeyboardButton(text=label, callback_data=value)
+
+
+def variant_buttons(current: str, mode: str = "reaction", *, offer=False) -> InlineKeyboardMarkup:
     edition = apples.active_edition()
-    moods = edition.moods
-    options = [
-        InlineKeyboardButton(text=("✓ " if key == current else "") + moods[key][0], callback_data=data)
+    poem = mode == "poem" and not model_context.experiment.get()
+    options = [] if poem else [
+        _button(("✓ " if key == current else "") + edition.moods[key][0], data)
         for data, key in edition.variants.items() if key
     ]
-    auto = InlineKeyboardButton(text=apples.ANOTHER_LABEL, callback_data=apples.ANOTHER)
-    return InlineKeyboardMarkup(inline_keyboard=[
-        [auto], *(options[i:i+3] for i in range(0, len(options), 3)),
-    ])
+    rows = [[_button("Ещё" if poem else apples.ANOTHER_LABEL, apples.ANOTHER), _button("Контекст", "ctx:open")]]
+    if offer:
+        rows.insert(0, [_button("Ответить заново", "ctx:redo")])
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, *(options[i:i+3] for i in range(0, len(options), 3))])
+
+
+def _keyboard(editor):
+    # Старая разметка той же реплики тоже может прийти повторно от Telegram.
+    token = editor["token"] = secrets.token_hex(6)
+    options = [_button(("✓ " if key in editor["sources"] else "○ ") + label, f"ctx:{key}:{token}")
+               for key, label in apples.SOURCES.items()]
+    actions = ([_button("Написать", f"ctx:write:{token}")] if editor["initial"] else
+               [_button("Сохранить", f"ctx:save:{token}"), _button("Отмена", f"ctx:cancel:{token}")])
+    rows = [options[:2], options[2:], actions]
+    if not model_context.experiment.get():
+        rows.append([InlineKeyboardButton(text="Open-Meteo", url="https://open-meteo.com/"),
+                     InlineKeyboardButton(text="CC BY 4.0", url="https://creativecommons.org/licenses/by/4.0/")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def _last_entry():
@@ -53,7 +75,9 @@ def _last_entry():
     events = session_log.session_events(current.id)
     if not events:
         return None
-    last = events[-1]
+    last = next((e for e in reversed(events) if not e["metadata"].get("partial")), None)
+    if not last:
+        return None
     meta = last.get("metadata", {})
     if (last["role"] != "assistant" or meta.get("partial") or meta.get("mode") not in apples.MODES
             or meta.get("lisa_mask") not in apples.MOODS):
@@ -70,7 +94,7 @@ def _last_entry():
 
 
 def _new_entry():
-    last = _last_entry()
+    last = _last_entry() if _can_manage() else None
     session.start()
     return last[0] if last else None
 
@@ -85,118 +109,156 @@ def _checkpoint(**fields):
         request_runtime.save_state(state)
 
 
-async def _menu(message: Message, old_button):
+async def _menu(message, mode, old_button, reply):
     if old_button:
         await remove_buttons(message.bot, message.chat.id, old_button)
-    buttons = [InlineKeyboardButton(text=label, callback_data=key)
-               for key, (label, _) in apples.CONTEXTS.items()]
-    keyboard = InlineKeyboardMarkup(inline_keyboard=[
-        buttons[:1], buttons[1:4], buttons[4:5], buttons[5:],
-    ])
-    prompt = "Что дать Лизе для записи?"
-    if not model_context.experiment.get():
-        prompt += ('\n\nПогода по данным <a href="https://open-meteo.com/">Open-Meteo</a>'
-                   ' · <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>')
-    sent = await message.answer(prompt, parse_mode="HTML", disable_web_page_preview=True, reply_markup=keyboard)
-    _checkpoint(context_menu=sent.message_id)
+    editor = dict(mode=mode, sources=answer_context.current(message.bot.id, mode), initial=True,
+                  order=message.message_id, reply=reply)
+    prompt = {"free": "Что дать Лизе для записи?", "poem": "Что дать Лизе для стихотворения?",
+              "question": "Что дать Лизе для вопроса?"}[mode]
+    sent = await message.answer(prompt, reply_markup=_keyboard(editor))
+    request_runtime.check()
+    editor["id"] = sent.message_id
+    state = request_runtime.load_state()
+    record = request_runtime.bot_state(state, message.bot.id)
+    record["latest"]["context_menu"] = sent.message_id
+    record["context_editor"] = editor
+    request_runtime.save_state(state)
 
 
-async def _entry_context(choice: str, saved: dict | None) -> dict:
-    _, sources = apples.CONTEXTS[choice]
-    data = saved
-    if data is None:
-        # Снимаем местное время до ожидания сети, один раз для всех вариантов.
-        data = garden_time.snapshot() if "time" in sources else {}
-        if "place" in sources:
-            data["place"] = apples.active_edition().prompts[apples.PLACE_FILE].strip()
-    await request_runtime.start_waiting("weather" if "weather" in sources else "free")
-    if saved is None and "weather" in sources:
-        weather = await garden_weather.current()
-        if weather:
-            data["weather"] = {k: weather[k] for k in apples.WEATHER_FIELDS}
-    return data
+def _matches(editor, mid, value):
+    parts = value.split(":")
+    return editor and editor["id"] == mid and len(parts) == 3 and parts[-1] == editor["token"]
+
+
+async def _edit(callback, record):
+    mid, value = callback.message.message_id, callback.data
+    editor = record.get("context_editor")
+    last = _last_entry()
+    if value == "ctx:open":
+        if editor or not last or mid != last[0]:
+            return False
+        mode = answer_context.group(last[1]["metadata"]["mode"])
+        editor = dict(id=mid, mode=mode, sources=answer_context.selected(record, mode), initial=False)
+        record["context_editor"] = editor
+    elif not _matches(editor, mid, value):
+        return False
+    elif editor["initial"]:
+        if record["latest"].get("context_menu") != mid:
+            return False
+    elif not last or mid != last[0] or answer_context.group(last[1]["metadata"]["mode"]) != editor["mode"]:
+        return False
+    action = value.split(":")[1]
+    if action in apples.SOURCES:
+        toggled = set(editor["sources"]) ^ {action}
+        editor["sources"] = [k for k in apples.SOURCES if k in toggled]
+    elif value != "ctx:open" and (editor["initial"] or action not in {"save", "cancel"}):
+        return False
+    if action in {"save", "cancel"}:
+        record.pop("context_editor")
+        if action == "save":
+            record.setdefault("sources", {})[editor["mode"]] = editor["sources"]
+            record["context_offer"] = mid
+        details = last[1]["metadata"]
+        markup = variant_buttons(details["lisa_mask"], details["mode"], offer=record.get("context_offer") == mid)
+    else:
+        markup = _keyboard(editor)
+    await callback.message.edit_reply_markup(reply_markup=markup)
+    return True
 
 
 async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None, chosen=None,
-                 choice=None, context=None):
+                 snapshot=None, redo=False, reply=None, order=None, recover=False):
     uid = userctx.current_uid()
     current = session.get()
     active = model_context.experiment.get()
     if old_button:
         await remove_buttons(bot, uid, old_button)
     details = previous["metadata"] if previous else {}
-    if previous:
-        context = details.get("context")
-        choice = details.get("choice")
+    root = details.get("variant_of", previous["event_id"]) if previous else None
+    mode = answer_context.group(mode)
     if active and active.is_retry:
         chosen = active.turn.get("disposition", chosen)
-        context = active.turn.get("context", context)
-
-    weather = details.get("weather")
-    day_part = None
-    if choice is not None:
-        # Пустой словарь тоже снимок. Не запрашиваем погоду заново после сбоя.
-        context = await _entry_context(choice, context)
-        mode = "weather" if "weather" in context else "free"
-        if active:
-            active.turn.update(context=context, choice=choice)
-        elif not previous:
-            _checkpoint(entry=dict(choice=choice, context=context, session_id=current.id, chosen=chosen))
-    else:
-        day_part = details.get("day_part") or (event and event["metadata"].get("day_part"))
-        if active and active.is_retry:
-            day_part = active.turn.get("day_part", day_part)
-        if day_part not in garden_time.PARTS:
-            day_part = garden_time.from_weather(weather) or garden_time.current()
-        if active:
-            active.turn["day_part"] = day_part
-        await request_runtime.start_waiting(mode)
+        snapshot = active.turn.get("answerContext", snapshot)
+    if previous and not redo and snapshot is None:
+        saved = current.dialogue_input
+        if saved and saved["bot_id"] != bot.id:
+            return
+        snapshot = saved if saved and "sources" in saved else answer_context.legacy(bot.id, details, saved)
+    sources = snapshot["sources"] if snapshot else answer_context.current(bot.id, mode)
+    waiting = "reaction" if mode == "question" else mode
+    await request_runtime.start_waiting("weather" if mode == "free" and "weather" in sources else waiting)
+    if snapshot is None:
+        snapshot = await answer_context.capture(
+            bot.id, mode, sources, event, before=root, reply=details.get("reply", reply), recover=recover,
+        )
+    context = snapshot["data"]
+    if mode == "free" and "weather" in context:
+        mode = "weather"
+    if active:
+        active.turn.update(context=context, answerContext=snapshot)
     pending = current.pending_voice or {}
     if (event and pending.get("event_id") == event["event_id"]
             and pending.get("lisa_mask") in apples.active_edition().moods):
         chosen = pending["lisa_mask"]
+    order = details.get("order", order)
+    attempt = dict(snapshot=snapshot, chosen=chosen, session_id=current.id,
+                   previous=previous["event_id"] if previous else None, order=order, redo=redo)
+    if event and not previous:
+        current.dialogue_input = snapshot
+        session.persist_required()
+    else:
+        _checkpoint(entry=attempt)
 
     def save_choice(mask):
         if event and not previous:
             current.pending_voice = {"event_id": event["event_id"], "lisa_mask": mask}
             session.persist_required()
-        elif choice and not active and not previous:
-            _checkpoint(entry=dict(choice=choice, context=context, session_id=current.id, chosen=mask))
+        else:
+            _checkpoint(entry={**attempt, "chosen": mask})
 
     try:
-        result = await apples.generate(mode, day_part=day_part, text=event["text"] if event else "", weather=weather,
-                                       context=context, exclude=None if chosen else details.get("lisa_mask"),
+        result = await apples.generate(mode, text=event["text"] if event else "", context=context,
+                                       exclude=None if chosen or redo else details.get("lisa_mask"),
                                        chosen=chosen, on_choice=save_choice)
     except LLMError as exc:
-        if active := model_context.experiment.get():
+        if request_runtime.current():
+            request_runtime.current().failed = True
+        if active:
             active.failed()
         await request_runtime.finish_waiting()
         await bot.send_message(uid, exc.user_message)
         return
     await request_runtime.finish_waiting()
-    metadata = {"mode": mode, "lisa_mask": result["mask"]}
-    if choice:
-        metadata.update(choice=choice, context=context)
-    else:
-        metadata["day_part"] = day_part
-    if weather:
-        metadata["weather"] = weather
-    if previous:
-        metadata["variant_of"] = details.get("variant_of", previous["event_id"])
+    metadata = {"mode": mode, "lisa_mask": result["mask"], "sources": sources}
     if event:
-        metadata["answer_to"] = event["event_id"]
+        metadata.update(dialogue=True, answer_to=event["event_id"])
+    else:
+        metadata["order"] = order
+        if context.get("reply"):
+            metadata["reply"] = context["reply"]
+    if previous:
+        metadata["variant_of"] = root
+    if "day_part" in context:
+        metadata["day_part"] = context["day_part"]
+    # Только окружение, без копий личной истории и извлечённых фактов.
+    if not event:
+        metadata["context"] = {k: v for k, v in context.items() if k in {"day_part", "time", "weather", "place"}}
+    kind = "reaction" if event else "question" if mode == "question" else "miniature"
     await session_messages.send_question(
         bot, uid, q_num=previous["q_num"] if previous else vault.next_q_num(),
-        plain=True, text=result["text"], metadata=metadata, reply_markup=variant_buttons(result["mask"], mode),
-        event_kind="reaction" if event else "miniature", standalone=True,
+        plain=True, text=result["text"], metadata=metadata,
+        reply_markup=variant_buttons(result["mask"], mode) if _can_manage() else None,
+        event_kind=kind, standalone=True,
         reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event) if event else None,
     )
+    current.dialogue_input = snapshot
+    if event and current.pending_answer_event_id == event["event_id"]:
+        current.pending_answer = current.pending_answer_event_id = current.pending_voice = None
+    session.persist_required()
     if previous:
         mid = telegram_ids.ChatMessages.current().message_ids(previous)[-1]
         await remove_buttons(bot, uid, mid)
-    if event and current.pending_answer_event_id == event["event_id"]:
-        current.pending_answer = current.pending_answer_event_id = current.pending_voice = None
-        session.persist_required()
 
 
 async def restore_reaction(bot: Bot):
@@ -209,7 +271,7 @@ async def restore_reaction(bot: Bot):
         return
     events = session_log.session_events(current.id)
     original = next((e for e in events if e["event_id"] == source and e["role"] == "user"), None)
-    if not original:
+    if not original or not telegram_ids.ChatMessages.current().owns(original):
         return
     # После отправки процесс мог завершиться до сброса pending.
     if any(e["metadata"].get("answer_to") == source and not e["metadata"].get("partial") for e in events):
@@ -217,19 +279,36 @@ async def restore_reaction(bot: Bot):
         session.persist_required()
         return
     request_runtime.mark_raw(original)
-    await _write(bot, event=original)
+    saved = current.dialogue_input
+    if saved and saved["bot_id"] != bot.id:
+        return
+    if saved and "sources" not in saved:
+        saved = answer_context.legacy(bot.id, {"mode": "reaction", **original["metadata"]}, saved)
+    await _write(bot, event=original, snapshot=saved, recover=True)
 
 
 @router.message(CommandStart())
 async def start(message: Message):
     async def work():
-        await cmd_start(message)
+        await cmd_start(message, owner=_can_manage())
+        request_runtime.check()
+        old = _new_entry()
+        if old:
+            await remove_buttons(message.bot, message.chat.id, old)
+        question = dialogue_memory.greeting(message.bot.id, apples.active_edition())
+        await session_messages.send_question(
+            message.bot, message.chat.id, q_num=vault.next_q_num(), text=question,
+            plain=True, standalone=True, event_kind="greeting",
+            metadata={"dialogue": True, "order": message.message_id},
+        )
 
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work)
 
 
 @router.message(Command(*apples.COMMAND_MODES, "pebble"))
 async def command(message: Message, command: CommandObject):
+    if command.command != "pebble" and not _can_manage():
+        return
     if command.args:
         await message.answer("Отправь команду отдельно, без дополнительного текста.")
         return
@@ -238,41 +317,61 @@ async def command(message: Message, command: CommandObject):
         if command.command == "pebble":
             await cmd_pebble(message)
             return
-        old = None if active and active.is_retry else _new_entry()
-        if command.command == "liza":
-            await _menu(message, old)
+        retry = active and active.is_retry
+        old = None if retry else _new_entry()
+        mode = apples.COMMAND_MODES[command.command]
+        record = request_runtime.bot_state(request_runtime.load_state(), message.bot.id)
+        reply = answer_context.quote(message)
+        if not retry and mode not in record.get("sources", {}):
+            await _menu(message, mode, old, reply)
             return
-        await _write(message.bot, mode=apples.COMMAND_MODES[command.command], old_button=old)
+        await _write(message.bot, mode=mode, old_button=old, order=message.message_id, reply=reply)
 
     active = model_context.experiment.get()
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work,
                               resume=bool(active and active.is_retry))
 
 
-@router.callback_query(F.data.in_(apples.CONTEXTS))
+@router.callback_query(F.data.startswith("ctx:"))
 async def select_context(callback: CallbackQuery):
+    if not _can_manage() or not isinstance(callback.message, Message):
+        return
     active = model_context.experiment.get()
     retry = bool(active and active.is_retry)
+    uid = userctx.current_uid()
+    key = f"callback:{callback.id}"
+    mid = callback.message.message_id
+    await callback.answer()
+    if callback.data == "ctx:redo":
+        await _variant(callback, redo=True)
+        return
+    if not callback.data.startswith("ctx:write:"):
+        await request_runtime.edit_controls(callback.bot.id, uid, key, lambda record: _edit(callback, record))
+        return
+    target = {}
 
-    def valid():
-        # run проверяет идентификатор и заменяет latest под одной блокировкой.
-        latest = request_runtime.bot_state(request_runtime.load_state(), callback.bot.id)["latest"]
+    def claim(record):
         if retry:
-            return latest.get("id") == f"callback:{callback.id}" and "context" in active.turn
-        return isinstance(callback.message, Message) and latest.get("context_menu") == callback.message.message_id
+            if record["latest"].get("id") != key or "answerContext" not in active.turn:
+                return False
+            target.update(mode=active.turn["answerContext"]["mode"], order=record["latest"]["entry"]["order"])
+            return True
+        editor = record.get("context_editor")
+        if (not _matches(editor, mid, callback.data) or not editor["initial"]
+                or record["latest"].get("context_menu") != mid):
+            return False
+        record.setdefault("sources", {})[editor["mode"]] = editor["sources"]
+        target.update(editor)
+        return True
 
     async def work():
-        if not session.get():
-            session.start()
-        await _write(callback.bot, choice=callback.data)
+        await _write(callback.bot, mode=target["mode"], order=target["order"], reply=target.get("reply"))
 
-    await callback.answer()
-    await request_runtime.run(callback.bot, userctx.current_uid(), f"callback:{callback.id}", work,
-                              guard=valid, resume=retry)
+    await request_runtime.run(callback.bot, uid, key, work, claim=claim, resume=retry)
 
 
 async def restore_entry(bot: Bot):
-    """Восстановить только последнюю прерванную запись до её доставки."""
+    """Продолжаем только сохранённую попытку, не пересобирая её контекст."""
     uid = userctx.current_uid()
     current = session.get()
     if not current or not users.is_allowed(uid):
@@ -281,23 +380,33 @@ async def restore_entry(bot: Bot):
     entry = latest.get("entry")
     if not entry or entry["session_id"] != current.id or latest["status"] not in {"running", "interrupted", "failed"}:
         return
-    if session_log.session_events(current.id):
+    last = _last_entry()
+    if (last[1]["event_id"] if last else None) != entry.get("previous"):
         return
+    snapshot = entry.get("snapshot")
+    if snapshot is None:
+        snapshot = answer_context.legacy(bot.id, {"mode": "free", "context": entry["context"]}, None)
 
     async def work():
-        await _write(bot, choice=entry["choice"], context=entry["context"], chosen=entry["chosen"])
+        await _write(bot, mode=snapshot["mode"], snapshot=snapshot, chosen=entry["chosen"],
+                     order=entry.get("order"), redo=entry.get("redo", False),
+                     previous=last[1] if last else None, event=last[2] if last else None)
 
     await request_runtime.run(bot, uid, latest["id"], work, resume=True)
 
 
 @router.message(F.text.startswith("/"))
 async def unknown(message: Message):
-    await message.answer("Доступны " + ", ".join(f"/{item.command}" for item in BOT_COMMANDS) + ".")
+    commands = BOT_COMMANDS if _can_manage() else PUBLIC_COMMANDS
+    await message.answer("Доступны " + ", ".join(f"/{item.command}" for item in commands) + ".")
 
 
 @router.message(F.text)
 async def react(message: Message):
     text, truncated = safe_user_text(message.text)
+    if text.startswith("/"):
+        await unknown(message)
+        return
     if not text or truncated:
         await message.answer("Пришли непустой текст до 10 000 знаков.")
         return
@@ -306,10 +415,20 @@ async def react(message: Message):
         if (active := model_context.experiment.get()) and active.is_retry:
             return active.retry_prepared
         old = _new_entry()
+        reply = answer_context.quote(message)
+        metadata = {"dialogue": True, "reply": reply}
+        if _can_manage():
+            # Сохраняем связь в том же событии, что и ответ. Даже при отмене
+            # генерации следующий текст уже не займёт место этого ответа.
+            original = message.reply_to_message
+            if not original or (reply and reply["role"] == "assistant"):
+                question = dialogue_memory.question_for(message.bot.id, original.message_id if original else None)
+                if question:
+                    metadata["ask_event_id"] = question["event_id"]
+                    metadata["reply"] = reply or {"role": "assistant", "text": question["text"]}
         prepared = prepare_probe_answer(
             text, message_id=message.message_id, at=message.date, event_kind="note",
-            # Восстановление возможно даже при сбое до выбора маски.
-            metadata={"day_part": garden_time.current()},
+            metadata=metadata,
             reply_to_message_id=message.reply_to_message.message_id if message.reply_to_message else None,
         )
         prepared["old_button"] = old
@@ -326,26 +445,35 @@ async def react(message: Message):
 
 @router.callback_query(F.data.in_(apples.VARIANTS))
 async def another(callback: CallbackQuery):
+    if not _can_manage():
+        return
+    await callback.answer()
+    await _variant(callback)
+
+
+async def _variant(callback, *, redo=False):
     # Право на вариант захватываем под тем же замком, что и новый ввод.
     last = None
 
-    def valid():
+    def valid(record):
         nonlocal last
+        if record.get("context_editor") and not (active and active.is_retry):
+            return False
         last = _last_entry()
         return (last and isinstance(callback.message, Message) and last[0] == callback.message.message_id
-                and callback.data in apples.active_edition().variants
-                and (last[1]["metadata"]["mode"] != "poem" or callback.data == apples.ANOTHER
+                and ((redo and record.get("context_offer") == last[0])
+                     or (not redo and callback.data in apples.active_edition().variants))
+                and (last[1]["metadata"]["mode"] != "poem" or redo or callback.data == apples.ANOTHER
                      or isinstance(getattr(active, "edition", None), apples.AppleEdition)))
 
     async def work():
         _, previous, original = last
         await _write(callback.bot, event=original, mode=previous["metadata"]["mode"],
-                     previous=previous, chosen=apples.VARIANTS[callback.data])
+                     previous=previous, redo=redo, chosen=None if redo else apples.VARIANTS[callback.data])
 
-    await callback.answer()
     active = model_context.experiment.get()
     await request_runtime.run(callback.bot, userctx.current_uid(), f"callback:{callback.id}", work,
-                              guard=valid, resume=bool(active and active.is_retry))
+                              claim=valid, resume=bool(active and active.is_retry))
 
 
 @router.callback_query()

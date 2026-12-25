@@ -7,31 +7,41 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
-from pydantic import ConfigDict, TypeAdapter, create_model, model_validator
+from pydantic import ConfigDict, TypeAdapter, ValidationInfo, create_model, model_validator
 
 from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
 from . import garden_time
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
-COMMAND_MODES = {"liza": "free", "poem": "poem"}
+COMMAND_MODES = {"liza": "free", "poem": "poem", "ask": "question"}
 # Два способа письма и их авторские настройки сохраняются внутри одной команды.
-MODES = ("reaction", "free", "weather", "poem")
-CONTEXTS = {
-    "liza:none": ("Без контекста", ()),
-    "liza:weather": ("Погода", ("weather",)),
-    "liza:time": ("Время", ("time",)),
-    "liza:place": ("Место", ("place",)),
-    "liza:weather_time": ("Погода + Время", ("weather", "time")),
-    "liza:all": ("Всё", ("weather", "time", "place")),
+MODES = ("reaction", "free", "weather", "poem", "question")
+SOURCES = {"history": "История", "memory": "Память", "weather": "Погода", "time": "Время", "place": "Место"}
+DEFAULT_SOURCES = {
+    "reaction": ("history", "memory", "time"),
+    "free": ("weather", "time", "place"),
+    "poem": ("time",),
+    "question": ("history", "memory", "time"),
 }
 WEATHER_FIELDS = ("condition", "temperature_c", "feels_like_c", "precipitation_mm", "wind_m_s")
 PLACE_FILE = "apples/place.md"
+DIALOGUE = "masks/lisa-dialogue.md"
+DIALOGUE_CHOOSER = "apples/dialogue-choose.md"
+SAMPLES = "apples/dialogue-examples.md"
+GREETING = "apples/greeting.md"
+MEMORY = "apples/dialogue-memory.md"
+DIALOGUE_FILES = {
+    DIALOGUE_CHOOSER: "Настроение в разговоре",
+    DIALOGUE: "Разговор от лица Лизы", SAMPLES: "Примеры прямой речи",
+    GREETING: "Вопросы после зеркальца", MEMORY: "Память разговора",
+}
 MASK = "apples"
 DESCRIPTION = "Лиза пишет о своём. Настроение меняет и предмет записи, и манеру речи."
 MASK_FILE = "masks/lisa-apples.md"
 LANGUAGE_FILE = "apples/language.md"
 POEM_FILE = "apples/poem.md"
+QUESTION_FILE = "apples/question.md"
 EXAMPLES_FILE = "apples/examples.txt"
 ORIGINAL_COUNT = 103
 REFERENCE_COUNT = 105
@@ -41,6 +51,7 @@ STEPS = {
     "free": ("Свободная запись", "apples/free.md", 0.85),
     "weather": ("Запись по погоде", "apples/weather.md", 0.85),
     "poem": ("Визуальная поэзия", POEM_FILE, 0.85),
+    "question": ("Вопрос Лизы", QUESTION_FILE, 0.85),
 }
 CHOOSER = "apples/choose.md"
 CHOOSE_TASK = "lisa_choose"
@@ -119,7 +130,8 @@ MOOD_FILES = {key: f"apples/moods/{key}.md" for key in MOODS}
 MOOD_LABELS = {CHOOSER: "Выбор настроения", **{path: MOODS[k][0] for k, path in MOOD_FILES.items()}}
 SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках", LANGUAGE_FILE: "Язык и пунктуация",
           "apples/format.md": "Формат ответа", EXAMPLES_FILE: "Эталонные реплики"}
-LABELS = {**SHARED, **MOOD_LABELS, PLACE_FILE: "Венеция глазами Лизы", **{path: title for title, path, _ in STEPS.values()}}
+LABELS = {**SHARED, **MOOD_LABELS, **DIALOGUE_FILES, PLACE_FILE: "Венеция глазами Лизы",
+          **{path: title for title, path, _ in STEPS.values()}}
 _LEGACY_MOOD_PATHS = (CHOOSER, *(MOOD_FILES[key] for key in _HOUSE_MOODS))
 _LEGACY_PATHS = (LABELS.keys() - MOOD_LABELS.keys() - {LANGUAGE_FILE}) | set(_LEGACY_MOOD_PATHS)
 OPTIONS = ReactionOptions(mood=False, auto_mask=False, process=False, profile=False, history=False,
@@ -149,6 +161,14 @@ TRAITS = {
 
 # Узнаём только неизменённые файлы прежних редакций. Авторские правки
 # в любом другом поле той же версии остаются на месте.
+_BEFORE_CONTEXT = {
+    CHOOSER: "4990c6d3ea6878556be9ec0ec5a3a666921c546d6021450bf24e536471e56ff2",
+    "apples/format.md": "2b777e3b48eca3f5e47eb8172b1b5a0dff293bc254286638f6fd56bc0d2d454f",
+    POEM_FILE: "9c3934da92acca6aec4a9b1e0bda6cc0b21da9c06fca90e2138a49ad71d19577",
+    DIALOGUE_CHOOSER: "b35bca6ab690262b5a1fe8444373ca637c13fb791f07238e281a4530380066bc",
+    MEMORY: "614325576b8373eba5d3ffd94246d8e3a5582feefa8b9a84de84a24fdedafb56",
+    DIALOGUE: "ec7ac4fe1fad1375f9e44ec160f99ed0925138d4d279b3b60377ca523621109f",
+}
 _PREVIOUS_DEFAULTS = {
     POEM_FILE: {"c0e6abd5d30aa51b0730fb3260ff36b545132b49803b5d98fce15f6ad8d50005"},
     "core/lisa.md": {
@@ -298,10 +318,12 @@ class AppleEdition(Edition):
     def hidden_speech(self):
         return {"advice", "dots", "dash", "emoji"} if self.mood_set == "letters" else {"advice"}
 
-    def speech_rules(self, task, mask):
+    def speech_rules(self, task, mask, *, dialogue=False):
         if task == "poem":
             return {}
         hidden = self.hidden_speech
+        if dialogue or task == "question":
+            hidden = hidden | {"minimum", "maximum"}
         return {k: v for k, v in super().speech_rules(task, mask).items() if k not in hidden}
 
     @model_validator(mode="before")
@@ -314,7 +336,10 @@ class AppleEdition(Edition):
                 keys = MOODS if data.get("mood_set") == "letters" else _HOUSE_MOODS
                 data = {**data, "mood_tags": {k: list(DEFAULT_MOOD_TAGS[k]) for k in keys}}
             prompts = data["prompts"]
-            for path in (POEM_FILE, PLACE_FILE):
+            if not prompts.keys() & DIALOGUE_FILES.keys():
+                prompts = {**prompts, **{path: _source(path) for path in DIALOGUE_FILES}}
+                data = {**data, "prompts": prompts}
+            for path in (POEM_FILE, PLACE_FILE, QUESTION_FILE):
                 if path not in prompts:
                     prompts = {**prompts, path: _source(path)}
                     data = {**data, "prompts": prompts}
@@ -323,12 +348,18 @@ class AppleEdition(Edition):
         return data
 
     @model_validator(mode="after")
-    def valid(self):
+    def valid(self, info: ValidationInfo):
         paths = LABELS.keys() if self.mood_set == "letters" else _LEGACY_PATHS
         if self.masks.keys() != {MASK} or self.prompts.keys() != paths or self.temperatures.keys() - STEPS.keys():
             raise ValueError("Доступна только редакция «Лиза в яблоках».")
         if not self.prompts[PLACE_FILE].strip():
             raise ValueError("Заполните описание места.")
+        if any(not self.prompts[path].strip() for path in DIALOGUE_FILES):
+            raise ValueError("Заполните тексты разговора.")
+        if any(line.strip() and not line.strip().endswith("?") for line in self.prompts[GREETING].splitlines()):
+            raise ValueError("Каждая строка приветствия должна заканчиваться вопросом.")
+        if not self.prompts[QUESTION_FILE].strip():
+            raise ValueError("Заполните инструкцию для вопроса Лизы.")
         if not self.prompts[POEM_FILE].strip():
             raise ValueError("Заполните инструкцию для визуальной поэзии.")
         if any(not self.prompts[path].strip() for path in paths if path in MOOD_LABELS or path == LANGUAGE_FILE):
@@ -360,6 +391,11 @@ class AppleEdition(Edition):
             text = self.prompts[path].replace("\r\n", "\n").strip()
             if sha256(text.encode()).hexdigest() in _PREVIOUS_DEFAULTS[path]:
                 self.prompts[path] = _source(path)
+        if not (info.context or {}).get("historical"):
+            for path in self.prompts.keys() & _BEFORE_CONTEXT.keys():
+                text = self.prompts[path].replace("\r\n", "\n").strip()
+                if sha256(text.encode()).hexdigest() == _BEFORE_CONTEXT[path]:
+                    self.prompts[path] = _source(path)
         m.text = self.prompts[MASK_FILE]
         if m.description == "Лиза сама выбирает настроение и форму отклика.":
             m.description = DESCRIPTION
@@ -390,19 +426,25 @@ class AppleEdition(Edition):
         # Один и тот же набор определяет подсказки и допустимые значения ответа.
         return {k: mood for k, mood in self.moods.items() if k != exclude}
 
-    def chooser(self, mode, exclude=None):
+    def chooser(self, mode, exclude=None, *, dialogue=False):
         choices = [
             f"{k} — {name}. {hint}. Теги — {', '.join(self.mood_tags[k])}."
             for k, (name, hint, _) in self.choices(exclude).items()
         ]
         heading = "## Доступные маски\n"
+        if dialogue or mode == "question":
+            instruction = self.prompts[DIALOGUE_CHOOSER].strip()
+            if mode == "question":
+                instruction += "\n\nЛиза сама начинает разговор. Выбери настроение для её вопроса собеседнику."
+            return {"Выбор настроения": instruction,
+                    "Доступные маски": heading + "\n".join(choices)}
         if self.mood_set == "letters":
             heading += ("Все настроения равноправны. Если подходят несколько, выбери по причине, "
                         "которая заставила Лизу взяться за перо. Один предмет может вызвать разные чувства.\n")
         return {"Выбор настроения": self.prompts[CHOOSER].strip(), "Режим": "## " + STEPS[mode][0],
                 "Доступные маски": heading + "\n".join(choices)}
 
-    def sections(self, task, mask=MASK, *, disposition="plain"):
+    def sections(self, task, mask=MASK, *, disposition="plain", dialogue=False):
         moods = self.moods
         if mask not in self.available(task=task) or disposition not in moods:
             raise ValueError("Выберите действие Лизы.")
@@ -412,8 +454,30 @@ class AppleEdition(Edition):
         if self.reaction.speech:
             parts["Речь"] = "\n".join(
                 f"{SPEECH[k][0]} — " + (" · ".join(v) if isinstance(v, list) else str(v))
-                for k, v in self.speech_rules(task, MASK).items() if v
+                for k, v in self.speech_rules(task, MASK, dialogue=dialogue).items() if v
             )
+        if dialogue or task == "question":
+            # Дневниковые эталоны и запрет обращаться к читателю несовместимы с беседой.
+            parts["Маска"] = self.prompts[DIALOGUE].strip()
+            if LANGUAGE_FILE in self.prompts:
+                parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
+            parts["Расположение духа"] = f"## {moods[disposition][0]}\n\n" + self.prompts[MOOD_FILES[disposition]]
+            if self.reaction.examples:
+                parts["Примеры"] = self.prompts[SAMPLES]
+                if self.examples:
+                    parts["Дополнительные примеры"] = json.dumps(
+                        [{"ситуация": x.input, "реплика": x.answer} for x in self.examples], ensure_ascii=False)
+            if task == "question":
+                parts["Вопрос Лизы"] = self.prompts[QUESTION_FILE].strip()
+                parts["Формат ответа"] = (
+                    "Верни JSON с полями text (твоя прямая речь с вопросом собеседнику в конце) "
+                    "и mood (твоё настроение). Последний знак в text — вопросительный знак «?»."
+                )
+                return {k: v for k, v in parts.items() if v}
+            parts["Формат ответа"] = (
+                "Ответь на message, опираясь на history, reply и memories, когда они есть. "
+                "Верни JSON с полями text (только твоя прямая речь) и mood (твоё настроение).")
+            return {k: v for k, v in parts.items() if v}
         if task != "poem":
             if LANGUAGE_FILE in self.prompts:
                 parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
@@ -503,17 +567,21 @@ def active_edition():
 
 
 async def generate(mode: str, *, day_part: str | None = None, text: str = "", weather: dict | None = None,
-                   context: dict | None = None,
+                   context: dict | None = None, dialogue: dict | None = None,
                    exclude=None, chosen=None, on_choice=None) -> dict:
     from .. import llm, model_context
 
     if mode not in MODES or (mode == "reaction") != bool(text.strip()):
         raise ValueError("Для реакции нужна одна запись")
-    task = "lisa_poem" if mode == "poem" else "lisa_entry"
+    task = {"poem": "lisa_poem", "question": "lisa_question"}.get(mode, "lisa_entry")
     if context is not None:
-        if mode not in ("free", "weather") or (mode == "weather") != ("weather" in context):
+        if mode in ("free", "weather") and (mode == "weather") != ("weather" in context):
             raise ValueError("Проверь контекст записи")
-        data = context
+        data = dict(context)
+        if mode == "reaction":
+            task = "lisa_dialogue"
+            dialogue = data
+            data["message"] = text
     else:
         # Обычные сообщения, стихи и повторы записей из прежних редакций.
         if (mode == "weather") != (weather is not None):
@@ -522,7 +590,9 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
             raise ValueError("Проверь часть суток в Саду")
         data = {"day_part": day_part}
         if mode == "reaction":
-            task = "lisa_reaction"
+            task = "lisa_dialogue" if dialogue is not None else "lisa_reaction"
+            if dialogue is not None:
+                data.update({k: dialogue[k] for k in ("history", "memories", "reply") if k in dialogue})
             data["message"] = text
         elif mode == "weather":
             fields = ("season", *WEATHER_FIELDS)
@@ -547,13 +617,15 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
         chosen = "plain"
     if not chosen:
         choices = tuple(edition.choices(exclude))
-        choice = await call(CHOOSE_TASK, edition.chooser(mode, exclude), 1.0, schema=_choice_schema(choices))
+        choice = await call(CHOOSE_TASK, edition.chooser(mode, exclude, dialogue=dialogue is not None),
+                            1.0, schema=_choice_schema(choices))
         chosen = choice["mask"]
         if on_choice:
             on_choice(chosen)
     if studio:
         studio.turn.update(disposition=chosen, dispositionName=edition.moods[chosen][0])
-    result = await call(task, edition.sections(mode, disposition=chosen), edition.temperature(mode, MASK, 0.85))
+    sections = edition.sections(mode, disposition=chosen, dialogue=dialogue is not None)
+    result = await call(task, sections, edition.temperature(mode, MASK, 0.85))
     return {**result, "mask": chosen}
 
 

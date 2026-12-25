@@ -42,6 +42,10 @@ class LisaComposition(PublicText):
     mood: Text
 
 
+class LisaQuestion(LisaComposition):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"[^?\s][\s\S]*\?$")]
+
+
 class LisaEntry(LisaComposition):
     @field_validator("text")
     @classmethod
@@ -50,6 +54,21 @@ class LisaEntry(LisaComposition):
         if sentence_count(text) > MAX_SENTENCES:
             raise PydanticCustomError("lisa_too_long", "Больше трёх предложений в записи Лизы")
         return text
+
+
+DIALOGUE_BATCH_SIZE = 4
+
+
+class MemoryItem(Reply):
+    turn: int = Field(ge=0, lt=DIALOGUE_BATCH_SIZE)
+    kind: Literal["fact", "episode"]
+    topic: Text = Field(max_length=120)
+    detail: Text = Field(max_length=600)
+    keywords: list[Annotated[Text, Field(max_length=100)]] = Field(max_length=12)
+
+
+class DialogueMemory(Reply):
+    items: list[MemoryItem] = Field(max_length=12)
 
 
 class Question(Reply):
@@ -153,6 +172,7 @@ class Week(Reply):
 
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
+    "lisa_dialogue": LisaComposition, "lisa_question": LisaQuestion, "lisa_memory": DialogueMemory,
     "lisa_entry": LisaEntry, "lisa_reaction": LisaEntry, "lisa_poem": LisaComposition,
     "ask": Question, "reaction": Reaction, "miniature": PublicText,
     "collector": CollectorReaction, "lisa-diary": PublicText, "collection-tour": PublicText,

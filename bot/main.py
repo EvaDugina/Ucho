@@ -87,6 +87,7 @@ async def run_bot(bot: Bot) -> None:
     # Новые входящие updates заменяют прежний pending до его восстановления.
     if STARTUP_RECOVERY_ENABLED:
         await recovery.process_offline_backlog(bot, dp)
+        userctx.set_user(OWNER_TELEGRAM_ID)
         current = session.get()
         if current and session.has_pending(current) and request_runtime.can_recover(
             bot.id, current.pending_answer_event_id,

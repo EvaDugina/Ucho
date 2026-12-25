@@ -288,7 +288,9 @@ function renderFinding(box, frame) {
 function renderTurn(turn, waiting) {
   const node = element("article", "turn");
   node.id = "turn-" + turn.id;
-  if (!turn.variant) node.append(element("div", "user-text", turn.input), copyMessage(turn.input, "Скопировать своё сообщение"));
+  if (!turn.variant && !turn.confirmed) {
+    node.append(element("div", "user-text", turn.input), copyMessage(turn.input, "Скопировать своё сообщение"));
+  }
   const tools = turn.steps.length ? actions(turn, {chat: studio.current.id, turn: turn.id}) : null;
   const speaker = element("div", "speaker");
   speaker.append(element("b", "", "Лиза"));
@@ -333,7 +335,7 @@ function renderTurn(turn, waiting) {
       if (message.contextMenu) {
         menu.classList.add("context-menu");
         menu.setAttribute("role", "group");
-        menu.setAttribute("aria-label", "Контекст записи Лизы");
+        menu.setAttribute("aria-label", "Контекст Лизы");
       }
       const moods = turn.dispositionName && element("div", "mood-buttons");
       if (moods) {
@@ -342,6 +344,10 @@ function renderTurn(turn, waiting) {
       }
       for (const item of message.buttons) {
         const button = element("button", "", item.label);
+        if (message.contextMenu && /^[✓○] /.test(item.label)) {
+          button.setAttribute("aria-pressed", String(item.label.startsWith("✓")));
+        }
+        if (/^ctx:(save|write|redo)/.test(item.value)) button.classList.add("context-confirm");
         button.onclick = () => submit({menu: message.id, value: item.value});
         if (moods && item.mood) {
           if (item.mood === turn.disposition) {
@@ -355,7 +361,7 @@ function renderTurn(turn, waiting) {
       }
       if (moods?.childElementCount) {
         menu.classList.add("mood-menu");
-        menu.append(element("small", "", "Лиза сама выберет другую маску"), moods);
+        menu.append(element("small", "", "«Ещё вариант» меняет настроение"), moods);
       }
       node.append(menu);
       if (message.contextMenu) {

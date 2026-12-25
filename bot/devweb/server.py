@@ -226,11 +226,16 @@ class Studio:
             if message is None:
                 raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
             # Идентификатор сообщения и набор разрешённых кнопок проверяются вместе.
-            allowed = apples.CONTEXTS if message.get("contextMenu") else self.drafts.edition.variants
-            if value not in allowed or not any(b["value"] == value for b in message.get("buttons", ())):
+            if not any(b["value"] == value for b in message.get("buttons", ())):
                 raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
-            text = apples.CONTEXTS[value][0] if value in apples.CONTEXTS else source["input"]
-            turn = chat.submit(self.dispatcher, self.drafts, text, source["model"], apples.MASK, (menu, value))
+            if value.startswith("ctx:") and value != "ctx:redo" and not value.startswith("ctx:write:"):
+                if not await chat.edit_context(self.dispatcher, self.drafts, source, message, value):
+                    raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
+                return web.json_response({"turn": source["id"], "chat": chat.info(), "edited": True}, status=202)
+            if (value not in self.drafts.edition.variants and value != "ctx:redo"
+                    and not value.startswith("ctx:write:")):
+                raise web.HTTPConflict(text="Эта кнопка уже недоступна.")
+            turn = chat.submit(self.dispatcher, self.drafts, source["input"], source["model"], apples.MASK, (menu, value))
             return web.json_response({"turn": turn["id"], "chat": chat.info()}, status=202)
         if "retry" in data:
             number = data["retry"]
@@ -373,10 +378,11 @@ class Studio:
         if self.single:
             if data["task"] not in apples.MODES:
                 raise ValueError("Выберите режим Лизы.")
+            dialogue = data["task"] == "reaction"
             if data.get("chooser"):
-                return web.json_response(edition.chooser(data["task"]))
+                return web.json_response(edition.chooser(data["task"], dialogue=dialogue))
             return web.json_response(edition.sections(data["task"], data["mask"],
-                                                      disposition=data.get("disposition", "plain")))
+                                                      disposition=data.get("disposition", "plain"), dialogue=dialogue))
         return web.json_response(edition.sections(data["task"], data["mask"]))
 
     async def publication(self, request):

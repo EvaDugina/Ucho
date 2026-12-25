@@ -1,20 +1,40 @@
 import {ui, el, group, title, row, grid, note, details, pre, button, field, input, select, checkbox, advanced, validate,
   modal, close, edition, masks, manualReaction, fillMasks, versions, save, scales} from "./controls.js";
 
-const modes = {reaction:"Реакция"};
+const modes = {reaction:"Разговор"};
 const labels = ["В характере", "Слишком ИИ", "Банально", "Многословно", "Слишком грубо", "Исправить"];
 const model = id => ui.studio.models[id] || id;
 const post = (path, data) => ui.api(path,"POST",data);
 const votes = ["A", "B", "C"];
 const pick = (turn, source) => ({
   task:turn.task, input:turn.input, source, revision:turn.revision, mask:turn.voice, model:turn.model,
-  temperature:turn.steps.at(-1)?.temperature, traits:turn.traits
+  temperature:turn.steps.findLast(step=>step.task===turn.task)?.temperature, traits:turn.traits
 });
 
 function inspect(turn, source, shared=[]) {
   const parts = [];
   const stepList = [...shared,...turn.steps];
-  const active = stepList.at(-1);
+  const active = stepList.findLast(step=>step.task!=="lisa_memory");
+  if (turn.answerContext) {
+    const {sources,states={},data} = turn.answerContext;
+    const calls = stepList.filter(step=>step.system && step.provider);
+    const memories = data.memories || [];
+    const facts = memories.filter(m=>m.kind==="fact").length;
+    const episodes = memories.filter(m=>m.kind==="episode").length;
+    parts.push(title("Контекст ответа"),
+      note("Вызовы модели · " + calls.length + "   В том числе память · " + calls.filter(s=>s.task==="lisa_memory").length),
+      note("Реплики · " + (data.history?.length || 0) + "   Факты · " + facts + "   Эпизоды · " + episodes));
+    for (const [key,label] of Object.entries(ui.data.contextSources)) {
+      const value = key==="memory" ? data.memories : key==="time" ? data.time ?? data.day_part : data[key];
+      const state = sources.includes(key) ? "вкл. · " + (states[key] || (value ? "передано" : "нет данных")) : "выкл.";
+      parts.push(value ? details(label+" · "+state,pre(value)) : note(label+" · "+state));
+    }
+    if (data.reply) {
+      const label = turn.answerContext.automatic_question ? "Вопрос /ask · автоматическая связь"
+        : "Цитата · " + (data.reply.role==="user" ? "собеседник" : "Лиза");
+      parts.push(details(label,pre(data.reply.text)));
+    }
+  }
   if (turn.dispositionName) parts.push(note((turn.manualDisposition ? "Маска выбрана вручную · " : "Выбранная маска · ") + turn.dispositionName));
   if (active?.result?.mood) parts.push(note("Настроение Лизы · " + active.result.mood));
   parts.push(note([model(turn.model),turn.voiceName,"v" + turn.revision].filter(Boolean).join(" · ")));
@@ -64,7 +84,7 @@ export function inspectorStep(step) {
   }
   if (step.system != null) {
     const prompt = details("Системный промпт",pre(step.system));
-    const path = step.task === "lisa_choose" ? ui.data.chooser : ui.data.steps[step.task]?.[1];
+    const path = step.promptPath || (step.task === "lisa_choose" ? ui.data.chooser : ui.data.steps[step.task]?.[1]);
     if (path) prompt.append(button("Редактировать промпт", () => {
       close(); return ui.go("editor",{path});
     }));
@@ -72,7 +92,8 @@ export function inspectorStep(step) {
   }
   if (step.input != null) {
     const input = details("Данные запроса",pre(step.input));
-    if (step.task === "weather" || (step.task === "miniature" && step.system?.includes("garden_weather"))) {
+    if (step.task === "weather" || (Array.isArray(step.input) && step.input.some(m=>m.content?.includes('"weather"')))
+        || (step.task === "miniature" && step.system?.includes("garden_weather"))) {
       const source = el("a", "link", "Open-Meteo");
       const license = el("a", "link", "CC BY 4.0");
       source.href = "https://open-meteo.com/";
@@ -95,7 +116,7 @@ export function inspectorStep(step) {
 }
 
 function response(turn) {
-  return turn.answer || turn.steps.at(-1)?.final || turn.messages.at(-1)?.text;
+  return turn.answer || turn.steps.findLast(step=>step.final)?.final || turn.messages.at(-1)?.text;
 }
 function rate(turn) {
   const answer = response(turn), corrected = input("", "Как должна ответить Лиза?", "area");
@@ -184,7 +205,7 @@ function configBox(opts, index=0, testing=false) {
       const persona=data.masks[mask.value];
       const get=t=>data.temperatures[t]??ui.data.steps[t][2];
       temp.placeholder=persona?.temperature!=null ? "Маска · "+persona.temperature :
-        "Реакция "+get("reaction")+(manualReaction(mask.value) ? "" : " · /ask "+get("ask"));
+        "Разговор "+get("reaction")+(manualReaction(mask.value) ? "" : " · /ask "+get("ask"));
       temp.dataset.origin=temp.value!==""?"Изменено вручную":"Унаследовано";
     };
     mask.onchange=temp.oninput=showTemperature;

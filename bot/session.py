@@ -66,6 +66,8 @@ class Session:
     voice_mask: str = "lunar"
     voice_replies: int = 0
     pending_voice: Optional[dict] = None
+    # Фактический вход последней полностью доставленной версии. Настройки живут отдельно.
+    dialogue_input: Optional[dict] = None
 
     def record_mood(self, per_msg: dict) -> None:
         if isinstance(per_msg, dict) and per_msg:

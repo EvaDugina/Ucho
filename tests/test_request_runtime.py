@@ -81,6 +81,70 @@ async def rig(as_user, monkeypatch):
     await request_runtime.shutdown()
 
 
+@pytest.mark.asyncio
+async def test_dialogue_index_rebuild_after_failure_and_correction(as_user, stub_completion):
+    from bot import telegram_ids
+    from bot.services import apples, dialogue_memory
+
+    bot_id = telegram_ids.current_bot_id()
+    edition = apples.baseline()
+    fact = {"kind": "fact", "turn": 0, "topic": "имя", "detail": "Саша", "keywords": ["зовут"]}
+    joke = {"kind": "episode", "turn": 1, "topic": "наша шутка", "detail": "кот в короне",
+            "keywords": ["король", "королевский"]}
+    correction = {**fact, "detail": "Александра"}
+    responses = [{"items": [fact, joke]}, {"items": [correction]}]
+    model = AsyncMock(side_effect=[{}, {}, *responses, {"items": []}, responses[0], {"items": []}])
+    stub_completion(model)
+
+    def note(n, text):
+        return session_log.append_required(
+            session_id=session.start().id, role="user", kind="note", message_id=n * 10,
+            text=text, metadata={"dialogue": True},
+        )
+
+    def answer(event, text, partial=False):
+        session_log.append_required(session_id=event["session_id"], role="assistant", kind="reaction",
+                                    text=text, metadata={"dialogue": True, "partial": partial,
+                                                         "answer_to": event["event_id"]})
+
+    for n in range(1, 13):
+        user = note(n, {1: "Я Саша", 2: "Кот в короне", 5: "Зови меня Александра"}.get(n, "Привет"))
+        if n == 2:
+            answer(user, "Заменённый ответ")
+        answer(user, "Хорошо")
+        if n == 2:
+            answer(user, "Часть", partial=True)
+        if n == 4:
+            model.assert_not_awaited()
+            await dialogue_memory.refresh(bot_id, edition)
+            assert model.await_count == 2
+            assert not (userctx.user_root() / "02_personality" / "dialogue").exists()
+    for _ in range(4):
+        await dialogue_memory.refresh(bot_id, edition)
+    assert model.await_count == 5 and all(c.args[0] == "lisa_memory" for c in model.await_args_list)
+    rows = json.loads(model.await_args_list[2].args[1][1]["content"])
+    assert len(rows) == 4 and rows[1]["assistant"] == "Хорошо"
+    current = note(15, "Помнишь нашего короля? Как меня зовут?")
+    data = dialogue_memory.context(bot_id, current, edition)
+    assert len(data["history"]) == 20 and "короне" not in str(data["history"])
+    assert {i["detail"] for i in data["memories"]} == {"Александра", "кот в короне"}
+    path = userctx.user_root() / "02_personality" / "dialogue" / str(bot_id)
+    files = list(path.glob("*.json"))
+    assert len(files) == 3
+    first = next(p for p in files if "короне" in p.read_text("utf-8"))
+    first.write_text("broken", encoding="utf-8")
+    before = dialogue_memory._turns(bot_id, before=current["event_id"])
+    await dialogue_memory.refresh(bot_id, edition, turns=before)
+    assert dialogue_memory.context(bot_id, current, edition) == data
+    assert len(list(path.glob("*.json"))) == 3 and model.await_count == 6
+    first_event = session_log.find_event(json.loads(first.read_text())["events"][0])
+    answer(first_event, "Исправленный вариант")
+    assert "кот в короне" not in str(dialogue_memory.context(bot_id, current, edition)["memories"])
+    before = dialogue_memory._turns(bot_id, before=current["event_id"])
+    await dialogue_memory.refresh(bot_id, edition, turns=before)
+    assert model.await_count == 7
+
+
 def test_archive_contents():
     groups = waiting_messages.catalog()
     assert {k: len(v) for k, v in groups.items()} == {
@@ -692,3 +756,32 @@ async def test_minimal_retry_and_long_variants(minimal, monkeypatch):
     await minimal.feed("/dnevnik", 9)
     assert len(telegram_books.pages()) == 1
     assert len(telegram_books.collection()) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1, 3, 4, 5, 6, 8, 20])
+async def test_memory_pages_survive_partial_success(as_user, count, stub_completion):
+    from bot import telegram_ids
+    from bot.services import apples, dialogue_memory
+
+    bot_id = telegram_ids.current_bot_id()
+    edition = apples.baseline()
+    for n in range(count):
+        session_log.append_required(session_id=session.start().id, role="user", kind="note", message_id=n+1,
+                                    text=f"Сообщение {n}", metadata={"dialogue": True})
+    model = AsyncMock(return_value={"items": []})
+    stub_completion(model)
+    if count == 6:
+        model.side_effect = [{"items": []}, {}, {}, {"items": []}]
+        assert not await dialogue_memory.refresh(bot_id, edition)
+        assert model.await_count == 3
+    assert await dialogue_memory.refresh(bot_id, edition)
+    assert await dialogue_memory.refresh(bot_id, edition)
+    assert model.await_count == (count + 3) // 4 + (2 if count == 6 else 0)
+    if count == 6:
+        assert [len(json.loads(c.args[1][1]["content"])) for c in model.await_args_list] == [4, 2, 2, 2]
+    model.side_effect = None
+    session_log.append_required(session_id=session.start().id, role="user", kind="note", message_id=count+1,
+                                text="Новая запись", metadata={"dialogue": True})
+    await dialogue_memory.refresh(bot_id, edition)
+    assert json.loads(model.await_args.args[1][1]["content"]) == [{"turn": 0, "user": "Новая запись"}]

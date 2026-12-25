@@ -1,4 +1,4 @@
-"""Единое меню Telegram-команд для доверенного чата."""
+"""Раздельное меню Telegram для личных чатов и владельца."""
 
 from __future__ import annotations
 
@@ -8,13 +8,14 @@ from collections.abc import Awaitable, Callable
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
-from aiogram.types import BotCommand, BotCommandScopeChat
+from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat
 
 from .config import OWNER_TELEGRAM_ID
 
 log = logging.getLogger(__name__)
 MENU_NETWORK_ERRORS = (ConnectionError, TimeoutError, TelegramNetworkError, TelegramServerError)
 PEBBLE = BotCommand(command="pebble", description="Бросить камень")
+PUBLIC_COMMANDS = [PEBBLE]
 
 # Совместимость с архивным редактором. Меню действующего бота ниже.
 STUDIO_COMMANDS = [
@@ -30,6 +31,7 @@ STUDIO_COMMANDS = [
 BOT_COMMANDS = [
     BotCommand(command="liza", description="Выбрать контекст записи Лизы"),
     BotCommand(command="poem", description="Визуальная поэзия"),
+    BotCommand(command="ask", description="Попросить Лизу задать вопрос"),
     PEBBLE,
 ]
 
@@ -41,6 +43,9 @@ async def set_owner_commands(bot: Bot) -> None:
 async def setup_commands(bot: Bot) -> None:
     # Области Telegram независимы. Сбой одной не должен оставлять другую без обновления.
     await _update_menu("default", bot.delete_my_commands)
+    await _update_menu("private", lambda: bot.set_my_commands(
+        commands=PUBLIC_COMMANDS, scope=BotCommandScopeAllPrivateChats(),
+    ))
     await _update_menu("owner", lambda: set_owner_commands(bot))
 
 

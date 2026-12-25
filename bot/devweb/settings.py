@@ -129,7 +129,8 @@ class Drafts:
         row = self.db.execute("SELECT data FROM versions WHERE id=?", (revision,)).fetchone()
         if not row:
             raise ValueError("Версия не найдена.")
-        return SimpleNamespace(edition=self.edition_type.model_validate_json(row[0]), revision=int(revision))
+        edition = self.edition_type.model_validate_json(row[0], context={"historical": True})
+        return SimpleNamespace(edition=edition, revision=int(revision))
 
     def commit(self, data, name="", comment="", *, migration=False):
         edition = self.edition_type.model_validate(data)
@@ -159,7 +160,7 @@ class Drafts:
         previous = None
         for row in self.db.execute("SELECT * FROM versions ORDER BY id"):
             # Миграция подставляет новое поле только при открытии, его истории ещё не было.
-            if name == apples.PLACE_FILE and name not in json.loads(row["data"])["prompts"]:
+            if name in {apples.PLACE_FILE, apples.QUESTION_FILE, *apples.DIALOGUE_FILES} and name not in json.loads(row["data"])["prompts"]:
                 continue
             data = self.edition_type.model_validate_json(row["data"]).model_dump()
             if name not in data["prompts"]:
@@ -175,10 +176,13 @@ class Drafts:
         # Справка показывает источник действующих значений без копирования текстов и примеров.
         edition = self.edition
         local = edition.speech_overrides(task, key)
+        if isinstance(edition, apples.AppleEdition):
+            rules = edition.speech_rules(task, key, dialogue=task == "reaction")
+        else:
+            rules = edition.speech_rules(task, key)
         return {
             "temperature": edition.temperature(task, key, self.steps[task][2]),
-            "speech": {k: "mask" if k in local else "common"
-                       for k in edition.speech_rules(task, key)},
+            "speech": {k: "mask" if k in local else "common" for k in rules},
         }
 
     def view(self):

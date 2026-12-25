@@ -23,6 +23,13 @@ from bot.services import voice_service
 from bot.voice_config import ReactionOptions
 
 
+def test_dialogue_stream_preserves_direct_speech_and_line_breaks():
+    assert preview("lisa_dialogue", '{"text":"Я решила') == "Я решила"
+    text = "Я передумала. Дважды.\nА теперь скучаю. Расскажешь?"
+    assert preview("lisa_dialogue", json.dumps({"text": text})) == text
+    assert preview("lisa_entry", json.dumps({"text": text})) == ""
+
+
 class Fragments:
     def __init__(self, chunks, gate=None):
         self.chunks, self.gate = chunks, gate
@@ -881,3 +888,53 @@ async def test_provider_retries_only_transient_catalog_failures():
     assert result["ok"] and result["firstError"] == "dns" and result["attempts"] == 2
     result = await provider.probe(client)
     assert not result["ok"] and result["attempts"] == 1 and lookup.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_context_edits_preserve_turn_trace_and_replay(tmp_path, monkeypatch, weather_http):
+    from bot.devweb.apples import AppleDrafts
+    from bot.services import answer_context
+
+    drafts = AppleDrafts(tmp_path / "draft.json")
+    storage = history.History(tmp_path / "chats.sqlite3")
+    studio = Studio("key", drafts, history=storage)
+    chat, other = studio.new_chat(), studio.new_chat()
+    studio.register(chat)
+    studio.register(other)
+
+    async def complete(**kwargs):
+        if kwargs.get("stream"):
+            return Fragments([json.dumps({"text": "Помню.", "mood": "радость"})])
+        return reply({"mask": "plain"})
+
+    model = AsyncMock(side_effect=complete)
+    monkeypatch.setattr(llm._client.chat.completions, "create", model)
+    try:
+        turn = chat.submit(studio.dispatcher, drafts, "Привет", DEFAULT_MODEL, None)
+        await settle(chat)
+        mid = turn["messages"][-1]["id"]
+        replay = chat.replay(turn["id"])
+        trace = json.dumps({k: v for k, v in turn.items() if k != "messages"}, sort_keys=True)
+        for action in ("open", "time", "memory", "history", "save"):
+            message = turn["messages"][-1]
+            value = next(b["value"] for b in message["buttons"] if b["value"].startswith("ctx:"+action))
+            assert await chat.edit_context(studio.dispatcher, drafts, turn, message, value)
+            assert len(chat.turns) == 1 and model.await_count == 2 and not weather_http.get.called
+            assert json.dumps({k: v for k, v in turn.items() if k != "messages"}, sort_keys=True) == trace
+        assert chat.replay(turn["id"]) == replay
+        restored = Studio("key", drafts, history=storage)
+        chat = restored.chats[str(chat.uid)]
+        with userctx.user_scope(other.uid):
+            assert answer_context.current(other.bot.id, "reaction") == ["history", "memory", "time"]
+        with userctx.user_scope(chat.uid):
+            assert answer_context.current(chat.bot.id, "reaction") == []
+        assert chat.replay(turn["id"]) == replay
+        assert any(b["value"] == "ctx:redo" for b in chat.turns[-1]["messages"][-1]["buttons"])
+        redo = chat.submit(restored.dispatcher, drafts, "Привет", DEFAULT_MODEL, None, (mid, "ctx:redo"))
+        await settle(chat)
+        assert redo["context"] == {} and len(redo["steps"]) == 2
+        assert json.loads(redo["steps"][-1]["input"][0]["content"]) == {"message": "Привет"}
+        assert len(chat.turns) == 2 and chat.turns[0]["messages"][0]["text"] == "Помню."
+    finally:
+        storage.db.close()
+        drafts.db.close()

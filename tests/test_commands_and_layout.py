@@ -17,9 +17,11 @@ from bot.services import start_caption
 
 
 def test_exact_command_list_and_removed_handlers_absent():
+    assert [item.command for item in commands.PUBLIC_COMMANDS] == ["pebble"]
     assert [item.command for item in commands.BOT_COMMANDS] == [
         "liza",
         "poem",
+        "ask",
         "pebble",
     ]
     for name in (

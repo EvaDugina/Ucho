@@ -26,6 +26,25 @@ def question(text, mid):
     return current.id
 
 
+def test_dialogue_never_selects_reply_or_history_of_previous_bot(diary_root, monkeypatch):
+    from bot.services import apples, dialogue_memory
+
+    def note(text, mid):
+        return session_log.append_required(session_id=session.start().id, role="user", kind="note",
+                                           message_id=mid, text=text, metadata={"dialogue": True},
+                                           reply_to_message_id=42)
+
+    monkeypatch.setattr(telegram_ids, "TELEGRAM_BOT_TOKEN", "1:old")
+    note("Старый секрет", 42)
+    monkeypatch.setattr(telegram_ids, "TELEGRAM_BOT_TOKEN", "2:new")
+    note("Новая встреча", 42)
+    question("Проба из архива", 43)
+    current = note("Что я сказал?", 44)
+    context = dialogue_memory.context(2, current, apples.baseline())
+    assert context["history"] == [context["reply"]] == [{"role": "user", "text": "Новая встреча"}]
+    assert dialogue_memory.context(1, current, apples.baseline()) == {}
+
+
 @pytest.mark.asyncio
 async def test_legacy_binding_is_explicit_and_write_once(diary_root, monkeypatch):
     original = question("Вопрос из прежней версии", 42)
@@ -140,3 +159,30 @@ async def test_recovery_after_switch_keeps_text_and_drops_foreign_reply(diary_ro
     assert (original["telegram_bot_id"], original["telegram_message_id"]) == (1, 42)
     assert (reply["telegram_bot_id"], reply["telegram_message_id"], reply["reply_to_message_id"]) == (2, 42, None)
     bot.send_message.assert_awaited_once()
+
+
+def test_context_and_quote_stay_with_bot_and_selected_version(diary_root, monkeypatch):
+    from bot import request_runtime
+    from bot.services import answer_context, apples, dialogue_memory
+
+    state = request_runtime.load_state()
+    request_runtime.bot_state(state, 1)["sources"] = {"reaction": []}
+    request_runtime.save_state(state)
+    assert answer_context.current(1, "reaction") == []
+    assert answer_context.current(2, "reaction") == list(apples.DEFAULT_SOURCES["reaction"])
+    monkeypatch.setattr(telegram_ids, "TELEGRAM_BOT_TOKEN", "2:new")
+    sid = session.start().id
+    raw = session_log.append_required(session_id=sid, role="user", kind="note",
+                                      message_id=1, text="Вопрос", metadata={"dialogue": True})
+    meta = {"dialogue": True, "answer_to": raw["event_id"]}
+    for mid, text in [(2, "Первая версия"), (4, "Вторая версия")]:
+        session_log.append_required(session_id=sid, role="assistant", kind="reaction", message_id=mid,
+                                    message_ids=[mid, mid+1], text=text, metadata=meta)
+    current = session_log.append_required(session_id=session.start().id, role="user", kind="note",
+                                          message_id=6, text="Повтори", metadata={"dialogue": True},
+                                          reply_to_message_id=3)
+    data = dialogue_memory.context(2, current, apples.baseline(), sources=["history"])
+    assert data["history"][-1]["text"] == "Вторая версия"
+    assert data["reply"]["text"] == "Первая версия"
+    assert dialogue_memory.context(2, current, apples.baseline(), sources=[]) == {"reply": data["reply"]}
+    assert not dialogue_memory.reply_for(1, 3)

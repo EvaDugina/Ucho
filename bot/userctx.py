@@ -1,4 +1,4 @@
-"""Контекст владельца привязывает файловые операции к `<vault>/users/<uid>`.
+"""Контекст собеседника привязывает файловые операции к `<vault>/users/<uid>`.
 
 Middleware устанавливает uid для Telegram-обновлений, восстановление и фоновые
 задачи — для своей обработки. ContextVar изолирует значение в каждой asyncio-задаче.
@@ -6,6 +6,7 @@ Middleware устанавливает uid для Telegram-обновлений, 
 from __future__ import annotations
 
 import contextvars
+from contextlib import contextmanager
 from pathlib import Path
 
 from .config import VAULT_PATH
@@ -19,6 +20,16 @@ def set_user(uid: int) -> Path:
     """Выставить текущего пользователя. Возвращает его vault-root."""
     _current_uid.set(int(uid))
     return user_root()
+
+
+@contextmanager
+def user_scope(uid: int):
+    """После обработки update вернуть контекст вызывающей задачи, включая recovery."""
+    token = _current_uid.set(uid)
+    try:
+        yield
+    finally:
+        _current_uid.reset(token)
 
 
 def current_uid() -> int | None:

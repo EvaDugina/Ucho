@@ -31,14 +31,14 @@ def preview(task, raw):
         data = from_json(raw.encode(), partial_mode=True if entry else "trailing-strings")
     except ValueError:
         return ""
-    field = "text" if entry else "question" if task == "ask" else "reaction"
+    field = "text" if entry or task == "lisa_dialogue" else "question" if task == "ask" else "reaction"
     value = data.get(field) if isinstance(data, dict) else None
     if not isinstance(value, str):
         return ""
     if entry:
         text = paragraph(value)
         return text if sentence_count(text) <= MAX_SENTENCES else ""
-    if task == "ask":
+    if task in {"ask", "lisa_dialogue"}:
         return value
     # До финала показываем только завершённые предложения, сохраняя исходный текст.
     ends = list(re.finditer(r"[.!?？…]+(?=[^.!?？…])", value))
@@ -127,7 +127,7 @@ class Experiment:
         step = self.turn["steps"][-1]
         # Дневник и промежуточные разборы не дублируем в технической трассировке.
         step.update(status="готово", result="Данные дневника скрыты." if self.mirror else data)
-        if task == apples.CHOOSE_TASK:
+        if task in {apples.CHOOSE_TASK, "lisa_memory"}:
             self.chat.changed(self.turn)
             return
         if self.apple_mode or task in {"ask", "reaction"}:
@@ -135,10 +135,12 @@ class Experiment:
                 self.exhibit = data.get("exhibit")
             final = data["text" if self.apple_mode else "question" if task == "ask" else "reaction"]
             step["final"] = final
+            dialogue = task in {"lisa_dialogue", "lisa_question"}
             if self.apple_mode:
                 task = self.apple_mode
                 self.turn["mood"] = data["mood"]
-            rules = self.edition.speech_rules(task, self.voice)
+            rules = (self.edition.speech_rules(task, self.voice, dialogue=True) if dialogue
+                     else self.edition.speech_rules(task, self.voice))
             try:
                 checks = check(final, "entry" if self.apple_mode else task, rules)
             except Exception:
@@ -151,9 +153,9 @@ class Experiment:
         request_runtime.check()
         if self.unavailable:
             raise self.unavailable
-        choosing = task == apples.CHOOSE_TASK
-        mode = task if choosing else self.apple_mode or task
-        temperature = default_temperature if choosing else self.edition.temperature(mode, self.voice, default_temperature)
+        auxiliary = task in {apples.CHOOSE_TASK, "lisa_memory"}
+        mode = task if auxiliary else self.apple_mode or task
+        temperature = default_temperature if auxiliary else self.edition.temperature(mode, self.voice, default_temperature)
         speaking = mode in {"reaction", "ask"}
         if task == "miniature":
             self.turn["voiceName"] = "Миниатюра"
@@ -171,7 +173,10 @@ class Experiment:
                 if self.apple_mode:
                     data = json.loads(messages[1]["content"])
                     self.chat.replays[self.turn["id"]].update(
-                        text=data["message"], day_part=data["day_part"], apples=True,
+                        text=data["message"], day_part=data.get("day_part"), apples=True,
+                        answerContext=self.turn.get("answerContext"),
+                        dialogue=({k: data[k] for k in ("history", "reply", "memories") if k in data}
+                                  if task == "lisa_dialogue" else None),
                     )
                 if self.prepare_only:
                     raise Prepared()
@@ -179,7 +184,9 @@ class Experiment:
             self.turn.update(voice=self.voice, voiceName=self.edition.masks[self.voice].name)
         system = messages[0]["content"]
         step = {
-            "label": ("Выбор настроения" if choosing else apples.STEPS[mode][0] if self.apple_mode
+            "label": ("Выбор настроения" if task == apples.CHOOSE_TASK else
+                      "Память разговора" if task == "lisa_memory" else
+                      "Разговор с Лизой" if task == "lisa_dialogue" else apples.STEPS[mode][0] if self.apple_mode
                       else PRIVATE_STEPS[task] if task in PRIVATE_STEPS else STEPS[task][0]),
             "status": "выполняется", "model": self.model,
             "provider": LLM_PROVIDER_NAME if client is not None else None,
@@ -188,8 +195,14 @@ class Experiment:
             "input": "Данные дневника скрыты." if self.mirror else messages[1:],
         }
         step["task"] = mode
-        if self.apple_mode:
+        if self.apple_mode or task == "lisa_memory":
             step["sections"] = self.apple_sections
+            if task == "lisa_memory":
+                step["promptPath"] = apples.MEMORY
+            elif task == apples.CHOOSE_TASK:
+                step["promptPath"] = apples.CHOOSER if "Режим" in self.apple_sections else apples.DIALOGUE_CHOOSER
+            elif task == "lisa_dialogue":
+                step["promptPath"] = apples.DIALOGUE
         elif speaking:
             step["sections"] = self.edition.sections(task, self.voice)
         self.turn["steps"].append(step)
@@ -242,8 +255,10 @@ class Experiment:
                 self.turn["preview"] = ""
             category, detail = failure(exc)
             step.update(status="ошибка", result=detail, error=category, http=getattr(exc, "status_code", None))
-            self.unavailable = LLMUnavailable(category, user_message=f"{LLM_PROVIDER_NAME} · {step['label']}. {detail}")
-            raise self.unavailable from None
+            failure_info = LLMUnavailable(category, user_message=f"{LLM_PROVIDER_NAME} · {step['label']}. {detail}")
+            if task != "lisa_memory":
+                self.unavailable = failure_info
+            raise failure_info from None
         finally:
             step["ms"] = round((time.monotonic() - started) * 1000)
             self.chat.changed(self.turn)

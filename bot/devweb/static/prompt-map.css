@@ -31,6 +31,10 @@
 .prompt-map .pm-tab[aria-pressed=true],.prompt-map .pm-tab:hover{border-color:var(--accent);color:var(--accent)}
 .pm-options,.pm-caption,.pm-head{justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
 .pm-options{padding:14px 0 10px}
+.pm-context:not([hidden]){display:flex;flex-wrap:wrap;gap:5px 14px}
+.prompt-map .pm-context .pm-tab{padding:5px 9px;border:1px solid var(--rule);border-radius:7px}
+.prompt-map .pm-context .pm-tab[aria-pressed=true]{background:var(--pale);border-color:var(--accent)}
+.pm-context [aria-pressed=true]:before{content:"✓ "}
 .pm-manual{display:flex;gap:6px;cursor:pointer}
 .pm-manual input{margin:0;accent-color:var(--accent)}
 .pm-flow{display:flex;gap:22px}

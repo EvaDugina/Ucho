@@ -80,7 +80,7 @@ export async function page(name, opts = {}) {
 
 export async function preview(data, key="apples", task="reaction", disposition="plain") {
   if(!$("page").hidden) validate($("content"));
-  const mask = select(masks(data,task), key), mode = select({reaction:"Реакция", free:"/liza · без погоды", weather:"/liza · с погодой", poem:"/poem"}, task);
+  const mask = select(masks(data,task), key), mode = select({reaction:"Разговор", free:"/liza · без погоды", weather:"/liza · с погодой", poem:"/poem", question:"/ask"}, task);
   const moods = select({choose:"Выбор настроения", ...Object.fromEntries(
     Object.entries(ui.data.dispositions || {}).map(([id,m])=>[id,m.name]))}, disposition);
   const output = group("");
@@ -93,7 +93,7 @@ export async function preview(data, key="apples", task="reaction", disposition="
     output.replaceChildren();
     for (const [name, text] of Object.entries(sections)) {
       const part = details(name, pre(text));
-      part.open = ["Характер","Речь","Язык и пунктуация","Примеры","Расположение духа","Избранные эталоны","Выбор настроения","Доступные маски","Визуальная поэзия"].includes(name);
+      part.open = ["Характер","Речь","Язык и пунктуация","Примеры","Расположение духа","Избранные эталоны","Выбор настроения","Доступные маски","Визуальная поэзия","Вопрос Лизы"].includes(name);
       output.append(part);
     }
     output.append(details("Весь промпт", pre(Object.values(sections).join("\n\n"))));
@@ -171,7 +171,8 @@ function referenceExamples(config) {
 }
 
 function moodEditor(config) {
-  const options = {choose:{name:"Выбор настроения",path:ui.data.chooser}, ...ui.data.dispositions};
+  const options = {choose:{name:"Выбор настроения · разговор",path:ui.data.dialogueChooser},
+    diary:{name:"Выбор настроения · дневник и стихи",path:ui.data.chooser}, ...ui.data.dispositions};
   const selectMood = select(Object.fromEntries(Object.entries(options).map(([id,item])=>[id,item.name])));
   const pane = group("");
   const entries = config.prompts["apples/examples.txt"].trim().split(/\r?\n\r?\n/).filter(s=>!s.startsWith("## "));
@@ -196,10 +197,10 @@ function moodEditor(config) {
     prompt.className="large";
     prompt.oninput=()=>{config.prompts[path]=prompt.value;};
     pane.append(field(indices ? "Промпт настроения" : "Как Лиза выбирает настроение",prompt));
-    if (indices) pane.append(details("Избранные эталоны · "+indices.length,
+    if (indices) pane.append(details("Эталоны для дневника · "+indices.length,
       pre(indices.map(i=>entries[i-1]).join("\n\n"))));
     pane.append(row(button("Сохранить",()=>save(config,"Лиза · "+options[selectMood.value].name),"primary"),
-      button("Предпросмотр",()=>preview(config,"apples","reaction",selectMood.value)),
+      button("Предпросмотр",()=>key==="diary" ? preview(config,"apples","free","choose") : preview(config,"apples","reaction",key)),
       button("Исходный текст",()=>{
         prompt.value=config.prompts[path]=ui.data.base[path];
         ui.dirty=true;

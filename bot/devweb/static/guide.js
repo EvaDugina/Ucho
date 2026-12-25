@@ -10,17 +10,17 @@ const display = v=>Array.isArray(v) ? v.join(" · ") : String(v);
 function usageTable(label, rows) {
   const table = el("table","guide-usage");
   const head = table.createTHead().insertRow();
-  for (const text of [label,"Реакция","/liza"]) head.append(el("th","",text));
+  for (const text of [label,"Разговор","/liza","/ask"]) head.append(el("th","",text));
   const body = table.createTBody();
-  for (const [name,reaction,ask,explanation] of rows) {
+  for (const [name,reaction,diary,question,explanation] of rows) {
     const row = body.insertRow();
     const heading = el("th","",name);
     heading.scope = "row";
-    row.append(heading,el("td","",reaction),el("td","",ask));
+    row.append(heading, ...[reaction,diary,question].map(value=>el("td","",value)));
     if (explanation) {
       const extra = body.insertRow(), cell = extra.insertCell();
       extra.hidden = true;
-      cell.colSpan = 3;
+      cell.colSpan = 4;
       cell.className = "rule-explanation";
       const toggle = button(name,()=>{
         extra.hidden = !extra.hidden;
@@ -37,7 +37,7 @@ function usageTable(label, rows) {
   return table;
 }
 
-const tasks = ["reaction","free"];
+const tasks = ["reaction","free","question"];
 function speechValue(mask,task,rule) {
   const d = ui.data;
   if (!d.maskUsage[mask][task]) return "Недоступно";
@@ -54,9 +54,10 @@ function maskUsage(key, m) {
   const rows = [
     ["Температура", ...values(task=>usage[task].temperature + (m.temperature == null ? " · шаг" : " · маска")),
       maskFields["Температура"]],
-    ["Эталонные реплики", ...values(()=>d.referenceCount)],
-    ["Дополнительные примеры", ...values(task=>task==="reaction" && d.reaction_options?.examples===false ? "Выключены" :
-      d.examples.filter(x=>x.mask===key && x.task===task).length),
+    ["Образцы речи", ...values(task=>task!=="free"
+      ? (d.reaction_options?.examples===false ? "Выключены" : "Прямая речь") : d.referenceCount)],
+    ["Дополнительные примеры", ...values(task=>task!=="free" && d.reaction_options?.examples===false ? "Выключены" :
+      d.examples.filter(x=>x.mask===key && x.task===(task==="question" ? "reaction" : task)).length),
       maskFields["Эталонные примеры"]],
   ];
   for (const [k,[label]] of Object.entries(d.fields)) {
@@ -103,7 +104,7 @@ function fieldList(id) {
 function live(id) {
   const d=ui.data, box=group("live-guide");
   if(id==="commands") for(const [cmd,caption] of Object.entries(ui.studio.commands)) {
-    const example = cmd === "ask" ? " о планах на выходные" : "";
+    const example = cmd === "ask" && !d.dispositions ? " о планах на выходные" : "";
     box.append(line("/" + cmd + example,caption));
   }
   if(id==="models"){

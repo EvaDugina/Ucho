@@ -211,11 +211,12 @@ async def _generate_question(
 
 
 @router.message(CommandStart())
-async def cmd_start(message: Message) -> None:
-    try:
-        await set_owner_commands(message.bot)
-    except Exception:
-        log.exception("failed to set commands after /start")
+async def cmd_start(message: Message, *, owner: bool = True) -> None:
+    if owner:
+        try:
+            await set_owner_commands(message.bot)
+        except Exception:
+            log.exception("failed to set commands after /start")
     request_runtime.check()
     number, caption = start_caption.choose(message.bot.id)
     await message.answer_photo(

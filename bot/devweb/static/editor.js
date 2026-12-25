@@ -44,8 +44,12 @@ export function setupEditor(close) {
     dirty = false;
     if (!hasFile) return;
     step = Object.keys(catalog.steps).find(key => catalog.steps[key][1] === path);
+    // У общей маски разговора в /ask нет отдельной температуры.
+    if (group === "/ask" && catalog.dispositions && step === "reaction") step = undefined;
     $("file-name").textContent = path;
-    compareButton.hidden = !["Запись","/ask"].includes(group) || (step && !["reaction","ask"].includes(step));
+    compareButton.hidden = (catalog.dispositions && group === "/ask")
+      || !["Разговор","Запись","/ask"].includes(group) || (step && !["reaction","ask"].includes(step))
+      || ["apples/greeting.md","apples/dialogue-memory.md"].includes(path);
     $("placeholder-hint").hidden = path !== "analysis/mood.md";
     $("published-diff").replaceChildren();
     const old = catalog.published.prompts[path];
@@ -95,8 +99,15 @@ export function setupEditor(close) {
   $("save").after(button("Предпросмотр", async () => {
     const data = edition(catalog);
     data.prompts[path] = promptText.value;
+    if (path === "apples/greeting.md" || path === "apples/dialogue-memory.md") {
+      const hint = path === "apples/greeting.md"
+        ? "Один вопрос на строку. Первый для знакомства, остальные для следующих запусков."
+        : "Перед следующим ответом с памятью Лиза разбирает пропущенные ходы порциями до четырёх.";
+      modal(catalog.labels[path], note(hint), pre(promptText.value));
+      return;
+    }
     if (path === "apples/place.md") {
-      modal(catalog.labels[path], note("Для «Места» и «Всё» на обоих шагах записи."), pre({place: promptText.value.trim()}));
+      modal(catalog.labels[path], note("При включённом «Месте» Лиза получает этот текст и при выборе настроения, и при написании реплики."), pre({place: promptText.value.trim()}));
       return;
     }
     const key = Object.keys(data.masks).find(k => path === "masks/lisa-" + k + ".md");
@@ -104,7 +115,8 @@ export function setupEditor(close) {
     if (catalog.dispositions || (["Запись", "/ask"].includes(group) && (!step || ["ask", "reaction"].includes(step)))) {
       const selected = Object.entries(catalog.dispositions || {}).find(([,m])=>m.path===path)?.[0];
       const mode = catalog.dispositions ? (step || catalog.groups[group][0]) : "reaction";
-      await preview(data, key || "apples", mode, path===catalog.chooser ? "choose" : selected);
+      const chooser = path===catalog.chooser || path===catalog.dialogueChooser;
+      await preview(data, key || "apples", mode, chooser ? "choose" : selected);
     } else {
       modal("Промпт шага", pre(data.prompts[path]));
     }

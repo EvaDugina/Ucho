@@ -14,10 +14,10 @@ def test_default_telegram_menu_scheduler_and_lisa():
     subprocess.run([sys.executable, "-c", """
 from bot import commands, config
 from bot.services import apples
-assert [c.command for c in commands.BOT_COMMANDS] == ["liza", "poem", "pebble"]
+assert [c.command for c in commands.BOT_COMMANDS] == ["liza", "poem", "ask", "pebble"]
 assert config.BACKUP_ENABLED and not config.BACKGROUND_JOBS_ENABLED
 apples.validate_prompts()
-assert apples.MODES == ("reaction", "free", "weather", "poem")
+assert apples.MODES == ("reaction", "free", "weather", "poem", "question")
 """], env={"TELEGRAM_BOT_TOKEN": "1:test", "OWNER_TELEGRAM_ID": "1", "AITUNNEL_API_KEY": "test",
            "BACKGROUND_JOBS_ENABLED": "true"}, check=True)
 
