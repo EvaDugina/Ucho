@@ -221,18 +221,19 @@ async def _send_payload(
     )
 
 
-async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher) -> None:
+async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher, *, allowed_updates=None) -> bool:
     """Принять накопленные updates без ожидания генерации каждого старого ответа."""
     offset: int | None = None
     with request_runtime.defer():
         while True:
             try:
-                updates = await bot.get_updates(offset=offset, timeout=0, limit=100)
+                updates = await bot.get_updates(offset=offset, timeout=0, limit=100,
+                                                allowed_updates=allowed_updates)
             except Exception:
                 log.exception("offline backlog unavailable")
-                return
+                return False
             if not updates:
-                return
+                return True
             for update in updates:
                 await dispatcher.feed_update(bot, update)
                 offset = update.update_id + 1

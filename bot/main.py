@@ -14,6 +14,7 @@ from .config import (
     BACKUP_KEEP,
     BACKUP_PATH,
     DAILY_TZ,
+    GROUPS_ENABLED,
     LOG_LEVEL,
     OWNER_TELEGRAM_ID,
     STARTUP_RECOVERY_ENABLED,
@@ -22,6 +23,8 @@ from .config import (
     VAULT_PATH,
 )
 from .errors import BILLING_MESSAGE
+from .groups.router import make_router
+from .groups.runtime import Runtime
 from .logging_setup import configure_logging
 from .scheduler import start_scheduler
 from .services import waiting_messages
@@ -69,6 +72,9 @@ async def run_bot(bot: Bot) -> None:
 
     llm.set_billing_notifier(lambda: _send_billing_alert(bot))
     dp = Dispatcher()
+    groups = Runtime(bot) if GROUPS_ENABLED else None
+    if groups:
+        dp.include_router(make_router(groups))
     dp.include_router(router)
 
     @dp.errors()
@@ -82,11 +88,17 @@ async def run_bot(bot: Bot) -> None:
 
     await setup_commands(bot)
     if not BACKGROUND_JOBS_ENABLED:
-        log.info("background jobs disabled by config")
+        log.info("legacy diary jobs disabled by config")
 
     # Новые входящие updates заменяют прежний pending до его восстановления.
     if STARTUP_RECOVERY_ENABLED:
-        await recovery.process_offline_backlog(bot, dp)
+        while not await recovery.process_offline_backlog(
+            bot, dp, allowed_updates=dp.resolve_used_update_types(),
+        ):
+            if not groups:
+                break
+            # Не публиковать отложенную реплику до разбора отзывов и выхода из чата.
+            await asyncio.sleep(5)
         userctx.set_user(OWNER_TELEGRAM_ID)
         current = session.get()
         if current and session.has_pending(current) and request_runtime.can_recover(
@@ -111,11 +123,17 @@ async def run_bot(bot: Bot) -> None:
                 await restore_entry(bot)
     else:
         log.info("startup recovery disabled by config")
-    scheduler = start_scheduler(bot) if BACKGROUND_JOBS_ENABLED or BACKUP_ENABLED else None
+    if groups:
+        groups.replaying = False
+        groups.tick()
+    scheduler = start_scheduler(bot, groups=groups) if groups or BACKGROUND_JOBS_ENABLED or BACKUP_ENABLED else None
     log.info("bot starting polling…")
     try:
         await dp.start_polling(bot, close_bot_session=False)
     finally:
+        if groups:
+            groups.replaying = True
+            await groups.shutdown()
         await request_runtime.shutdown()
         llm.set_billing_notifier(None)
         if scheduler is not None:

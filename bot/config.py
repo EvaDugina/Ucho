@@ -172,6 +172,11 @@ DEBUG = _env_bool("DEBUG", False)
 TELEGRAM_MINIMAL = _env_bool("TELEGRAM_MINIMAL", True) and not _env_bool("UCHO_DEV_WEB")
 # У единственной Лизы нет фоновых рассылок и индексации, включая старые конфигурации.
 BACKGROUND_JOBS_ENABLED = False
+GROUPS_ENABLED = _env_bool("GROUPS_ENABLED", not DEBUG)
+GROUP_JOBS_ENABLED = _env_bool("GROUP_JOBS_ENABLED", GROUPS_ENABLED) and GROUPS_ENABLED
+GROUP_KEYS_PATH = Path(os.getenv("GROUP_KEYS_PATH", "/group-keys"))
+# Общий консервативный бюджет в байтах для обоих запросов, с запасом под ответ.
+GROUP_CONTEXT_BYTES = int(os.getenv("GROUP_CONTEXT_BYTES", "262144"))
 STARTUP_RECOVERY_ENABLED = _env_bool("STARTUP_RECOVERY_ENABLED", not DEBUG)
 
 # Уровень логирования (stderr/docker logs). Из env, чтобы поднять до DEBUG без

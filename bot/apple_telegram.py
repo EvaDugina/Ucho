@@ -289,6 +289,10 @@ async def restore_reaction(bot: Bot):
 
 @router.message(CommandStart())
 async def start(message: Message):
+    # Просроченная ссылка на группу не запускает личный разговор при отключённых группах.
+    if (message.text or "").partition(" ")[2].startswith("g_"):
+        return
+
     async def work():
         await cmd_start(message, owner=_can_manage())
         request_runtime.check()

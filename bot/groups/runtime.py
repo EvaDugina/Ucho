@@ -1,0 +1,216 @@
+"""Последовательные изменения в беседе, независимые генерации между беседами."""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import defaultdict
+
+from aiogram.exceptions import TelegramRetryAfter
+
+from .. import config
+from ..errors import LLMFormatError
+from . import delivery, voice
+from .state import Room, sunday
+from .store import Store
+
+log = logging.getLogger(__name__)
+
+
+class Runtime:
+    def __init__(self, bot, *, store=None, clock=time.time):
+        self.bot = bot
+        self.store = store or Store(bot.id)
+        self.clock = clock
+        self.rooms = {}
+        self.locks = defaultdict(asyncio.Lock)
+        self.tasks = {}
+        self.generating = {}
+        self.replaying = True
+        self.blocked = set()
+        for chat in self.store.chats():
+            try:
+                self.rooms[chat] = self.store.load(chat)
+            except Exception as exc:
+                self.blocked.add(chat)
+                log.error("group state unavailable: %s", type(exc).__name__)
+
+    def now(self):
+        return int(self.clock())
+
+    def room_for(self, invite):
+        return next((r for r in self.rooms.values() if r.invite == invite), None)
+
+    async def check(self, room):
+        status = await self.bot.get_chat_member(room.chat, self.bot.id)
+        if not delivery.member(status):
+            self.close(room)
+            return False
+        admin = status.status == "administrator"
+        if admin != room.admin:
+            room.set_admin(admin, self.now())
+            self.store.save(room)
+        return True
+
+    def close(self, room):
+        self.interrupt(room)
+        room.stage = "left"
+        room.replies.clear()
+        room.set_admin(False, self.now())
+        room.automatic = {}
+        self.store.save(room)
+
+    def interrupt(self, room, *, automatic_only=False):
+        """Остановить устаревшую генерацию, не отменяя отправку с неизвестным исходом."""
+        current = self.generating.get(room.chat)
+        if current and (not automatic_only or current[0]["kind"] != "reply"):
+            current[1].cancel()
+
+    def enqueue(self, room):
+        chat = room.chat
+        if self.replaying or chat in self.tasks or room.retry_at > self.now():
+            return
+        task = asyncio.create_task(self.run(chat))
+        self.tasks[chat] = task
+
+        def finished(_):
+            self.tasks.pop(chat, None)
+            latest = self.rooms[chat]
+            if latest.replies or latest is not room:
+                self.enqueue(latest)
+
+        task.add_done_callback(finished)
+
+    def tick(self):
+        for room in list(self.rooms.values()):
+            if (room.stage in {"approved", "leaving"}
+                    or (room.stage == "pending" and not room.request_id)
+                    or (room.stage == "uncertain" and not room.notice_id)
+                    or room.replies or (config.GROUP_JOBS_ENABLED and room.due(self.now()))):
+                self.enqueue(room)
+
+    async def shutdown(self):
+        self.replaying = True
+        tasks = list(self.tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def run(self, chat):
+        try:
+            await self._run(chat)
+        except Exception as exc:
+            # Ошибки API иногда содержат текст, адреса и значения кнопок.
+            log.warning("group dispatch failed: %s", type(exc).__name__)
+            room = self.rooms[chat]
+            delay = exc.retry_after if isinstance(exc, TelegramRetryAfter) else 60
+            room.retry_at = self.now() + max(1, delay)
+
+    async def _run(self, chat):
+        async with self.locks[chat]:
+            room = self.rooms[chat]
+            if room.stage == "left":
+                return
+            if room.stage in {"pending", "uncertain"}:
+                await delivery.notify(self.bot, self.store, room)
+                return
+            if not await self.check(room):
+                return
+            if room.stage == "leaving":
+                await self.bot.leave_chat(chat)
+                self.close(room)
+                return
+            if room.stage == "approved":
+                await delivery.welcome(self.bot, self.store, room, self.now())
+                return
+            if room.stage != "active":
+                return
+            if room.replies:
+                job = room.replies[0]
+            elif config.GROUP_JOBS_ENABLED and (kind := room.due(self.now())):
+                if room.automatic.get("kind") != kind:
+                    room.automatic = {"kind": kind, "seq": room.seq}
+                    self.store.save(room)
+                job = room.automatic
+            else:
+                return
+
+        def valid():
+            if self.rooms.get(chat) is not room or room.stage != "active":
+                return False
+            if job["kind"] == "reply":
+                return bool(room.replies) and room.replies[0] is job
+            return room.automatic is job and room.due(self.now()) == job["kind"]
+
+        # Пока модель отвечает, продолжаем принимать сообщения и отзывы согласий.
+        text = job.get("text")
+        if not text and not job.get("sending"):
+            generation = asyncio.create_task(voice.generate(self.store, room, job, self.now(), valid))
+            self.generating[chat] = (job, generation)
+            try:
+                text = await generation
+            except LLMFormatError:
+                # generate_json уже повторил этот шаг. Планировщик не должен
+                # бесконечно посылать тот же самый запрос каждую минуту.
+                log.warning("group reply skipped after JSON retry")
+                text = None
+            except asyncio.CancelledError:
+                if asyncio.current_task().cancelling():
+                    raise
+                return
+            finally:
+                self.generating.pop(chat, None)
+        async with self.locks[chat]:
+            if not valid() or not await self.check(room) or not valid():
+                return
+            if text and not job.get("sending"):
+                job["text"] = text
+                await delivery.send_job(self.bot, self.store, room, job, text, self.now())
+            if job["kind"] == "reply":
+                room.replies.pop(0)
+            elif room.automatic is job:
+                # Невыполненный повод снимаем без обнуления счётчиков беседы.
+                room.automatic = {}
+                if job["kind"] == "sunday":
+                    room.next_sunday = sunday(self.now() + 1)
+                elif job["kind"] == "burst":
+                    room.burst = False
+                else:
+                    room.reached = 0
+            self.store.save(room)
+
+    async def membership(self, change, update_id):
+        chat = change.chat.id
+        if chat in self.blocked:
+            return
+        async with self.locks[chat]:
+            room = self.rooms.get(chat)
+            at = int(change.date.timestamp())
+            if room and (at, update_id) <= (room.member_at, room.member_update):
+                return
+            if not delivery.member(change.new_chat_member):
+                if room:
+                    room.member_at = at
+                    room.member_update = update_id
+                    self.close(room)
+                return
+            if not room or room.stage == "left" or not delivery.member(change.old_chat_member):
+                previous = room
+                room = Room(chat, change.chat.title or str(chat), joined=at,
+                            invited_by=change.from_user.full_name)
+                if previous:
+                    self.interrupt(previous)
+                    room.seq = room.reset = previous.seq
+                    room.grants = previous.grants
+                    room.service = previous.service
+                self.rooms[chat] = room
+            room.member_update = update_id
+            room.member_at = at
+            room.set_admin(change.new_chat_member.status == "administrator", at)
+            if not room.admin:
+                self.interrupt(room, automatic_only=True)
+            if not change.from_user.is_bot:
+                room.know(change.from_user.id)
+            self.store.save(room)
+            if room.stage == "pending":
+                self.enqueue(room)

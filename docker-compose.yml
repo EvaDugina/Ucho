@@ -27,6 +27,7 @@ services:
       CONTAINER_LOG_MAX_BYTES: ${CONTAINER_LOG_MAX_BYTES:-10485760}
       CONTAINER_LOG_BACKUP_COUNT: ${CONTAINER_LOG_BACKUP_COUNT:-5}
       BACKUP_PATH: /backups
+      GROUP_KEYS_PATH: /group-keys
     volumes:
       - ./.logs:/app/.logs
       # Путь к папке вольта на хосте берётся из VAULT_HOST_PATH в .env.
@@ -35,3 +36,7 @@ services:
       - "${VAULT_HOST_PATH:?set VAULT_HOST_PATH in .env (see .env.example)}:/vault"
       # Готовые снимки доступны на хосте и переживают пересоздание контейнера.
       - "${BACKUP_HOST_PATH:-../UchoBackups}:/backups"
+      - group-keys:/group-keys
+
+volumes:
+  group-keys:

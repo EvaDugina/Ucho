@@ -1,0 +1,164 @@
+"""Единственный журнал беседы. У каждого периода согласия собственный ключ вне снимков."""
+from __future__ import annotations
+
+import json
+import os
+import re
+from dataclasses import asdict
+from pathlib import Path
+
+from cryptography.fernet import Fernet
+
+from .. import config, userctx
+from .state import Room, token
+
+
+def _write(path: Path, data: bytes):
+    # Не подавлять ошибку fsync: вызов модели допустим только после записи raw.
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.unlink(missing_ok=True)
+    with open(tmp, "xb", opener=lambda name, flags: os.open(name, flags, 0o600)) as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+    fd = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _seal(key, obj):
+    return Fernet(key).encrypt(json.dumps(obj, ensure_ascii=False).encode())
+
+
+class Store:
+    def __init__(self, bot_id, *, root=None, keys=None):
+        vault = Path(root or userctx.system_root()).resolve()
+        keys = Path(keys or config.GROUP_KEYS_PATH).resolve()
+        if keys.is_relative_to(vault) or keys.is_relative_to(config.BACKUP_PATH.resolve()):
+            raise ValueError("Ключи групп должны находиться вне архива и резервных копий")
+        self.root = vault / "groups" / str(int(bot_id))
+        self.keys = keys / str(int(bot_id))
+
+    def _dir(self, chat):
+        folder = self.root / str(int(chat))
+        if folder.is_symlink() or self.root.is_symlink() or self.root.parent.is_symlink():
+            raise ValueError("Недопустимое расположение группы")
+        return folder
+
+    def _key(self, chat, tag="room"):
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", tag):
+            raise ValueError("Неизвестный ключ")
+        return self.keys / str(int(chat)) / (tag + ".key")
+
+    def _raw(self, room):
+        folder = self._dir(room.chat) / "00_raw" / "sessions"
+        if folder.is_symlink() or folder.parent.is_symlink():
+            raise ValueError("Недопустимое расположение журнала")
+        return folder
+
+    def save(self, room):
+        path = self._dir(room.chat) / "state.bin"
+        key = self._key(room.chat)
+        if not key.exists() and not path.exists():
+            _write(key, Fernet.generate_key())
+        _write(path, _seal(key.read_bytes(), asdict(room)))
+
+    def chats(self):
+        for folder in self.root.glob("*/state.bin"):
+            if re.fullmatch(r"-[0-9]+", folder.parent.name):
+                yield int(folder.parent.name)
+
+    def load(self, chat):
+        path = self._dir(chat) / "state.bin"
+        key = self._key(chat).read_bytes()
+        room = Room(**json.loads(Fernet(key).decrypt(path.read_bytes())))
+        if room.chat != chat:
+            raise ValueError("Чужая беседа")
+        for uid, tag in list(room.grants.items()):
+            # Снимок может быть старше отзыва. Новый период имеет другой ключ.
+            if not self._key(chat, tag).exists():
+                self.revoke(room, int(uid))
+        # Процесс мог завершиться между fsync входящего события и обновлением
+        # счётчиков. Исходящая доставка восстанавливается по подтверждённым ID.
+        for raw in self._raw(room).glob(f"{room.seq + 1:016d}.*.bin"):
+            tag = raw.name.split(".")[1]
+            if tag == "room" or tag not in room.grants.values():
+                continue
+            row = json.loads(Fernet(self._key(chat, tag).read_bytes()).decrypt(raw.read_bytes()))
+            if row["invite"] == room.invite and room.grants.get(str(row["uid"])) == tag:
+                room.accept(row)
+                self.save(room)
+                break
+        return room
+
+    def grant(self, room, uid):
+        if str(uid) not in room.grants:
+            tag = token()
+            _write(self._key(room.chat, tag), Fernet.generate_key())
+            room.grants[str(uid)] = tag
+        room.know(uid)
+        self.save(room)
+
+    def revoke(self, room, uid):
+        tag = room.grants.get(str(uid))
+        if not tag:
+            return
+        # Сначала закрываем доступ в старых снимках. До удаления ключа и после
+        # него сбой безопасен: при следующей загрузке очистка повторится.
+        key = self._key(room.chat, tag)
+        key.unlink(missing_ok=True)
+        fd = os.open(key.parent, os.O_DIRECTORY | os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+        for path in self._raw(room).glob(f"*.{tag}.bin"):
+            path.unlink()
+        del room.grants[str(uid)]
+        room.panels.pop(str(uid), None)
+        room.clear_activity()
+        room.replies = [{k: job[k] for k in ("kind", "mid", "uid", "seq", "thread")}
+                        for job in room.replies if job["uid"] != uid]
+        if room.admin:
+            for row in reversed(list(self.events(room, after=room.reset))):
+                if row["uid"]:
+                    room.activity(row["uid"], row["at"])
+        self.save(room)
+
+    def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None):
+        tag = room.grants[str(uid)] if uid else "room"
+        seq = room.seq + 1
+        row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
+                   thread=thread, kind=kind, mask=mask, invite=room.invite)
+        path = self._raw(room) / f"{seq:016d}.{tag}.bin"
+        _write(path, _seal(self._key(room.chat, tag).read_bytes(), row))
+        if uid:
+            room.accept(row)
+        else:
+            room.seq = seq
+
+    def events(self, room, *, after=0, until=None):
+        """С конца журнала. Не расшифровываем начало для короткого контекста."""
+        keys = {}
+        for path in sorted(self._raw(room).glob("*.bin"), reverse=True):
+            number, tag, _ = path.name.split(".")
+            seq = int(number)
+            if seq <= after:
+                break
+            if seq > room.seq or (until is not None and seq > until):
+                continue
+            if tag not in keys:
+                path_key = self._key(room.chat, tag)
+                if tag != "room" and not path_key.exists():
+                    continue
+                keys[tag] = Fernet(path_key.read_bytes())
+            row = json.loads(keys[tag].decrypt(path.read_bytes()))
+            if row["invite"] != room.invite:
+                continue
+            if row["uid"] and room.grants.get(str(row["uid"])) != tag:
+                continue
+            yield row

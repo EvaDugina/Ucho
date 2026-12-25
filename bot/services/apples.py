@@ -30,6 +30,7 @@ DIALOGUE = "masks/lisa-dialogue.md"
 DIALOGUE_CHOOSER = "apples/dialogue-choose.md"
 SAMPLES = "apples/dialogue-examples.md"
 GREETING = "apples/greeting.md"
+GROUP_FIRST = "masks/lisa-group-first.md"
 MEMORY = "apples/dialogue-memory.md"
 DIALOGUE_FILES = {
     DIALOGUE_CHOOSER: "Настроение в разговоре",
@@ -547,6 +548,9 @@ def published():
 
 
 def validate_prompts():
+    first = _source(GROUP_FIRST).strip()
+    if not first or len(first) > 4000:
+        raise ValueError("Для знакомства с группой нужна одна реплика.")
     samples = reference_lines(_source(EXAMPLES_FILE))
     if len(samples) != REFERENCE_COUNT or len(set(samples)) != REFERENCE_COUNT:
         raise ValueError(f"Нужны все {REFERENCE_COUNT} эталонных реплик без повторов")
@@ -557,6 +561,10 @@ def validate_prompts():
 @lru_cache(maxsize=32)
 def _choice_schema(choices):
     return TypeAdapter(create_model("LisaChoice", mask=(Literal[choices], ...), __config__=ConfigDict(extra="forbid")))
+
+
+def choice_schema(edition):
+    return _choice_schema(tuple(edition.choices()))
 
 
 def active_edition():

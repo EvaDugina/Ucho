@@ -23,8 +23,14 @@ from .services.diary_delivery import backfill, dispatch
 log = logging.getLogger(__name__)
 
 
-def start_scheduler(bot: Bot) -> AsyncIOScheduler:
+def start_scheduler(bot: Bot, *, groups=None) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=MOSCOW)
+    if groups is not None:
+        # Запускать в основном цикле aiogram. Сетевые вызовы идут в задачах бесед.
+        async def service_groups():
+            groups.tick()
+
+        scheduler.add_job(service_groups, "interval", seconds=1, id="groups", coalesce=True)
     if BACKGROUND_JOBS_ENABLED:
         # Проверка четверть часа также повторяет неудачный анализ в день рассылки.
         scheduler.add_job(dispatch, CronTrigger(minute="*/15", timezone=MOSCOW), args=[bot],

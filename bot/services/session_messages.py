@@ -4,7 +4,13 @@ from __future__ import annotations
 import html
 
 from aiogram import Bot
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, MessageEntity
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    Message,
+    MessageEntity,
+    ReplyParameters,
+)
 
 from .. import model_context, request_runtime, session, session_log
 from ..validation import safe_chat_html
@@ -71,6 +77,15 @@ def split_for_telegram(text: str, *, limit: int = TG_MSG_LIMIT, as_html: bool = 
         parts.append(text[start:end])
         start = end
     return parts
+
+
+async def send_group_part(bot, chat_id, text, *, parent=0, thread=0, keyboard=None):
+    """Запись частей принадлежит журналу группы, личной сессии здесь нет."""
+    return await bot.send_message(
+        chat_id, text, parse_mode=None, reply_markup=keyboard,
+        message_thread_id=thread or None,
+        reply_parameters=ReplyParameters(message_id=parent) if parent else None,
+    )
 
 
 async def send_question(
