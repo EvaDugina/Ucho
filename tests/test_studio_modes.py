@@ -72,6 +72,8 @@ def model(monkeypatch):
         payload = {"text": "Я запомнила этот вечер.", "mood": "каприз"}
         if "Выбери одно преобладающее настроение" in system:
             payload = {"mask": "plain"}
+        if "полем choice" in system:
+            payload = {"choice": 1}
         return SimpleNamespace(id="stub", choices=[SimpleNamespace(
             message=SimpleNamespace(content=json.dumps(payload)))])
 
@@ -85,6 +87,40 @@ async def act(client, url, action, uid=101, **values):
     response = await client.post(url, json=dict(action=action, version=state["version"], uid=uid, **values))
     assert response.status == 200, await response.text()
     return await response.json()
+
+
+async def test_studio_choice_without_posting(tmp_path, model):
+    async with browser(tmp_path) as client:
+        settings = await (await client.get("/api/settings")).json()
+        path = "apples/group-choice.md"
+        assert path in settings["shared"]["/send"]
+        changed = settings["prompts"][path] + "\nПроверка истории."
+        update = await client.put("/api/settings", json={"path": path, "text": changed,
+                                                        "revision": settings["revision"]})
+        assert update.status == 200
+        history = await (await client.get("/api/prompt-history", params={"path": path})).json()
+        assert any("Проверка истории" in revision["text"] for revision in history)
+        url = await create(client, "group") + "/group"
+        await act(client, url, "allow")
+        await act(client, url, "admin")
+        await act(client, url, "grant")
+        empty = await act(client, url, "choose", mode="poem")
+        assert "нет доступных" in empty["info"]
+        model.assert_not_awaited()
+        before = await act(client, url, "say", text="Уехал поезд")
+        result = await act(client, url, "choose", mode="question")
+        assert "Уехал поезд" in result["info"] and result["messages"] == before["messages"]
+        assert result["trace"][0]["label"] == "Выбор адресата"
+        assert result["trace"][0]["result"] == {"choice": 1}
+        assert "Проверка истории" in result["trace"][0]["system"]
+        complete = model.side_effect
+        model.side_effect = TimeoutError
+        error = await act(client, url, "choose", mode="question")
+        assert "недоступна" in error["info"] and error["messages"] == before["messages"]
+        model.side_effect = complete
+        retry = await act(client, url, "choose", mode="question")
+        assert "Уехал поезд" in retry["info"]
+        assert "Уехал поезд" not in str(await act(client, url, "revoke"))
 
 
 async def test_group_invite_consent_and_history(tmp_path, model):

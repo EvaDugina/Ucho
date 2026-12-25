@@ -14,7 +14,7 @@ def test_default_telegram_menu_scheduler_and_lisa():
     subprocess.run([sys.executable, "-c", """
 from bot import commands, config
 from bot.services import apples
-assert [c.command for c in commands.BOT_COMMANDS] == ["liza", "poem", "ask", "pebble"]
+assert [c.command for c in commands.BOT_COMMANDS] == ["liza", "poem", "ask", "pebble", "send", "admin"]
 assert config.BACKUP_ENABLED and not config.BACKGROUND_JOBS_ENABLED
 apples.validate_prompts()
 assert apples.MODES == ("reaction", "free", "weather", "poem", "question")

@@ -15,7 +15,7 @@ from aiohttp import web
 from pydantic import ValidationError
 
 from .. import apple_telegram, handlers, llm, request_runtime, userctx
-from ..commands import BOT_COMMANDS, STUDIO_COMMANDS
+from ..commands import LISA_COMMANDS, STUDIO_COMMANDS
 from ..config import DOMAINS, LLM_API_KEY, LLM_PROVIDER_NAME
 from ..services import apples
 from ..services.session_messages import DOMAIN_LABELS
@@ -149,7 +149,7 @@ class Studio:
             "chats": self.list_chats(),
             "masks": {k: m.name for k, m in self.drafts.edition.available().items()},
             "provider": LLM_PROVIDER_NAME, "models": MODELS, "llm_ready": bool(LLM_API_KEY),
-            "commands": ({item.command: item.description for item in BOT_COMMANDS} if self.single else
+            "commands": ({item.command: item.description for item in LISA_COMMANDS} if self.single else
                          {item.command: item.description for item in STUDIO_COMMANDS} | {"dnevnik": DIARY_COMMAND}),
         })
 

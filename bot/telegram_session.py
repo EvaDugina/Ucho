@@ -11,6 +11,8 @@ from aiogram.exceptions import TelegramNetworkError, TelegramServerError
 from aiogram.methods import AnswerCallbackQuery, GetChatMember, GetMe, SendMessage
 from aiohttp import TraceConfig
 
+from .owner import health
+
 log = logging.getLogger(__name__)
 DELAYS = (0.5, 1, 2, 4)
 
@@ -54,6 +56,14 @@ class TelegramSession(AiohttpSession):
         return session
 
     async def make_request(self, bot, method, timeout=None):
+        try:
+            return await self._request(bot, method, timeout)
+        except Exception:
+            if isinstance(method, SendMessage):
+                health.record(None, delivery=True)
+            raise
+
+    async def _request(self, bot, method, timeout):
         read = isinstance(method, (GetChatMember, GetMe))
         if not read and not isinstance(method, (SendMessage, AnswerCallbackQuery)):
             return await super().make_request(bot, method, timeout)

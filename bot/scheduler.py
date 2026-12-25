@@ -53,4 +53,5 @@ async def _make_backup() -> None:
         result = backup.create_backup(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP)
         log.info("backup complete path=%s files=%s bytes=%s", result.path, result.files, result.bytes)
     except Exception:
+        backup.last_failed[BACKUP_PATH.resolve()] = datetime.now().timestamp()
         log.exception("weekly backup failed")

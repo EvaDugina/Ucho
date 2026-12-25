@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 import pytest_asyncio
 from aiogram import Bot, Dispatcher
-from aiogram.methods import SendMessage, SendPhoto, SetMyCommands
+from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.methods import DeleteMessage, EditMessageText, SendMessage, SendPhoto, SetMyCommands
 from aiogram.types import Message, Update
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -47,6 +48,16 @@ OLD_MASK = """О человеческих чувствах ты порой го�
 сохраняй полную серьёзность. Можешь закончить на самом происшествии."""
 ENTRY = {"mood": "каприз", "text": "Нужен кардинал."}
 LONG_ENTRY = {"mood": "досада", "text": "Нечего надеть!\nБедствую.\nОпять в одном и том же.\nТуфли протёрла."}
+
+
+def test_group_instructions_migrate_without_changing_private_prompts():
+    edition = apples.baseline()
+    old = edition.model_dump()
+    for path in apples.GROUP_FILES:
+        del old["prompts"][path]
+    restored = apples.AppleEdition.model_validate(old)
+    assert restored.prompts == edition.prompts
+    assert restored.sections("question") == edition.sections("question")
 
 
 def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
@@ -113,6 +124,20 @@ def _nine_masks(data):
         del data["mood_tags"][key]
     del data["prompts"][apples.LANGUAGE_FILE]
     return data
+
+
+def test_group_uses_archived_send_instructions_with_full_mood_set():
+    from bot.groups import voice
+
+    data = _nine_masks(apples.baseline().model_dump())
+    for path in apples.GROUP_FILES:
+        data["prompts"][path] += "\nАрхивная инструкция."
+    original = apples.AppleEdition.model_validate(data)
+    group = voice.for_group(original)
+    assert len(group.choices()) == 15 and len(original.choices()) == 9
+    for path in apples.GROUP_FILES:
+        assert group.prompts[path] == original.prompts[path]
+        assert "Архивная инструкция" not in apples.baseline().prompts[path]
 
 
 def test_archive_before_two_new_examples_keeps_its_own_selection(tmp_path):
@@ -686,6 +711,9 @@ async def test_quick_public_replacements_keep_raw_and_only_start_latest(tg, stub
         await waiting.wait()
         await second
         assert model.await_count == 2 and len(delays) == 2
+        # Обе реплики, попавшие в очередь, уже получили свою находку.
+        assert len([m for m in tg.calls if m.disable_notification is True]) == 3
+        assert tg.calls[-1].disable_notification is True
         with userctx.user_scope(guest):
             rows = session_log.iter_events()
             assert len(rows) == 4
@@ -695,6 +723,86 @@ async def test_quick_public_replacements_keep_raw_and_only_start_latest(tg, stub
         release.set()
         await third
     assert json.loads(model.await_args.args[1][1]["content"])["message"] == "Третья"
+    deleted = [c.args[1].message_id for c in tg.bot.session.await_args_list if isinstance(c.args[1], DeleteMessage)]
+    assert deleted == [1001, 1003, 1004]
+    assert len(tg.calls) == 5
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ready", [False, True])
+async def test_first_finding_rate_limit_retries_only_while_generating(tg, stub_completion, ready):
+    attempts = []
+    shown = asyncio.Event()
+
+    async def transport(bot, method, **kwargs):
+        if isinstance(method, SendMessage) and method.disable_notification is True:
+            attempts.append(method.text)
+            if len(attempts) == 1:
+                raise TelegramRetryAfter(method=method, message="flood", retry_after=60 if ready else 1)
+            shown.set()
+        return await tg.transport(bot, method, **kwargs)
+
+    async def answer(task, messages, **kwargs):
+        if task == apples.CHOOSE_TASK:
+            if not ready:
+                await shown.wait()
+            return CHOSEN
+        return REACTION
+
+    tg.bot.session.side_effect = transport
+    stub_completion(answer)
+    async with asyncio.timeout(4):
+        await tg.feed("Письмо")
+    assert len(attempts) == (1 if ready else 2)
+    assert len(set(attempts)) == 1
+    assert [m.text for m in tg.calls] == ([] if ready else [attempts[0]]) + [REACTION["text"]]
+    assert request_runtime.bot_state(request_runtime.load_state(), tg.bot.id)["waiting"] is None
+    assert [e["text"] for e in session_log.iter_events()] == ["Письмо", REACTION["text"]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("edit_error", [None, "message to edit not found", "message can't be edited"])
+async def test_new_finding_after_failed_cleanup(tg, stub_completion, edit_error):
+    failures = [True, True]
+    edits = []
+
+    async def transport(bot, method, **kwargs):
+        if isinstance(method, DeleteMessage) and failures:
+            failures.pop()
+            raise TelegramBadRequest(method=method, message="cannot delete")
+        if isinstance(method, EditMessageText):
+            edits.append(method)
+            if edit_error:
+                raise TelegramBadRequest(method=method, message=edit_error)
+        return await tg.transport(bot, method, **kwargs)
+
+    tg.bot.session.side_effect = transport
+    stub_completion(AsyncMock(side_effect=[CHOSEN, REACTION, {"items": []}, CHOSEN, REACTION]))
+    await tg.feed("Первая")
+    await tg.feed("Вторая")
+    assert len(edits) == 1 and edits[0].message_id == 1001 and edits[0].chat_id == tg.uid
+    assert edits[0].text != tg.calls[0].text
+    shown = [m.text for m in tg.calls if m.disable_notification is True]
+    assert shown == [tg.calls[0].text] + ([edits[0].text] if edit_error else [])
+    assert [m.text for m in tg.calls if m.disable_notification is not True] == [REACTION["text"]] * 2
+    assert request_runtime.bot_state(request_runtime.load_state(), tg.bot.id)["waiting"] is None
+
+
+@pytest.mark.asyncio
+async def test_lost_response_to_first_finding_does_not_duplicate_or_block_reply(tg, stub_completion):
+    attempts = []
+
+    async def transport(bot, method, **kwargs):
+        if isinstance(method, SendMessage) and method.disable_notification is True:
+            attempts.append(method)
+            raise TimeoutError
+        return await tg.transport(bot, method, **kwargs)
+
+    tg.bot.session.side_effect = transport
+    stub_completion(AsyncMock(side_effect=[CHOSEN, REACTION]))
+    await tg.feed("Письмо")
+    assert len(attempts) == 1
+    assert [m.text for m in tg.calls] == [REACTION["text"]]
 
 
 @pytest.mark.asyncio
@@ -963,7 +1071,10 @@ async def test_owner_dialogue_stale_buttons_and_history(tg, stub_completion, wea
         await tg.feed(button, tap=mid, uid=tg.uid + 1)
         await tg.feed(button, tap=mid)
     assert session_log.iter_events() == events and len(steps) == 1
+    before = tg.bot.session.await_count
     await tg.feed("Вторая")
+    first = tg.bot.session.await_args_list[before].args[1]
+    assert isinstance(first, SendMessage) and first.disable_notification is True
     assert steps == [("lisa_dialogue", {"message": "Первая", "day_part": "утро", "time": {"hour": 7}}),
                      ("lisa_dialogue", {"message": "Вторая", "day_part": "утро", "time": {"hour": 7}, "history": [
                          {"role": "user", "text": "Первая"}, {"role": "assistant", "text": REACTION["text"]},
@@ -1136,7 +1247,7 @@ async def test_stale_menu_removed_commands_and_location(tg, stub_completion, wea
     await tg.feed("liza:all", tap=current)
     for command in ("/mylouvre", "/telo", "/whereismylouvre"):
         await tg.feed(command)
-        assert tg.calls[-1].text == "Доступны /liza, /poem, /ask, /pebble."
+        assert tg.calls[-1].text == "Доступны /liza, /poem, /ask, /pebble, /send, /admin."
     await tg.feed({"location": {"latitude": -33.44567, "longitude": 42.123456}})
     assert tg.calls[-1].text == "Я принимаю только текст."
     model.assert_not_called()

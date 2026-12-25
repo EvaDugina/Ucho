@@ -128,7 +128,7 @@ class Experiment:
         step = self.turn["steps"][-1]
         # Дневник и промежуточные разборы не дублируем в технической трассировке.
         step.update(status="готово", result="Данные дневника скрыты." if self.mirror else data)
-        if task in {apples.CHOOSE_TASK, "lisa_memory"}:
+        if task in {apples.CHOOSE_TASK, "lisa_memory", "group_choice"}:
             self.chat.changed(self.turn)
             return
         if self.apple_mode or task in {"ask", "reaction"}:
@@ -154,7 +154,7 @@ class Experiment:
         request_runtime.check()
         if self.unavailable:
             raise self.unavailable
-        auxiliary = task in {apples.CHOOSE_TASK, "lisa_memory"}
+        auxiliary = task in {apples.CHOOSE_TASK, "lisa_memory", "group_choice"}
         mode = task if auxiliary else self.apple_mode or task
         temperature = default_temperature if auxiliary else self.edition.temperature(mode, self.voice, default_temperature)
         # Группа отправляет только подтверждённое целое сообщение, без личного снимка Arena.
@@ -187,6 +187,7 @@ class Experiment:
         system = messages[0]["content"]
         step = {
             "label": ("Выбор настроения" if task == apples.CHOOSE_TASK else
+                      "Выбор адресата" if task == "group_choice" else
                       "Память разговора" if task == "lisa_memory" else
                       "Разговор с Лизой" if task == "lisa_dialogue" else apples.STEPS[mode][0] if self.apple_mode
                       else PRIVATE_STEPS[task] if task in PRIVATE_STEPS else STEPS[task][0]),
@@ -201,6 +202,8 @@ class Experiment:
             step["sections"] = self.apple_sections
             if task == "lisa_memory":
                 step["promptPath"] = apples.MEMORY
+            elif task == "group_choice":
+                step["promptPath"] = apples.GROUP_CHOICE
             elif task == apples.CHOOSE_TASK:
                 step["promptPath"] = apples.CHOOSER if "Режим" in self.apple_sections else apples.DIALOGUE_CHOOSER
             elif task == "lisa_dialogue":

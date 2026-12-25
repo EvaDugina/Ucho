@@ -69,10 +69,41 @@ class Room:
     missing_ids: int = 0
     last_failure: dict = field(default_factory=dict)
     retry_at: int = 0
+    presence: str = "active"
+    revision: int = 0
+    # Пауза навсегда отзывает разрешение на старые публикации.
+    publication_epoch: str = ""
+    # Смена прав сбрасывает активность, но не является выходом Лизы в беседу.
+    last_lisa: int | None = None
+
+    @property
+    def available(self):
+        return self.stage == "active" and self.presence != "paused"
+
+    def change_presence(self, mode, now):
+        if mode not in {"active", "quiet", "paused"}:
+            raise ValueError("Неизвестный режим присутствия")
+        self.revision += 1
+        self.presence = mode
+        self.reset = self.seq
+        self.clear_activity()
+        self.last_at = max(now, self.last_at)
+        self.next_sunday = sunday(now + 1) if self.admin else 0
+        if mode == "paused":
+            self.publication_epoch = ""
+            self.replies.clear()
+            self.retry_at = 0
 
     def know(self, uid):
         if uid not in self.known:
             self.known.append(uid)
+
+    def rename(self, title):
+        if not title or self.title == title:
+            return False
+        self.title = title
+        self.revision += 1
+        return True
 
     def needs_button(self):
         return any(str(uid) not in self.grants for uid in self.known)
@@ -107,6 +138,7 @@ class Room:
         if enabled == self.admin:
             return
         self.admin = enabled
+        self.revision += 1
         self.reset = self.seq
         self.clear_activity()
         self.last_at = max(at, self.last_at)
@@ -134,7 +166,7 @@ class Room:
             self.window = []
 
     def due(self, now):
-        if self.stage != "active" or not self.admin or self.replies or now < self.last_at + QUIET:
+        if self.presence != "active" or self.stage != "active" or not self.admin or self.replies or now < self.last_at + QUIET:
             return None
         if self.automatic.get("resumed"):
             return self.automatic["kind"]
@@ -159,7 +191,7 @@ class Room:
         """Применение уже записанного текста одинаково в обработчике и после сбоя."""
         mid = row["ids"][0]
         self.seq = row["seq"]
-        if self.admin:
+        if self.admin and self.presence == "active":
             self.activity(row["uid"], row["at"])
         if row["kind"] == "direct":
             self.replies.append(dict(kind="reply", mid=mid, seq=self.seq, uid=row["uid"],

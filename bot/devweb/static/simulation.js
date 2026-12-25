@@ -113,7 +113,10 @@ export function groupChat(chat, thread, scrollEnd) {
       if (!state.burst) clock.append(eligible >= 2 ? control("Добавить 12 пробных реплик","sample",{},"link") :
         note("Для примера беседы дай согласие от имени двух участников."));
     }
-    panel.append(clock);
+    panel.append(clock, group("sim-section",el("h3","","Выбор адресата"),
+      note("Лиза выберет реплику для ответа. В группе ничего не появится."),
+      line(control("Вопрос","choose",{mode:"question"}),control("Стихи","choose",{mode:"poem"}))));
+    if (state.edition_note) panel.append(note("Последняя проба. " + state.edition_note));
     if (state.trace.length) panel.append(button("Инспектор · последний запрос",()=>{
       modal("Групповой запрос", note("Только для разработчика. Трасса исчезнет после перезапуска или отзыва согласия."),
         ...state.trace.map(step=>details(step.label+" · "+step.status,pre(step))));

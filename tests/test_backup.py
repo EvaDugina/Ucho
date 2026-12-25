@@ -143,6 +143,7 @@ def test_mislabeled_or_damaged_snapshot_is_ignored_by_rotation(tmp_path):
     (broken / "data/log").write_text("oops")
     assert backup.prune_backups(copies, keep=1) == 0
     assert backup.verify_backup(valid)
+    assert backup.last_verified[copies] == datetime(2026, 9, 1, tzinfo=timezone.utc).timestamp()
 
 
 def test_failed_verification_before_publication_preserves_previous(tmp_path, monkeypatch):

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram import Bot, Dispatcher
-from aiogram.types import Message, Update
+from aiogram.types import InlineKeyboardMarkup, Message, Update
 
 from bot import backup, config, llm, scheduler
 from bot.groups import voice
@@ -48,6 +48,8 @@ class Rig:
         self.bot.answer_callback_query = AsyncMock(return_value=True)
         self.bot.leave_chat = AsyncMock(return_value=True)
         self.bot.get_chat_member = AsyncMock(side_effect=self.member)
+        self.bot.get_chat = AsyncMock(side_effect=lambda chat: SimpleNamespace(
+            title=channel(chat)["title"], permissions=SimpleNamespace(can_send_messages=True)))
         self.status = {}
         self.sent = []
         self.fail = False
@@ -77,8 +79,10 @@ class Rig:
 
     def send(self, chat_id, text, **kw):
         self.n += 1
-        row = dict(chat=channel(chat_id), message_id=self.n, date=self.now,
-                   text=text, reply_markup=kw.get("reply_markup"), from_user=user(1))
+        # ForceReply не входит в возвращаемое Telegram сообщение.
+        row = dict(chat=channel(chat_id), message_id=self.n, date=self.now, text=text, from_user=user(1))
+        if isinstance(kw.get("reply_markup"), InlineKeyboardMarkup):
+            row["reply_markup"] = kw["reply_markup"]
         msg = Message.model_validate(row).as_(self.bot)
         self.sent.append((msg, kw))
         if chat_id < 0 and self.fail:
@@ -137,6 +141,10 @@ class Rig:
 
 @pytest.fixture
 def rig(tmp_path, monkeypatch):
+    return make_rig(tmp_path, monkeypatch)
+
+
+def make_rig(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "LLM_COOLDOWN_SEC", 0)
     monkeypatch.setattr(config, "OWNER_TELEGRAM_ID", OWNER)
     monkeypatch.setattr(config, "GROUP_JOBS_ENABLED", True)

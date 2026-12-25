@@ -109,36 +109,41 @@ async def notify_delivery(bot, store, room):
         store.save(room)
 
 
+async def tracked_part(bot, room, job, part, now, persist, **options):
+    """Незакрытая попытка на диске означает неизвестный результат, даже после остановки."""
+    job.update(sending=True, attempt_at=now, attempt_mid=room.last_mid, attempt_seq=room.seq)
+    try:
+        persist()
+    except Exception:
+        job["sending"] = False
+        raise
+    try:
+        sent = await send_group_part(bot, room.chat, part, **options)
+    except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+        job["sending"] = False
+        persist()
+        raise
+    job.setdefault("ids", []).append(sent.message_id)
+    job.update(sending=False, at=int(sent.date.timestamp()))
+    persist()
+
+
 async def send_job(bot, store, room, job, text, now):
     parts = split_for_telegram(text)
-    ids = job.setdefault("ids", [])
     for part in parts[progress(job):]:
         keyboard = None
         if job["kind"] == "sunday" and room.needs_button() and progress(job) + 1 == len(parts):
             keyboard = help_button(room, (await bot.me()).username)
-        job.update(sending=True, attempt_at=now, attempt_mid=room.last_mid)
         try:
-            store.save(room)
-        except Exception:
-            # Сетевого вызова ещё не было.
-            job["sending"] = False
-            raise
-        try:
-            sent = await send_group_part(bot, room.chat, part, parent=job.get("mid", 0),
-                                         thread=job.get("thread", 0), keyboard=keyboard)
-        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
-            job["sending"] = False
-            store.save(room)
-            raise
+            await tracked_part(bot, room, job, part, now, lambda: store.save(room),
+                               parent=job.get("mid", 0), thread=job.get("thread", 0), keyboard=keyboard)
         except BaseException:
             # Включая отмену при остановке процесса. Повтор без проверки может
             # продублировать уже принятую Telegram часть.
-            room.hold_delivery(job, now)
-            store.save(room)
+            if job.get("sending"):
+                room.hold_delivery(job, now)
+                store.save(room)
             raise
-        ids.append(sent.message_id)
-        job.update(sending=False, at=int(sent.date.timestamp()))
-        store.save(room)
     confirm_job(store, room, job, now)
 
 
@@ -146,10 +151,12 @@ def resolve_job(store, room, nonce, seen, now):
     job = room.unconfirmed[nonce]
     complete = seen and progress(job) + 1 == len(split_for_telegram(job["text"]))
     if not complete and job["kind"] != "reply" and (
-        not room.admin or room.automatic or room.replies or room.seq != job["seq"]
+        room.presence != "active" or not room.admin or room.automatic or room.replies or room.seq != job["seq"]
         or room.last_mid != job.get("attempt_mid")
     ):
         # За время ручной проверки беседа могла возобновиться.
+        return False
+    if not complete and not room.available:
         return False
     if seen:
         job["at"] = job.get("attempt_at", now)
@@ -172,6 +179,6 @@ def confirm_job(store, room, job, now):
     at = job.get("at", now)
     store.append(room, uid=0, at=at, ids=job.get("ids", []), text=job["text"], kind=job["kind"],
                  mask=job.get("mask"), parent=job.get("mid", 0), thread=job.get("thread", 0),
-                 missing=job.get("manual_parts"))
+                 missing=job.get("manual_parts"), boundary=job.get("attempt_seq"))
     if at >= room.last_at and room.last_mid == job.get("attempt_mid", room.last_mid):
         room.appearance(at)

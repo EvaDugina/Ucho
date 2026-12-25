@@ -43,6 +43,7 @@ from .config import (
 from .errors import LLMError, LLMFormatError
 from .llm_schema import SCHEMAS, Completion
 from .model_context import read_prompt as _read_prompt
+from .owner import health
 from .voice import MaskProposal
 
 log = logging.getLogger(__name__)
@@ -252,7 +253,7 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
     route = {"diary-mirror": "mirror", "diary-week": "mirror", "miniature": "margins",
              "lisa_entry": "margins", "lisa_poem": "margins", "lisa_reaction": "reaction",
              "lisa_dialogue": "reaction", "lisa_question": "reaction",
-             "lisa_memory": "about", "lisa_choose": "select_mask"}.get(task, task)
+             "lisa_memory": "about", "lisa_choose": "select_mask", "group_choice": "select_mask"}.get(task, task)
     models = _models_for(route)
     for model in models:
         request_runtime.check()
@@ -264,7 +265,11 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
                 messages=messages,
                 temperature=temperature,
             )
+        except asyncio.CancelledError:
+            health.record(model, cancelled=True)
+            raise
         except Exception as exc:
+            health.record(model, failure=True)
             request_runtime.check()
             if _is_billing_error(exc):
                 billing_models.add(model)
@@ -272,6 +277,7 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
                 retryable = True
             errors.append(f"{model}: {type(exc).__name__} HTTP {getattr(exc, 'status_code', '-')}")
             continue
+        health.record(model, response)
         request_runtime.check()
         await _clear_billing_outage(model)
         return Completion.from_response(response, model)
@@ -307,6 +313,8 @@ async def generate_json(task: str, messages: list[dict], temperature: float, *, 
                     task, reply.model, reply.request_id or "-", page or "-", attempt, cause)
         if active:
             active.format_error(retry=attempt == 1)
+        else:
+            health.record(reply.model, malformed=True)
         if attempt == 2:
             raise LLMFormatError(task)
         if cause == "lisa_too_long":

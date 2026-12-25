@@ -156,11 +156,21 @@ def test_archive_contents():
         for finding in group:
             lines = finding.text.split("\n")
             assert len(lines) == 2 and all(line.strip() for line in lines)
+            assert lines[0].startswith("C:\\ЛИЗА\\")
+            assert lines[0].endswith("\\") and "." not in lines[0]
             assert ".bmp" not in finding.text
     catalog = {finding.text for finding in groups["common"]}
     assert "C:\\ЛИЗА\\ПРИЛИЧИЯ\\\nПапка пуста." in catalog
-    assert "не_люблю_его.txt\nне_люблю_его (38).txt" in catalog
-    assert "гордость.exe\nИспользуется другой программой." in catalog
+    assert "C:\\ЛИЗА\\ЛИЧНОЕ\\\nне_люблю_его (38).txt" in catalog
+    assert "C:\\ЛИЗА\\ГОРДОСТЬ\\\nИспользуется другой программой." in catalog
+    assert "C:\\ЛИЗА\\РОСКОШЬ\\\nустать_от_ходьбы.txt" in catalog
+    assert "C:\\ЛИЗА\\ПРОИСШЕСТВИЯ\\\nсела_муха.txt" in catalog
+    system = {f.text for f in groups["common"] if f.kind == "system"}
+    assert "C:\\ЛИЗА\\СКРОМНОСТЬ\\\nФайл не найден." in system
+    assert "C:\\ЛИЗА\\ЗАВИСТЬ\\\nЗапущено 14 экземпляров." in system
+    assert "C:\\ЛИЗА\\ПЛАН ПОБЕГА\\\nСначала снять туфли." in system
+    assert "C:\\ЛИЗА\\МОЛЧАТЬ\\\nОшибка при запуске." in system
+    assert "C:\\ЛИЗА\\ДОМ\\мама поёт\\\nОбрезать смех в конце?" in system
 
 
 @pytest.mark.parametrize("mode", ["common", "reaction", "free", "weather", "poem"])
@@ -202,23 +212,26 @@ def test_private_telegram_terminal_for_every_finding():
 
 
 def test_finding_terminal_only_in_private_chat_and_unicode_offsets():
-    finding = waiting_messages.Finding("system", "C:\\ЛИЗА\\САД\\🍎.jpg\nНет доступа.")
+    finding = waiting_messages.Finding("system", "C:\\ЛИЗА\\САД\\🍎\\\nНет доступа.")
     text, (block,) = finding.render(42)
-    assert text == "C:\\ЛИЗА\\САД\\🍎.jpg\n> Нет доступа. ▌"
-    assert (block.type, block.offset, block.length) == ("pre", 0, 35)
+    assert text == "C:\\ЛИЗА\\САД\\🍎\\\n> Нет доступа. ▌"
+    assert (block.type, block.offset, block.length) == ("pre", 0, 32)
     text, (code, italic) = finding.render(-100123)
     assert text == finding.text
-    assert (code.type, code.offset, code.length) == ("code", 0, 18)
-    assert (italic.type, italic.offset, italic.length) == ("italic", 19, 12)
-    files = waiting_messages.Finding("files", "C:\\ЛИЗА\\САД\\я.txt\nя (2).txt")
+    assert (code.type, code.offset, code.length) == ("code", 0, 15)
+    assert (italic.type, italic.offset, italic.length) == ("italic", 16, 12)
+    files = waiting_messages.Finding("files", "C:\\ЛИЗА\\САД\\\nяблоко.jpg")
     text, entities = files.render(-10)
     assert text == files.text
     assert [e.type for e in entities] == ["code", "code"]
 
 
 @pytest.mark.parametrize("text", [
-    "я.txt", "я.txt\n\n   ты.txt", "я.txt\n│\nты.txt",
-    "я.bmp\nты.jpg", "я.txt\n ", "я.jpg\nты.sys",
+    "C:\\ЛИЗА\\САД\\", "C:\\ЛИЗА\\САД\\\n\n   ты.txt", "C:\\ЛИЗА\\САД\\\n│\nты.txt",
+    "C:\\ЛИЗА\\САД\\\nя.bmp", "C:\\ЛИЗА\\САД\\\n ", "C:\\ЛИЗА\\САД\\\nты.sys",
+    "C:\\ЛИЗА\\САД\nяблоко.jpg", "C:\\ЛИЗА\\САД\\яблоко.jpg\nНет доступа.",
+    "C:\\ЛИЗА\\НОЧЬ\\сбежать.exe\\\nСначала снять туфли.", "C:\\ЛИЗА\\\\\nяблоко.jpg",
+    "я.txt\nя (2).txt", "молчать.exe\nОшибка при запуске.", "ЛИЗА\\САД\\\nяблоко.jpg",
 ])
 def test_invalid_finding_is_rejected(text):
     with pytest.raises(ValueError):
@@ -329,6 +342,39 @@ async def test_location_is_rejected_even_with_previous_selection_window(rig, cap
     assert path.read_text() == "старый файл" and not session_log.iter_events()
     assert all(str(value) not in caplog.text + str(request_runtime.load_state()) for value in point.values())
     weather_http.get.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_management_leaves_running_private_request_alone(rig, monkeypatch, tmp_path):
+    from bot.groups.runtime import Runtime
+    from bot.groups.store import Store
+    from bot.owner.router import make_router
+
+    monkeypatch.setattr(config, "OWNER_TELEGRAM_ID", rig.uid)
+    runtime = Runtime(rig.bot, store=Store(1, root=tmp_path / "data", keys=tmp_path / "keys"))
+    runtime.replaying = False
+    dp = Dispatcher()
+    dp.include_router(make_router(rig.bot, runtime))
+    started, release = asyncio.Event(), asyncio.Event()
+
+    async def answer():
+        started.set()
+        await release.wait()
+
+    pending = asyncio.create_task(request_runtime.run(rig.bot, rig.uid, "private", answer))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        state = request_runtime.load_state()
+        for mid, command in enumerate(("/admin", "/send"), 20):
+            await dp.feed_update(rig.bot, Update.model_validate({"update_id": mid, "message": {
+                "message_id": mid, "date": 1, "text": command, "chat": {"id": rig.uid, "type": "private"},
+                "from": {"id": rig.uid, "first_name": "Владелец", "is_bot": False},
+            }}))
+        assert not pending.done() and request_runtime.load_state() == state
+        assert sum(isinstance(m, SendMessage) for m in rig.calls) == 2
+    finally:
+        release.set()
+        await pending
 
 
 @pytest.mark.asyncio

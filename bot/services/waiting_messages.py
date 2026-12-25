@@ -55,6 +55,8 @@ def _validate(text: str) -> None:
     lines = text.split("\n")
     if len(lines) != 2 or not all(line.strip() for line in lines):
         raise ValueError("Нужны две непустые строки")
+    if not re.fullmatch(r"C:\\ЛИЗА\\(?:[^.\\/\s][^.\\/]*\\)+", lines[0]):
+        raise ValueError("На первой строке нужен только путь к папке внутри C:\\ЛИЗА\\ с завершающим слешем")
     if set(re.findall(r"\.([a-zA-Z0-9]+)\b", text)) - EXTENSIONS:
         raise ValueError("Незнакомое расширение файла")
 
@@ -149,53 +151,83 @@ class WaitingMessage:
     async def start(self) -> None:
         r = self.request
         try:
-            if not await cleanup(r.bot, r.uid):
-                return
+            await cleanup(r.bot, r.uid)
             request_runtime.check()
             finding = next_finding(r.bot_id, r.uid, self.mode)
+            try:
+                await self._first(finding)
+            except TelegramRetryAfter as exc:
+                # Пауза Telegram не должна задерживать генерацию и готовый ответ.
+                self.task = asyncio.create_task(self._animate(finding, exc.retry_after))
+                return
+            request_runtime.check()
+            self.task = asyncio.create_task(self._animate())
+        except Exception:
+            log.warning("waiting message unavailable uid=%s", r.uid, exc_info=True)
+
+    async def _edit(self, message_id: int, finding: Finding) -> None:
+        r = self.request
+        text, entities = finding.render(r.uid)
+        async with asyncio.timeout(API_TIMEOUT):
+            await r.bot.edit_message_text(
+                text=text, entities=entities, chat_id=r.uid,
+                message_id=message_id, parse_mode=None,
+            )
+
+    async def _first(self, finding: Finding) -> None:
+        r = self.request
+        old = request_runtime.bot_state(request_runtime.load_state(), r.bot_id).get("waiting")
+        if old:
+            # Не удалось удалить прежнюю находку. Обновляем её на месте,
+            # чтобы в чате не копились служебные сообщения.
+            if old["chat_id"] != r.uid:
+                raise ValueError("Чат находки не совпадает с текущим")
+            try:
+                await self._edit(old["message_id"], finding)
+            except TelegramBadRequest as exc:
+                reason = str(exc).lower()
+                if "message to edit not found" not in reason and "message can't be edited" not in reason:
+                    raise
+            else:
+                self.message_id = old["message_id"]
+        if self.message_id is None:
             text, entities = finding.render(r.uid)
             async with asyncio.timeout(API_TIMEOUT):
                 sent = await r.bot.send_message(
                     r.uid, text, entities=entities, disable_notification=True, parse_mode=None,
                 )
             self.message_id = sent.message_id
+        try:
             state = request_runtime.load_state()
             request_runtime.bot_state(state, r.bot_id)["waiting"] = {
                 "request_id": r.id, "chat_id": r.uid, "message_id": self.message_id,
             }
             request_runtime.save_state(state)
-            request_runtime.check()
-            self.task = asyncio.create_task(self._animate())
         except Exception:
-            log.warning("waiting message unavailable uid=%s", r.uid, exc_info=True)
             # Telegram мог ответить успешно, а запись служебного ID — отказать.
             # Пока ID есть в памяти, удаляем сообщение без зависимости от диска.
-            if self.message_id is not None:
-                with suppress(Exception):
-                    async with asyncio.timeout(API_TIMEOUT):
-                        await r.bot.delete_message(chat_id=r.uid, message_id=self.message_id)
+            with suppress(Exception):
+                async with asyncio.timeout(API_TIMEOUT):
+                    await r.bot.delete_message(chat_id=r.uid, message_id=self.message_id)
+            raise
 
-    async def _animate(self) -> None:
+    async def _animate(self, pending: Finding | None = None, delay: float | None = None) -> None:
         r = self.request
-        pending = None
         while True:
-            if pending is None:
-                await asyncio.sleep(next_delay())
+            await asyncio.sleep(next_delay() if delay is None else delay)
             request_runtime.check()
             pending = pending or next_finding(r.bot_id, r.uid, self.mode)
             try:
-                text, entities = pending.render(r.uid)
-                async with asyncio.timeout(API_TIMEOUT):
-                    await r.bot.edit_message_text(
-                        text=text, entities=entities, chat_id=r.uid,
-                        message_id=self.message_id, parse_mode=None,
-                    )
-                pending = None
+                if self.message_id is None:
+                    await self._first(pending)
+                else:
+                    await self._edit(self.message_id, pending)
+                pending = delay = None
             except TelegramRetryAfter as exc:
                 # Повторяем отклонённую находку, не расходуя остаток колоды.
-                await asyncio.sleep(exc.retry_after)
+                delay = exc.retry_after
             except Exception:
-                log.warning("waiting message editing stopped uid=%s", r.uid, exc_info=True)
+                log.warning("waiting message updates stopped uid=%s", r.uid, exc_info=True)
                 return
 
     async def stop(self) -> None:

@@ -13,6 +13,19 @@ from bot.services import deletion_service, diary_delivery, session_messages
 VOICE = {"mask": "lunar", "reason": "keep", "replies": 1}
 
 
+@pytest.mark.asyncio
+async def test_poem_in_topic_requires_the_exact_reply():
+    bot = SimpleNamespace(send_message=AsyncMock())
+    text = "  🎈\n      полетел"
+    await session_messages.send_group_part(bot, -123, text, parent=45, thread=23, poem=True)
+    args = bot.send_message.await_args
+    assert args.args == (-123, text) and args.kwargs["message_thread_id"] == 23
+    reply = args.kwargs["reply_parameters"]
+    assert reply.message_id == 45 and reply.allow_sending_without_reply is False
+    entity, = args.kwargs["entities"]
+    assert entity.type == "pre" and entity.length == len(text) + 1
+
+
 def test_split_keeps_paragraphs_and_trailing_newline():
     first = "я" * 3550 + "\n"
     assert session_messages.split_for_telegram(first + "б" * 500) == [first, "б" * 500]

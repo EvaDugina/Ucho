@@ -43,7 +43,7 @@ class Runtime:
     def room_for(self, invite):
         return next((r for r in self.rooms.values() if r.invite == invite), None)
 
-    async def check(self, room):
+    async def check(self, room, *, writing=False):
         status = await self.bot.get_chat_member(room.chat, self.bot.id)
         if not delivery.member(status):
             self.close(room)
@@ -52,11 +52,21 @@ class Runtime:
         if admin != room.admin:
             room.set_admin(admin, self.now())
             self.store.save(room)
-        return True
+        if not writing:
+            return True
+        chat = await self.bot.get_chat(room.chat)
+        if room.rename(chat.title):
+            self.store.save(room)
+        if status.status in {"administrator", "creator"}:
+            return True
+        # У обычного участника ограничения заданы на уровне самой беседы.
+        permissions = chat.permissions if status.status == "member" else status
+        return getattr(permissions, "can_send_messages", None) is True
 
     def close(self, room):
         self.interrupt(room)
         room.stage = "left"
+        room.publication_epoch = ""
         room.replies.clear()
         room.unconfirmed.clear()
         room.set_admin(False, self.now())
@@ -149,6 +159,8 @@ class Runtime:
                 return
             if not room.replies and room.unconfirmed:
                 await delivery.notify_delivery(self.bot, self.store, room)
+            if not room.available:
+                return
             if room.replies:
                 job = room.replies[0]
             elif self.jobs_enabled and (kind := room.due(self.now())):
@@ -166,7 +178,7 @@ class Runtime:
                 return
 
         def valid():
-            if self.rooms.get(chat) is not room or room.stage != "active":
+            if self.rooms.get(chat) is not room or not room.available:
                 return False
             if job["kind"] == "reply":
                 return bool(room.replies) and room.replies[0] is job
@@ -239,6 +251,7 @@ class Runtime:
                 self.rooms[chat] = room
             room.member_update = update_id
             room.member_at = at
+            room.rename(change.chat.title)
             room.set_admin(change.new_chat_member.status == "administrator", at)
             if not room.admin:
                 self.interrupt(room, automatic_only=True)

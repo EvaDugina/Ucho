@@ -23,6 +23,8 @@ def test_exact_command_list_and_removed_handlers_absent():
         "poem",
         "ask",
         "pebble",
+        "send",
+        "admin",
     ]
     for name in (
         "cmd_about",

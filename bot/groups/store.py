@@ -37,6 +37,9 @@ def _seal(key, obj):
 
 
 class Store:
+    on_revoke = None
+    publication_pending = None
+
     def __init__(self, bot_id, *, root=None, keys=None):
         vault = Path(root or userctx.system_root()).resolve()
         keys = Path(keys or config.GROUP_KEYS_PATH).resolve()
@@ -57,6 +60,11 @@ class Store:
             return False
         return self.service.contains(self._service_id(self.service_key.read_bytes(), uid, mid))
 
+    def remember_service(self, uid, mid):
+        if not self.service_key.exists() and not self.service.path.exists():
+            _write(self.service_key, os.urandom(32))
+        self.service.add([self._service_id(self.service_key.read_bytes(), uid, mid)])
+
     def _dir(self, chat):
         folder = self.root / str(int(chat))
         if folder.is_symlink() or self.root.is_symlink() or self.root.parent.is_symlink():
@@ -74,6 +82,16 @@ class Store:
             raise ValueError("Недопустимое расположение журнала")
         return folder
 
+    def _permit(self, room):
+        return self._key(room.chat).with_name("publication.epoch")
+
+    def permits(self, room):
+        try:
+            return bool(room.publication_epoch and self._permit(room).read_text("ascii")
+                        == room.invite + ":" + room.publication_epoch)
+        except OSError:
+            return False
+
     def save(self, room):
         path = self._dir(room.chat) / "state.bin"
         if room.service:
@@ -86,6 +104,12 @@ class Store:
         key = self._key(room.chat)
         if not key.exists() and not path.exists():
             _write(key, Fernet.generate_key())
+        if not room.publication_epoch:
+            # Выход, новое приглашение и пауза отзывают старые рассылки даже
+            # при восстановлении state.bin вместе с самим предпросмотром.
+            epoch = token()
+            _write(self._permit(room), f"{room.invite}:{epoch}".encode())
+            room.publication_epoch = epoch
         _write(path, _seal(key.read_bytes(), asdict(room)))
 
     def chats(self):
@@ -99,6 +123,16 @@ class Store:
         room = Room(**json.loads(Fernet(key).decrypt(path.read_bytes())))
         if room.chat != chat:
             raise ValueError("Чужая беседа")
+        if not room.publication_epoch and not self._permit(room).exists():
+            self.save(room)  # Первое открытие старого архива с прежними согласиями.
+        elif not self.permits(room):
+            # Не перезаписываем более новое разрешение из откатившегося снимка.
+            # Собственные согласия по-прежнему можно отозвать через g_mine.
+            room.publication_epoch = "expired"
+            room.stage = "left"
+            room.replies.clear()
+            room.automatic.clear()
+            room.panels.clear()
         if room.service:
             self.save(room)
         # Процесс мог оборваться прямо в sendMessage. Сохраняем неопределённость
@@ -115,7 +149,17 @@ class Store:
         # счётчиков. Исходящая доставка восстанавливается по подтверждённым ID.
         for raw in self._raw(room).glob(f"{room.seq + 1:016d}.*.bin"):
             tag = raw.name.split(".")[1]
-            if tag == "room" or tag not in room.grants.values():
+            if tag == "room":
+                row = json.loads(Fernet(key).decrypt(raw.read_bytes()))
+                if row.get("publication") and row["invite"] == room.invite:
+                    room.seq, room.last_lisa = row["seq"], row["boundary"]
+                    room.missing_ids += len(row.get("missing", []))
+                    if row["at"] >= room.last_at and row["boundary"] == room.seq - 1:
+                        room.appearance(row["at"])
+                    self.save(room)
+                    break
+                continue
+            if tag not in room.grants.values():
                 continue
             row = json.loads(Fernet(self._key(chat, tag).read_bytes()).decrypt(raw.read_bytes()))
             if row["invite"] == room.invite and room.grants.get(str(row["uid"])) == tag:
@@ -148,6 +192,8 @@ class Store:
         for path in self._raw(room).glob(f"*.{tag}.bin"):
             path.unlink()
         del room.grants[str(uid)]
+        if self.on_revoke:
+            self.on_revoke(room.chat, tag)
         room.panels.pop(str(uid), None)
         room.clear_activity()
         room.unconfirmed.clear()
@@ -161,18 +207,24 @@ class Store:
                     room.activity(row["uid"], row["at"])
         self.save(room)
 
-    def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None, missing=None):
+    def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None,
+               missing=None, boundary=None, publication=None):
         tag = room.grants[str(uid)] if uid else "room"
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
                    thread=thread, kind=kind, mask=mask, invite=room.invite)
         if missing:
             row["missing"] = missing
+        if publication:
+            row["publication"] = publication
+        if not uid:
+            row["boundary"] = max(room.last_lisa or 0, room.seq if boundary is None else boundary)
         path = self._raw(room) / f"{seq:016d}.{tag}.bin"
         _write(path, _seal(self._key(room.chat, tag).read_bytes(), row))
         if uid:
             room.accept(row)
         else:
+            room.last_lisa = row["boundary"]
             room.seq = seq
             room.missing_ids += len(missing or [])
 
@@ -203,7 +255,7 @@ class Store:
             _write(path, _seal(self._key(room.chat).read_bytes(), row))
             room.missing_ids -= 1
 
-    def events(self, room, *, after=0, until=None):
+    def events(self, room, *, after=0, until=None, outgoing_only=False):
         """С конца журнала. Не расшифровываем начало для короткого контекста."""
         keys = {}
         for path in sorted(self._raw(room).glob("*.bin"), reverse=True):
@@ -212,6 +264,8 @@ class Store:
             if seq <= after:
                 break
             if seq > room.seq or (until is not None and seq > until):
+                continue
+            if outgoing_only and tag != "room":
                 continue
             if tag not in keys:
                 path_key = self._key(room.chat, tag)

@@ -18,7 +18,7 @@ from . import (
     users,
     vault,
 )
-from .commands import BOT_COMMANDS, PUBLIC_COMMANDS
+from .commands import BOT_COMMANDS, LISA_COMMANDS, PUBLIC_COMMANDS
 from .errors import LLMError
 from .handlers import cmd_pebble, cmd_start
 from .middleware import AccessMiddleware
@@ -175,8 +175,6 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
     uid = userctx.current_uid()
     current = session.get()
     active = model_context.experiment.get()
-    if old_button:
-        await remove_buttons(bot, uid, old_button)
     details = previous["metadata"] if previous else {}
     root = details.get("variant_of", previous["event_id"]) if previous else None
     mode = answer_context.group(mode)
@@ -191,6 +189,8 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
     sources = snapshot["sources"] if snapshot else answer_context.current(bot.id, mode)
     waiting = "reaction" if mode == "question" else mode
     await request_runtime.start_waiting("weather" if mode == "free" and "weather" in sources else waiting)
+    if old_button:
+        await remove_buttons(bot, uid, old_button)
     if snapshot is None:
         snapshot = await answer_context.capture(
             bot.id, mode, sources, event, before=root, reply=details.get("reply", reply), recover=recover,
@@ -404,7 +404,8 @@ async def restore_entry(bot: Bot):
 
 @router.message(F.text.startswith("/"))
 async def unknown(message: Message):
-    commands = BOT_COMMANDS if _can_manage() else PUBLIC_COMMANDS
+    menu = LISA_COMMANDS if model_context.experiment.get() else BOT_COMMANDS
+    commands = menu if _can_manage() else PUBLIC_COMMANDS
     await message.answer("Доступны " + ", ".join(f"/{item.command}" for item in commands) + ".")
 
 
@@ -447,7 +448,9 @@ async def react(message: Message):
         if _can_manage() or (active and not getattr(active.chat, "phone", False)):
             await _write(message.bot, **kwargs)
         else:
-            # prepare уже записал raw. Ожидание можно отменить новой репликой.
+            # После записи raw показываем находку и на время очереди.
+            # Повторный start_waiting в _write оставит её у того же запроса.
+            await request_runtime.start_waiting("reaction")
             async with ratelimit.public(uid=message.chat.id):
                 await _write(message.bot, **kwargs)
 

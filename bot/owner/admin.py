@@ -1,0 +1,128 @@
+"""Карточки групп и очередь решений не содержат текстов переписки."""
+from __future__ import annotations
+
+from ..groups import delivery
+from ..groups.state import token
+from . import compose, health
+from .compose import Unavailable
+
+MODES = {"active": "Активна", "quiet": "Без инициативы", "paused": "На паузе"}
+STAGES = {"pending": "Приглашение", "approved": "Знакомство", "uncertain": "Проверить знакомство",
+          "leaving": "Выходит", "left": "Вышла"}
+
+
+class Admin:
+    def __init__(self, ui, runtime, publisher):
+        self.ui = ui
+        self.runtime = runtime
+        self.publisher = publisher
+
+    def rooms(self):
+        return [r for r in self.runtime.rooms.values() if r.stage != "left"]
+
+    async def home(self):
+        if not self.runtime:
+            await self.ui.post("Работа с беседами отключена в настройках.", ("Состояние бота", self.status))
+            return
+        await self.ui.post(f"Управление Лизой · бесед {len(self.rooms())}",
+                           ("Беседы", self.list_rooms), ("Режимы присутствия", self.list_rooms, True),
+                           ("Требуют решения", self.queue), ("Состояние бота", self.status))
+
+    async def status(self):
+        book = self.publisher.book if self.publisher else None
+        await self.ui.post(health.summary(self.runtime, book), ("Назад", self.home))
+
+    def lookup(self, invite):
+        room = self.runtime.room_for(invite)
+        if not room or room.stage == "left":
+            raise Unavailable("Приглашение больше не действует.")
+        return room
+
+    async def list_rooms(self, modes=False):
+        entries = []
+        for room in self.rooms():
+            if modes and room.stage != "active":
+                continue
+            stage = STAGES.get(room.stage, MODES[room.presence])
+            entries.append((f"{room.title[:30]} · {room.chat} · {stage}", self.card, room.invite))
+        await self.ui.listing("Выбери беседу." if entries else "Бесед пока нет.", entries,
+                              footer=[("Назад", self.home)])
+
+    async def card(self, invite):
+        room = self.lookup(invite)
+        if room.stage != "active":
+            await self.ui.post(f"«{room.title}» · {STAGES[room.stage]}",
+                               ("Требуют решения", self.queue), ("Назад", self.home))
+            return
+        member = await compose.participates(self.runtime, room, self.ui.owner)
+        text = [f"«{room.title}» · {room.chat} · {MODES[room.presence]}",
+                "Лиза · " + ("администратор" if room.admin else "участник"),
+                "Твоё участие " + ("подтверждено" if member else "не подтверждено · без истории и Reply")]
+        if room.last_failure:
+            text.append("Последний сбой · " + room.last_failure["reason"])
+        actions = []
+        if room.available:
+            actions.append(("Отправить сообщение", self.publisher.begin, invite))
+        else:
+            text.append("Приём сообщений и публикации остановлены.")
+        actions.extend((title, self.mode, invite, room.revision, mode)
+                       for mode, title in MODES.items() if mode != room.presence)
+        await self.ui.post("\n".join(text), *actions, ("Покинуть беседу", self.confirm_leave, invite, room.revision),
+                           ("Назад", self.home))
+
+    async def mode(self, invite, revision, mode):
+        room = self.lookup(invite)
+        async with self.runtime.locks[room.chat]:
+            if self.lookup(invite).stage == "active" and room.revision == revision:
+                self.runtime.interrupt(room, automatic_only=mode != "paused")
+                room.change_presence(mode, self.runtime.now())
+                self.runtime.store.save(room)
+        await self.card(invite)
+
+    async def confirm_leave(self, invite, revision):
+        room = self.lookup(invite)
+        if room.stage != "active" or room.revision != revision:
+            return await self.card(invite)
+        await self.ui.post(f"Выйти из беседы «{room.title}» · {room.chat}? Для возврата нужно новое приглашение.",
+                           ("Выйти", self.leave, invite, revision), ("Отмена", self.card, invite))
+
+    async def leave(self, invite, revision):
+        room = self.lookup(invite)
+        async with self.runtime.locks[room.chat]:
+            if self.lookup(invite).stage != "active" or room.revision != revision:
+                return await self.card(invite)
+            self.runtime.interrupt(room)
+            room.stage = "leaving"
+            room.publication_epoch = ""
+            room.revision += 1
+            room.retry_at = 0
+            room.replies.clear()
+            room.clear_activity()
+            self.runtime.store.save(room)
+            self.runtime.enqueue(room)
+        await self.ui.post("Запрошен выход из беседы.", ("Беседы", self.list_rooms))
+
+    async def queue(self):
+        entries = self.publisher.pending()
+        for room in self.rooms():
+            if room.stage in {"pending", "uncertain"}:
+                label = STAGES[room.stage]
+                entries.append((f"{label} · {room.title[:32]} · {room.chat}", self.remind, room.invite, room.attempt))
+            for nonce in room.unconfirmed:
+                entries.append((f"Проверить часть · {room.title[:32]} · {room.chat}", self.remind, room.invite, nonce))
+        await self.ui.listing("Требуют решения" if entries else "Ожидающих решений нет.", entries,
+                              footer=[("Назад", self.home)])
+
+    async def remind(self, invite, nonce):
+        room = self.lookup(invite)
+        async with self.runtime.locks[room.chat]:
+            self.lookup(invite)
+            if room.attempt == nonce and room.stage in {"pending", "uncertain"}:
+                room.request_id = room.notice_id = 0
+                room.attempt = token()
+                await delivery.notify(self.ui.bot, self.runtime.store, room)
+            elif nonce in room.unconfirmed:
+                room.unconfirmed[nonce].pop("notice_id", None)
+                await delivery.notify_delivery(self.ui.bot, self.runtime.store, room)
+            else:
+                raise Unavailable("Решение уже принято.")

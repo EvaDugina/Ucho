@@ -25,7 +25,9 @@ async def _panel(runtime, room, uid, prefix="", *, revoke_only=False):
     allowed = str(uid) in room.grants
     nonce = token()
     if allowed:
-        text = ("Обработка сообщений разрешена. При отзыве Лиза удалит твои сообщения из "
+        text = ("Обработка сообщений разрешена. Если владелец бота состоит в группе, перед публикацией "
+                "он может увидеть в личке выбранную Лизой реплику и черновик ответа. "
+                "При отзыве Лиза удалит твои сообщения из "
                 "архива этой группы и перестанет их учитывать. В самом Telegram они останутся. "
                 "Все свои согласия можно открыть в личном чате через /start g_mine.")
         actions = [("Отозвать согласие", "revoke")]
@@ -36,7 +38,8 @@ async def _panel(runtime, room, uid, prefix="", *, revoke_only=False):
                 "Если разрешишь, Лиза сохранит в отдельном архиве этой группы твои новые тексты, "
                 "связи ответов, время и идентификаторы без очистки по сроку. "
                 f"Текст передаётся модели через {config.LLM_PROVIDER_NAME} для выбора настроения, "
-                "ответов и наблюдений, которые увидит вся группа. Доступ можно отозвать здесь "
+                "ответов и наблюдений, которые увидит вся группа. Если владелец бота участвует в группе, "
+                "перед публикацией он может видеть в личке выбранную Лизой реплику и черновик ответа. Доступ можно отозвать здесь "
                 "и удалить свои тексты из архива. Не пересылай чужие данные.")
         actions = [("Разрешить", "grant"), ("Не сейчас", "later")]
     sent = await runtime.bot.send_message(
@@ -58,6 +61,8 @@ async def _owner(runtime, room, action, nonce, mid):
             del room.unconfirmed[nonce]
             runtime.store.save(room)
             return True
+        if not room.available and action == "again":
+            return False
         if not runtime.replaying and not await runtime.check(room):
             return False
         if not delivery.resolve_job(runtime.store, room, nonce, action == "seen", runtime.now()):
@@ -167,10 +172,16 @@ def _direct(runtime, room, message):
 async def incoming(runtime, message):
     chat = message.chat.id
     room = runtime.rooms.get(chat)
+    if room and message.new_chat_title:
+        async with runtime.locks[chat]:
+            if (runtime.rooms[chat] is room and room.stage != "left"
+                    and message.date.timestamp() >= room.joined and room.rename(message.new_chat_title)):
+                runtime.store.save(room)
+        return
     if not room or message.content_type not in CONTENT:
         return
     async with runtime.locks[chat]:
-        if (runtime.rooms[chat] is not room or room.stage != "active"
+        if (runtime.rooms[chat] is not room or not room.available
                 or message.message_id <= room.last_mid or message.date.timestamp() < room.joined):
             return
         user = message.from_user

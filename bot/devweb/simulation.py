@@ -13,12 +13,14 @@ from types import SimpleNamespace
 from aiogram import Bot, Dispatcher
 from aiogram.types import ChatMemberAdministrator, Message, Update, User
 
-from .. import config, model_context
+from .. import config, model_context, ratelimit
+from ..errors import LLMError, LLMFormatError
 from ..groups import voice
 from ..groups.router import make_router
 from ..groups.runtime import Runtime
 from ..groups.state import MOSCOW, QUIET, sunday
 from ..groups.store import Store
+from ..owner import compose
 from ..services import apples
 from .chat import LocalTransport, now_ms
 from .generation import Experiment
@@ -106,6 +108,7 @@ class Simulation(Runtime):
         self.cid = -chat.uid
         self.invitation = ""
         self.trace = []
+        self.edition_note = ""
         self.info = ""
         self.lock = asyncio.Lock()
         root, keys = _paths(folder, chat.uid)
@@ -132,16 +135,43 @@ class Simulation(Runtime):
     def room(self):
         return self.rooms.get(self.cid)
 
-    async def generate(self, room, job, valid):
+    def experiment(self, kind):
         # У эксперимента нет личного хранилища, SSE-превью и снимков для лаборатории.
-        trace = {"id": 0, "model": self.chat.model, "kind": job["kind"], "steps": [], "preview": ""}
+        trace = {"id": 0, "model": self.chat.model, "kind": kind, "steps": [], "preview": ""}
         experiment = GroupExperiment(self.chat, trace, self.drafts, apples.MASK)
-        if len(experiment.edition.choices()) != 15:
-            experiment.edition = apples.baseline()
+        edition = voice.for_group(experiment.edition)
+        self.edition_note = ("Базовые 15 масок и инструкции /send из архивной редакции."
+                             if edition is not experiment.edition else "15 масок и инструкции /send текущей редакции.")
+        experiment.edition = edition
         self.trace = trace["steps"]
-        token = model_context.experiment.set(experiment)
+        return experiment
+
+    async def generate(self, room, job, valid):
+        token = model_context.experiment.set(self.experiment(job["kind"]))
         try:
             return await voice.generate(self.store, room, job, self.now(), valid, virtual=True)
+        finally:
+            model_context.experiment.reset(token)
+
+    async def try_choice(self, mode):
+        if mode not in ("question", "poem"):
+            raise ValueError("Выбери вопрос или стихотворение.")
+        experiment = self.experiment("group_choice")
+        rows = compose.candidates(self, self.room, experiment.edition, mode)
+        self.chat.allocate()
+        if not rows:
+            self.info = "После последней реплики Лизы нет доступных сообщений."
+            return
+        token = model_context.experiment.set(experiment)
+        try:
+            async with ratelimit.public(chat=self.cid):
+                row = await compose.choose_message(experiment.edition, mode, rows)
+            self.info = (f"Лиза выбрала · {PEOPLE[row['uid']]} · «{row['text']}»" if row
+                         else "Лиза не нашла подходящей реплики.")
+        except LLMFormatError:
+            self.info = "Модель дважды вернула неверный формат. Повтори выбор адресата."
+        except LLMError:
+            self.info = "Модель недоступна. Повтори выбор адресата позже."
         finally:
             model_context.experiment.reset(token)
 
@@ -278,6 +308,8 @@ class Simulation(Runtime):
                     self.chat.allocate()
                 elif action == "sample":
                     await self.sample()
+                elif action == "choose":
+                    await self.try_choice(data.get("mode"))
                 elif type(uid) is not int or uid not in PEOPLE:
                     raise ValueError("Выбери участника группы.")
                 elif action in ("grant", "later", "revoke"):
@@ -308,6 +340,7 @@ class Simulation(Runtime):
             return state
         rows = list(islice(self.store.events(room), 150))
         state.update(admin=room.admin, count=room.count, target=room.target, burst=room.burst,
+                     edition_note=self.edition_note,
                      quiet=max(0, room.last_at + QUIET - now), trace=self.trace,
                      window=sum(1 for at, _ in room.window if at >= now - QUIET),
                      authors=len({uid for at, uid in room.window if at >= now - QUIET}),

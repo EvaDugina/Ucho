@@ -79,12 +79,13 @@ def split_for_telegram(text: str, *, limit: int = TG_MSG_LIMIT, as_html: bool = 
     return parts
 
 
-async def send_group_part(bot, chat_id, text, *, parent=0, thread=0, keyboard=None):
+async def send_group_part(bot, chat_id, text, *, parent=0, thread=0, keyboard=None, poem=False):
     """Запись частей принадлежит журналу группы, личной сессии здесь нет."""
     return await bot.send_message(
         chat_id, text, parse_mode=None, reply_markup=keyboard,
         message_thread_id=thread or None,
-        reply_parameters=ReplyParameters(message_id=parent) if parent else None,
+        entities=[pre_entity(text)] if poem else None,
+        reply_parameters=ReplyParameters(message_id=parent, allow_sending_without_reply=False) if parent else None,
     )
 
 

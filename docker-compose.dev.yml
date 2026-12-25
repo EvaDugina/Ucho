@@ -26,6 +26,8 @@ services:
       <<: *dev-environment
       CONTAINER_LOG_DIR: ""
       LOG_LEVEL: INFO
+      # Ключи тестовых бесед исчезают вместе с одноразовым архивом.
+      GROUP_KEYS_PATH: /tmp/group-keys
     read_only: true
     tmpfs:
       - /vault

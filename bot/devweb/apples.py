@@ -35,6 +35,8 @@ class AppleDrafts(Drafts):
                 self.commit(current, "Лиза в яблоках · Разговор с Лизой")
             elif apples.QUESTION_FILE not in previous["prompts"]:
                 self.commit(current, "Лиза в яблоках · Вопрос Лизы")
+            elif not apples.GROUP_FILES.keys() <= previous["prompts"].keys():
+                self.commit(current, "Лиза в яблоках · Публикации в беседах")
             elif any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
                 self.commit(current, "Лиза в яблоках · Дневник для себя")
         else:
@@ -54,8 +56,9 @@ class AppleDrafts(Drafts):
         shared = [path for path in labels if path in apples.SHARED or path in apples.MOOD_LABELS]
         fields = {k: v for k, v in SPEECH.items() if k not in self.edition.hidden_speech}
         groups = {"Разговор": ["reaction"], "/liza": ["free", "weather"], "/poem": ["poem"],
-                  "/ask": ["question"], "/pebble": []}
+                  "/ask": ["question"], "/send": [], "/pebble": []}
         related = {k: shared for k, steps in groups.items() if steps}
+        related["/send"] = list(apples.GROUP_FILES)
         related["Разговор"] = [path for path in labels if path in {
             "core/lisa.md", apples.LANGUAGE_FILE, *apples.DIALOGUE_FILES, *apples.MOOD_FILES.values()
         } and path != apples.DIALOGUE]

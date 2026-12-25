@@ -25,6 +25,7 @@ from .errors import BILLING_MESSAGE
 from .groups.router import make_router
 from .groups.runtime import Runtime
 from .logging_setup import configure_logging
+from .owner.router import make_router as owner_router
 from .scheduler import start_scheduler
 from .services import waiting_messages
 from .services.apples import validate_prompts
@@ -73,6 +74,7 @@ async def run_bot(bot: Bot) -> None:
     llm.set_billing_notifier(lambda: _send_billing_alert(bot))
     dp = Dispatcher()
     groups = Runtime(bot) if GROUPS_ENABLED else None
+    dp.include_router(owner_router(bot, groups))
     if groups:
         dp.include_router(make_router(groups))
     dp.include_router(router)

@@ -31,6 +31,9 @@ DIALOGUE_CHOOSER = "apples/dialogue-choose.md"
 SAMPLES = "apples/dialogue-examples.md"
 GREETING = "apples/greeting.md"
 GROUP_FIRST = "masks/lisa-group-first.md"
+GROUP_CHOICE = "apples/group-choice.md"
+GROUP_PUBLICATION = "apples/group-publication.md"
+GROUP_FILES = {GROUP_CHOICE: "Выбор адресата", GROUP_PUBLICATION: "Публикация в беседу"}
 MEMORY = "apples/dialogue-memory.md"
 DIALOGUE_FILES = {
     DIALOGUE_CHOOSER: "Настроение в разговоре",
@@ -131,7 +134,7 @@ MOOD_FILES = {key: f"apples/moods/{key}.md" for key in MOODS}
 MOOD_LABELS = {CHOOSER: "Выбор настроения", **{path: MOODS[k][0] for k, path in MOOD_FILES.items()}}
 SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках", LANGUAGE_FILE: "Язык и пунктуация",
           "apples/format.md": "Формат ответа", EXAMPLES_FILE: "Эталонные реплики"}
-LABELS = {**SHARED, **MOOD_LABELS, **DIALOGUE_FILES, PLACE_FILE: "Венеция глазами Лизы",
+LABELS = {**SHARED, **MOOD_LABELS, **DIALOGUE_FILES, **GROUP_FILES, PLACE_FILE: "Венеция глазами Лизы",
           **{path: title for title, path, _ in STEPS.values()}}
 _LEGACY_MOOD_PATHS = (CHOOSER, *(MOOD_FILES[key] for key in _HOUSE_MOODS))
 _LEGACY_PATHS = (LABELS.keys() - MOOD_LABELS.keys() - {LANGUAGE_FILE}) | set(_LEGACY_MOOD_PATHS)
@@ -340,7 +343,7 @@ class AppleEdition(Edition):
             if not prompts.keys() & DIALOGUE_FILES.keys():
                 prompts = {**prompts, **{path: _source(path) for path in DIALOGUE_FILES}}
                 data = {**data, "prompts": prompts}
-            for path in (POEM_FILE, PLACE_FILE, QUESTION_FILE):
+            for path in (POEM_FILE, PLACE_FILE, QUESTION_FILE, *GROUP_FILES):
                 if path not in prompts:
                     prompts = {**prompts, path: _source(path)}
                     data = {**data, "prompts": prompts}
@@ -355,6 +358,8 @@ class AppleEdition(Edition):
             raise ValueError("Доступна только редакция «Лиза в яблоках».")
         if not self.prompts[PLACE_FILE].strip():
             raise ValueError("Заполните описание места.")
+        if any(not self.prompts[path].strip() for path in GROUP_FILES):
+            raise ValueError("Заполните инструкции публикации в беседу.")
         if any(not self.prompts[path].strip() for path in DIALOGUE_FILES):
             raise ValueError("Заполните тексты разговора.")
         if any(line.strip() and not line.strip().endswith("?") for line in self.prompts[GREETING].splitlines()):

@@ -99,6 +99,13 @@ export function setupEditor(close) {
   $("save").after(button("Предпросмотр", async () => {
     const data = edition(catalog);
     data.prompts[path] = promptText.value;
+    if (group === "/send") {
+      const usage = path === "apples/group-choice.md"
+        ? "Для пробы сохрани версию и в виртуальной группе выбери «Вопрос» или «Стихи». Проверь номер реплики или отказ в инспекторе."
+        : "Лиза получает эту инструкцию вместе с голосом, настроением и форматом команды перед подготовкой текста для беседы.";
+      modal(catalog.labels[path], note(usage), pre(promptText.value));
+      return;
+    }
     if (path === "apples/greeting.md" || path === "apples/dialogue-memory.md") {
       const hint = path === "apples/greeting.md"
         ? "Один вопрос на строку. Первый для знакомства, остальные для следующих запусков."

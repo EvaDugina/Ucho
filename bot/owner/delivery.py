@@ -1,0 +1,191 @@
+"""Отправка только утверждённой версии. Прогресс одной группы независим от остальных."""
+from __future__ import annotations
+
+import logging
+from datetime import datetime
+
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
+
+from ..groups.delivery import tracked_part
+from ..groups.state import MOSCOW
+from ..services.session_messages import split_for_telegram
+from . import compose
+from .publications import PUBLISHING, destination, eligible, publishable
+
+log = logging.getLogger(__name__)
+
+LABELS = {"waiting": "ожидает отправки", "done": "доставлено", "skipped": "пропущено",
+          "failed": "не отправлено", "unknown": "доставка не подтверждена",
+          "partial": "частично доставлено до обновления", "unchecked": "пропущено, доставка не подтверждена"}
+
+
+def position(target):
+    return len(target["ids"]) + len(target["manual"])
+
+
+def identity(item):
+    name = "Готовый ответ" if item.source else compose.COMMANDS[item.mode].title if item.mode else "Черновик"
+    stamp = datetime.fromtimestamp(item.created, MOSCOW).strftime("%d.%m %H:%M")
+    return f"№{item.id[:6]} · {stamp} · {name}"
+
+
+def report(item):
+    lines = ["Результат публикации · " + identity(item)]
+    for target in item.recipients:
+        reason = target.get("reason")
+        detail = f" · {reason}" if reason else ""
+        if position(target) and target["status"] != "done":
+            detail += f" · подтверждено частей {position(target)}"
+        lines.append(f"{destination(target)} — {LABELS[target['status']]}{detail}")
+    return "\n".join(lines)
+
+
+def _record(runtime, item, target, room):
+    store = runtime.store
+    # Если процесс прервался после fsync события, не дописываем его второй раз.
+    if not any(r.get("publication") == item.id for r in store.events(room, after=target["attempt_seq"])):
+        store.append(room, uid=0, at=target["at"], text=item.text, ids=target["ids"],
+                     kind="publication", mask=item.mask, parent=item.parent, thread=item.thread,
+                     missing=target["manual"], boundary=target["attempt_seq"], publication=item.id)
+        if room.last_mid == target["attempt_mid"] and target["at"] >= room.last_at:
+            runtime.interrupt(room, automatic_only=True)
+            room.appearance(target["at"])
+    store.save(room)
+    target["status"] = "done"
+
+
+def can_retry(runtime, item, target):
+    room = runtime.rooms.get(target["chat"])
+    return (publishable(item.text) and not position(target) and eligible(runtime.store, room, target)
+            and room.title == target["title"])
+
+
+def _complete(runtime, item, target):
+    room = runtime.rooms.get(target["chat"])
+    # Для старой многочастной отправки сохраняем известный прогресс без досылки.
+    if position(target) < len(split_for_telegram(item.text)):
+        target["status"] = "partial"
+    elif room and room.invite == target["invite"] and room.stage == "active":
+        _record(runtime, item, target, room)
+    else:
+        target.update(status="done", reason="подтверждено для предыдущего приглашения")
+
+
+def reconcile(runtime, book, item):
+    for target in item.recipients:
+        if target["status"] not in {"waiting", "failed"}:
+            continue
+        if position(target):
+            _complete(runtime, item, target)
+        elif not publishable(item.text):
+            target.update(status="skipped", reason="текст не соответствует ограничению длины")
+        elif not eligible(runtime.store, runtime.rooms.get(target["chat"]), target):
+            target.update(status="skipped", reason="пауза или смена приглашения")
+        else:
+            continue
+        book.save(item)
+
+
+def recover(runtime, book):
+    # Подтверждённый ID уже обозначает доставку. До первого выбора реплики
+    # достраиваем журнал и границу, не обращаясь к Telegram.
+    for item in list(book.items.values()):
+        if item.stage == PUBLISHING:
+            try:
+                reconcile(runtime, book, item)
+            except (OSError, ValueError) as exc:
+                log.warning("Не удалось завершить запись публикации (%s)", type(exc).__name__)
+
+
+def _failure(target, status, reason):
+    # Отказ в повторе ничего не говорит о результате предыдущей попытки.
+    if target["status"] != "unknown":
+        target["status"] = status
+    target["reason"] = reason
+
+
+async def _one(runtime, book, item, target, action):
+    chat = target["chat"]
+    async with runtime.locks[chat]:
+        if not book.current(item):
+            return
+        room = runtime.rooms.get(chat)
+        target.pop("reason", None)
+        if action == "seen":
+            target["at"] = target["attempt_at"]
+            target["manual"].append([position(target), target["at"], runtime.now()])
+            target["status"] = "waiting"
+            book.save(item)
+        if position(target):
+            _complete(runtime, item, target)
+            return
+        if not room or room.invite != target["invite"] or room.stage != "active":
+            _failure(target, "skipped", "приглашение больше не действует")
+            return
+        if not eligible(runtime.store, room, target):
+            _failure(target, "skipped", "беседа была на паузе или разрешение отозвано")
+            return
+        if not publishable(item.text):
+            _failure(target, "skipped", "текст не соответствует ограничению длины")
+            return
+        try:
+            if not await runtime.check(room, writing=True):
+                if room.stage == "left":
+                    _failure(target, "skipped", "Лиза вышла из беседы")
+                else:
+                    _failure(target, "failed", "нет права писать в беседу")
+                return
+            if room.title != target["title"]:
+                _failure(target, "skipped", "название изменилось, нужен новый предпросмотр")
+                return
+            await compose.snapshot(runtime, item)
+        except compose.Unavailable as exc:
+            _failure(target, "skipped", str(exc))
+            return
+        except Exception:
+            _failure(target, "failed", "не удалось проверить участие")
+            return
+        if not book.current(item):
+            return
+
+        def persist():
+            if position(target):
+                target["status"] = "waiting"
+            book.save(item)
+
+        try:
+            await tracked_part(runtime.bot, room, target, item.text, runtime.now(), persist,
+                               parent=item.parent, thread=item.thread, poem=item.poem)
+        except (TelegramForbiddenError, TelegramBadRequest, TelegramRetryAfter) as exc:
+            reason = ("ограничение Telegram" if isinstance(exc, TelegramRetryAfter)
+                      else "Telegram отклонил отправку, проверь права и исходное сообщение")
+            _failure(target, "failed", reason)
+            return
+        except BaseException as exc:
+            if not target.get("sending"):
+                raise
+            target.update(status="unknown", sending=False)
+            book.save(item)
+            if not isinstance(exc, Exception):
+                raise
+            return
+        _record(runtime, item, target, room)
+
+
+async def deliver(runtime, book, item, action="send", index=None):
+    if item.stage != PUBLISHING or runtime.replaying:
+        raise compose.Unavailable("Публикация недоступна.")
+    for i, target in enumerate(item.recipients):
+        if index is not None and i != index:
+            continue
+        if action in {"seen", "again", "skip"}:
+            if index is None or target["status"] != "unknown":
+                continue
+            if action == "skip":
+                target["status"] = "unchecked"
+                book.save(item)
+                continue
+        elif target["status"] != ("failed" if action == "retry" else "waiting"):
+            continue
+        await _one(runtime, book, item, target, action)
+        book.save(item)

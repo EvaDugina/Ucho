@@ -119,6 +119,9 @@ def _clear_directory_contents(target: Path) -> None:
 def delete_current_user_data() -> DeleteUserDataResult:
     """Очистить содержимое ``users/<uid>``, сохранить корень и забыть runtime-сессию."""
     uid, target = _current_user_root()
+    from ..owner.publications import forget_owner
+
+    forget_owner(uid)
     if not target.exists():
         with vault.user_write("reset user data"):
             vault.ensure_layout()

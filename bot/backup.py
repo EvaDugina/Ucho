@@ -18,6 +18,8 @@ from .atomic import atomic_write_json
 
 _SNAPSHOT_NAME = re.compile(r"^backup-\d{8}T\d{12}Z$")
 log = logging.getLogger(__name__)
+last_verified: dict[Path, float] = {}
+last_failed: dict[Path, float] = {}
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,8 @@ def _verified(destination: Path, *, zone=None, week=None):
         if week is not None and stamp.astimezone(zone).isocalendar()[:2] != week:
             continue
         if verify_backup(path):
+            folder = destination.resolve()
+            last_verified[folder] = max(last_verified.get(folder, 0), stamp.timestamp())
             yield path
         else:
             log.warning("Снимок не прошёл проверку %s", path.name)
@@ -73,6 +77,8 @@ def prune_backups(destination: Path, *, keep: int = 4) -> int:
     """Удалить самые старые готовые снимки, сохраняя максимум четыре."""
     if not 1 <= keep <= 4:
         raise ValueError("BACKUP_KEEP must be between 1 and 4")
+    # Полный обход должен отразить и удаление или повреждение прошлой копии.
+    last_verified.pop(destination.resolve(), None)
     if not destination.is_dir():
         return 0
     root = destination.resolve(strict=True)
@@ -155,6 +161,8 @@ def create_backup(
         if not verify_backup(staging):
             raise ValueError("backup verification failed")
         os.replace(staging, final)
+        last_verified[destination] = datetime.strptime(stamp, "%Y%m%dT%H%M%S%fZ").replace(
+            tzinfo=timezone.utc).timestamp()
     except Exception:
         if staging.resolve(strict=False).parent == destination:
             shutil.rmtree(staging, ignore_errors=True)
