@@ -22,6 +22,15 @@ pytestmark = pytest.mark.asyncio
 
 
 def mount(r):
+    async def edit(text, *, chat_id, message_id, **kwargs):
+        index = next(i for i, (msg, _) in enumerate(r.sent)
+                     if msg.chat.id == chat_id and msg.message_id == message_id)
+        msg, _ = r.sent[index]
+        updated = msg.model_copy(update={"text": text, "reply_markup": kwargs["reply_markup"]})
+        r.sent[index] = updated, kwargs
+        return updated
+
+    r.bot.edit_message_text = AsyncMock(side_effect=edit)
     r.dp = Dispatcher()
     r.dp.include_router(make_router(r.bot, r.runtime))
     r.dp.include_router(group_router(r.runtime))
@@ -201,6 +210,7 @@ async def ask_one(r):
     await private(r, "/send")
     await click(r, "Группа")
     await click(r, "Задать вопрос")
+    await click(r, "Продолжить")
     return await click(r, "Одному участнику")
 
 
@@ -253,6 +263,7 @@ async def test_without_membership_no_history_or_target(bot):
     await click(bot, "Группа")
     panel = await click(bot, "Стихотворение")
     assert "не подтверждено" in panel.text
+    await click(bot, "Продолжить")
     await click(bot, "Всей компании")
     assert "Конфиденциально" not in str(llm._completion.await_args_list)
     await click(bot, "Отправить")
@@ -326,6 +337,7 @@ async def test_broadcast_freezes_on_preview_and_generates_once(bot):
     await bot.join(chat=-701)
     await bot.press(bot.sent[-1][0])
     await click(bot, "Дневник", modes)
+    await click(bot, "Продолжить")
     assert "-701" in bot.sent[-2][0].text
     assert llm._completion.await_count == 2 and "Не для рассылки" not in str(llm._completion.await_args_list)
     await click(bot, "Отправить во все (2)")
@@ -343,6 +355,8 @@ async def test_topic_choice_across_midnight_and_demotion(bot, monkeypatch):
     await private(bot, "/send")
     await click(bot, "Группа")
     await click(bot, "Стихотворение")
+    await click(bot, "После визита")
+    await click(bot, "Продолжить")
     await click(bot, "Одному")
     assert llm._completion.await_count == 4
     await click(bot, "Отправить")

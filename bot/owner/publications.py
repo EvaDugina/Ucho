@@ -53,10 +53,19 @@ class Publication:
     created: int = field(default_factory=lambda: int(time.time()))
     history_allowed: bool = False
     preview_mid: int = 0
+    period: str = "day"
+    flags: dict[str, bool] = field(default_factory=dict)
+    history_count: int = 0
+    context_ready: bool = False
+    context_mid: int = 0
 
     @property
     def poem(self):
         return self.mode == "poem"
+
+    @property
+    def has_people(self):
+        return any(tag != "room" for _, tag in self.refs)
 
     def depends_on(self, chat, tag):
         return (self.recipients[0]["chat"] == chat
@@ -107,7 +116,12 @@ class Publications:
             try:
                 key_path = self._key(path.stem)
                 key, *checkpoints = key_path.read_bytes().splitlines()
-                item = Publication(**json.loads(Fernet(key).decrypt(path.read_bytes())))
+                data = json.loads(Fernet(key).decrypt(path.read_bytes()))
+                if "context_ready" not in data:
+                    # У прежних черновиков до первого вызова всегда добавлялись время и место.
+                    data.update(context_ready=bool(data.get("context")), period="visit",
+                                history_count=len(data.get("refs", [])))
+                item = Publication(**data)
                 if item.owner != self.owner or item.id != path.stem:
                     continue
                 # Снимок мог быть сделан ДО реально состоявшейся доставки.
@@ -119,7 +133,8 @@ class Publications:
                     self.unavailable += 1
                     continue
                 _remove_key(pending)
-                if any(not store._key(item.recipients[0]["chat"], tag).is_file() for _, tag in item.refs):
+                tags = {tag for _, tag in item.refs}
+                if any(not store._key(item.recipients[0]["chat"], tag).is_file() for tag in tags):
                     self.discard(item)
                     continue
                 for target in item.recipients:

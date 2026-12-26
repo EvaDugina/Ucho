@@ -7,8 +7,9 @@ from datetime import datetime
 from .. import session_log, telegram_ids
 from ..groups.state import MOSCOW
 from ..services import apples
-from . import compose, delivery, health
+from . import compose, delivery, health, preferences
 from .compose import AUDIENCES, COMMANDS, Unavailable
+from .preferences import PERIODS, SURROUNDINGS, SWITCHES
 from .publications import (
     LIMIT,
     PUBLISHING,
@@ -86,32 +87,83 @@ class Publisher:
             self.button(item, command.title, "mode", mode) for mode, command in COMMANDS.items()
         ], self.button(item, "Отмена", "cancel"))
 
+    async def history_access(self, item, *, refresh):
+        if item.everyone:
+            return "Во все беседы · один текст без истории групп."
+        room = compose.group(self.runtime, item)
+        # Восстановление членства не должно молча добавлять скрытые источники.
+        if not refresh and not item.history_allowed:
+            return "Публикация без истории. Чтобы проверить доступ, обнови выбор."
+        if not await compose.participates(self.runtime, room, item.owner):
+            return "Участие не подтверждено. Доступна публикация без истории."
+        if compose.uncertain(self.runtime, room):
+            return "Доступна публикация без истории. Проверь доставку в /admin."
+        return ""
+
+    async def context_menu(self, item, *, update=False, confirm=False):
+        if not item.flags:
+            item.flags = preferences.load(self.ui.bot.id, item.mode)
+            item.period = "day"
+        was_allowed = item.history_allowed
+        hint = await self.history_access(item, refresh=not update)
+        if not self.book.current(item):
+            raise Unavailable("Черновик недоступен.")
+        item.history_allowed = not hint
+        room = compose.group(self.runtime, item) if item.history_allowed else None
+        rows, total = compose.history(self.runtime, room, item) if room else ([], 0)
+        # Между экраном и нажатием «Продолжить» могло наступить 05:00.
+        changed = was_allowed != item.history_allowed or bool(item.history_count) != bool(total)
+        item.history_count = total
+        if confirm and not changed:
+            preferences.confirm(self.ui.bot.id, item)
+            if room and (item.flags["people"] or item.flags["lisa"]):
+                item.boundary = compose.boundary(self.runtime, room)
+                item.refs = compose.current_refs(room, rows)
+            self.book.save(item)
+            await self.audience(item)
+            return
+
+        lines = [f"{COMMANDS[item.mode].title} · Контекст"]
+        actions = []
+        widths = []
+        if confirm and changed:
+            lines.append("Доступная история изменилась. Проверь выбор ещё раз.")
+        if hint:
+            lines.append(hint)
+        else:
+            lines.append(f"История · {PERIODS[item.period]}")
+            if not (item.flags["people"] or item.flags["lisa"]):
+                lines.append("Оба источника переписки выключены.")
+            elif not total:
+                lines.append("За этот период нет доступных реплик. Можно сменить период или продолжить без истории.")
+            else:
+                people = sum(bool(r["uid"]) for r in rows)
+                lines.append(f"Реплик в запросе · {len(rows)} из {total}. Участники · {people}, Лиза · {len(rows) - people}.")
+            for period, label in PERIODS.items():
+                actions.append(self.button(item, label + ("  ●" if period == item.period else "  ○"),
+                                           "period", period))
+            widths.extend((1, 2, 1, 1))
+        for key, label in (SWITCHES if item.history_allowed else SURROUNDINGS).items():
+            actions.append(self.button(item, label + ("  ✅" if item.flags[key] else "  ⬜"), "toggle", key))
+        widths.extend((1, 2))
+        if not item.everyone and not item.history_allowed:
+            actions.append(self.button(item, "Обновить выбор", "open"))
+            widths.append(1)
+        actions.extend([self.button(item, "Продолжить", "continue"), self.button(item, "Отмена", "cancel")])
+        self.book.save(item)
+        item.context_mid = await self.ui.post("\n".join(lines), *actions, widths=(*widths, 2),
+                                              replace=item.context_mid if update else None)
+
     async def audience(self, item):
         options = list(COMMANDS[item.mode].audiences)
-        hint = ""
-        item.history_allowed = False
-        if "one" in options:
-            if item.everyone:
-                options.remove("one")
-            else:
-                room = compose.group(self.runtime, item)
-                if not await compose.participates(self.runtime, room, item.owner):
-                    hint = "\nУчастие не подтверждено. Доступна публикация без истории."
-                elif compose.uncertain(self.runtime, room):
-                    hint = "\nСначала проверь доставку в /admin."
-                elif not compose.candidates(self.runtime, room, compose.group_edition(), item.mode):
-                    hint = "\nПосле последней реплики Лизы нет доступных сообщений."
-                if hint:
-                    options.remove("one")
-                else:
-                    item.history_allowed = True
-        self.book.save(item)
-        if len(options) == 1 and not hint:
+        if "one" in options and not item.has_people:
+            options.remove("one")
+        if item.mode == "free" or (item.everyone and len(options) == 1):
             await self.perform(item, "audience", options[0])
             return
-        await self.ui.post("Кому адресовать реплику?" + hint,
+        await self.ui.post("Кому адресовать реплику?",
                            *[self.button(item, AUDIENCES[name], "audience", name) for name in options],
-                           *([self.button(item, "Обновить выбор", "open")] if hint else []),
+                           self.button(item, "Изменить контекст", "refresh"),
                            self.button(item, "Отмена", "cancel"))
 
     async def freeze(self, item):
@@ -143,8 +195,8 @@ class Publisher:
         if not item.mode:
             await self.modes(item)
             return
-        if not item.audience:
-            await self.audience(item)
+        if not item.audience or (not item.source and not item.flags and not item.context_ready):
+            await self.perform(item, "refresh")
             return
         if item.text and not publishable(item.text):
             await self.too_long(item, len(item.text))
@@ -172,10 +224,20 @@ class Publisher:
             header.append("• " + destination(target) + ("" if available else " · пропуск"))
         if not active:
             raise Unavailable("Получателей не осталось. Начни новую публикацию через /send.")
+        if not item.source:
+            if item.history_allowed and (item.refs or item.flags.get("people") or item.flags.get("lisa")):
+                header.append(f"История · {PERIODS[item.period]} · реплик {len(rows)} из {item.history_count}")
+            else:
+                header.append("Без истории")
+            enabled = [title for key, title in SURROUNDINGS.items() if key in item.context]
+            if enabled:
+                header.append(" · ".join(enabled))
+            if item.flags.get("weather") and "weather" not in item.context:
+                header.append("Погода недоступна")
         if item.parent:
             row = compose.selected(item, rows)
             time = datetime.fromtimestamp(row["at"], MOSCOW).strftime("%d.%m %H:%M")
-            number = list(dict.fromkeys(r["uid"] for r in rows)).index(row["uid"]) + 1
+            number = list(dict.fromkeys(r["uid"] for r in rows if r["uid"])).index(row["uid"]) + 1
             header.append(f"\nЛиза выбрала · Участник {number} · {time} МСК\n«{row['text']}»")
         elif not item.source:
             header.append(AUDIENCES[item.audience])
@@ -242,7 +304,7 @@ class Publisher:
             if not self.book.current(item) or item.stage != "draft":
                 raise
             retry = self.button(item, "Обновить", "open")
-            if item.refs:
+            if item.refs or item.boundary is not None:
                 retry = self.button(item, "Обновить выбор", "refresh")
             await self.ui.post(str(exc), retry,
                                self.button(item, "Отменить черновик", "cancel"))
@@ -264,8 +326,14 @@ class Publisher:
             return
         if action == "mode":
             item.mode = arg
-            self.book.save(item)
-            await self.audience(item)
+            await self.context_menu(item)
+            return
+        if action in {"period", "toggle", "continue"}:
+            if action == "period":
+                item.period = arg
+            elif action == "toggle":
+                item.flags[arg] = not item.flags[arg]
+            await self.context_menu(item, update=True, confirm=action == "continue")
             return
         if action == "resolve":
             target = item.recipients[arg]
@@ -293,18 +361,20 @@ class Publisher:
             mid = await self.ui.post(prompt, reply=True)
             self.edits[mid] = (item.id, item.version, action.removeprefix("ask_"))
             return
-        if action in {"audience", "refresh"}:
-            item.audience = arg or ""
+        if action == "refresh":
+            item.audience = ""
             item.context.clear()
+            item.context_ready = False
             item.refs.clear()
+            item.history_count = 0
             item.parent = item.thread = 0
             item.boundary = None
             item.declined = False
-            if action == "refresh":
-                item.text = item.mask = item.edit = item.edition = ""
-                self.book.save(item)
-                await self.audience(item)
-                return
+            item.text = item.mask = item.edit = item.edition = ""
+            await self.context_menu(item)
+            return
+        if action == "audience":
+            item.audience = arg
         if action == "replace":
             if not publishable(arg):
                 return await self.too_long(item, len(arg))

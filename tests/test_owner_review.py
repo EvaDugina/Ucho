@@ -75,6 +75,7 @@ async def test_limit_for_generation_and_verbal_correction(rig, monkeypatch):
     await private(rig, "/send")
     await click(rig, "Группа")
     await click(rig, "Стихотворение")
+    await click(rig, "Продолжить")
     blocked = await click(rig, "Без адресата")
     assert "301" in blocked.text and not any(b.startswith("Отправить") for b in buttons(blocked))
     good = await click(rig, "Ещё вариант")
@@ -220,6 +221,7 @@ async def test_history_choice_is_fixed_until_explicit_refresh(rig):
     rig.bot.get_chat_member.side_effect = TimeoutError
     assert "без истории" in (await click(rig, "Задать вопрос")).text
     rig.bot.get_chat_member.side_effect = rig.member
+    await click(rig, "Продолжить")
     await click(rig, "Всей компании")
     assert "Скрытая реплика" not in str(llm._completion.await_args_list)
 
@@ -235,7 +237,8 @@ async def test_targets_use_all_topics_but_keep_number_and_reply_thread(rig, monk
     await ask_one(rig)
     for call in llm._completion.await_args_list:
         data = json.loads(call.args[1][1]["content"])
-        assert len(data["history"]) == 2
+        assert data["history"][0]["role"] == "assistant"
+        assert [row.get("number") for row in data["history"]] == [None, 1, 2]
         if call.args[0] != "group_choice":
             assert data["reply_number"] == 2 and data["reply"] == "Тоже хочу"
     await click(rig, "Отправить")

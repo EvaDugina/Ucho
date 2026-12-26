@@ -3,7 +3,9 @@ from __future__ import annotations
 
 from collections import OrderedDict
 
-from aiogram.types import ForceReply, InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import ForceReply, ReplyParameters
+from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .. import config
 from ..groups.state import token
@@ -17,16 +19,25 @@ class Panels:
         self.screens = OrderedDict()
         self.owner = config.OWNER_TELEGRAM_ID
 
-    async def post(self, text, *actions, poem=False, reply=False, width=1, parent=None):
+    async def post(self, text, *actions, poem=False, reply=False, widths=(1,), parent=None, replace=None):
         key = token()
         keyboard = ForceReply(selective=True) if reply else None
         if actions:
-            buttons = [InlineKeyboardButton(text=action[0], callback_data=f"own:{key}:{i}")
-                       for i, action in enumerate(actions)]
-            keyboard = InlineKeyboardMarkup(inline_keyboard=[
-                buttons[i:i + width] for i in range(0, len(buttons), width)
-            ])
+            builder = InlineKeyboardBuilder()
+            for i, action in enumerate(actions):
+                builder.button(text=action[0], callback_data=f"own:{key}:{i}")
+            keyboard = builder.adjust(*widths).as_markup()
         parts = split_for_telegram(text)
+        if replace and len(parts) == 1:
+            try:
+                await self.bot.edit_message_text(text, chat_id=self.owner, message_id=replace,
+                                                 parse_mode=None, reply_markup=keyboard)
+            except TelegramBadRequest:
+                # Старый экран мог быть удалён. Открываем новый с одноразовыми кнопками.
+                pass
+            else:
+                self._remember(key, replace, actions)
+                return replace
         for i, part in enumerate(parts):
             sent = await self.bot.send_message(self.owner, part, parse_mode=None,
                                                reply_parameters=ReplyParameters(
@@ -37,10 +48,13 @@ class Panels:
             if self.store:
                 self.store.remember_service(self.owner, sent.message_id)
         if actions:
-            self.screens[key] = sent.message_id, actions
-            while len(self.screens) > 96:
-                self.screens.popitem(last=False)
+            self._remember(key, sent.message_id, actions)
         return sent.message_id
+
+    def _remember(self, key, mid, actions):
+        self.screens[key] = mid, actions
+        while len(self.screens) > 96:
+            self.screens.popitem(last=False)
 
     def consume(self, query):
         fields = query.data.split(":")

@@ -10,7 +10,7 @@ from pydantic import ConfigDict, Field, TypeAdapter, create_model
 
 from .. import config, llm, ratelimit
 from ..groups.delivery import member
-from ..groups.state import MOSCOW
+from ..groups.state import MOSCOW, day_start
 from ..groups.voice import group_edition
 from ..services import apples, garden_time, garden_weather
 from .publications import LIMIT, eligible
@@ -31,6 +31,10 @@ COMMANDS = {
                     ("none", "company", "one")),
 }
 AUDIENCES = {"none": "Без адресата", "company": "Всей компании", "one": "Одному участнику"}
+HISTORY_FORMAT = (
+    "В history нумеруются только сообщения участников (number). Записи с role=assistant — "
+    "прежние слова Лизы. Учитывай их для связности, не выбирай их для ответа и не повторяй."
+)
 
 
 class Unavailable(Exception):
@@ -56,40 +60,54 @@ def boundary(runtime, room):
 
 def _data(rows):
     names = {}
-    return [dict(number=i, author=names.setdefault(r["uid"], f"Участник {len(names) + 1}"),
-                 text=r["text"]) for i, r in enumerate(rows, 1)]
+    history = []
+    number = 0
+    for row in rows:
+        if uid := row["uid"]:
+            number += 1
+            author = names.setdefault(uid, f"Участник {len(names) + 1}")
+            history.append(dict(number=number, author=author, text=row["text"]))
+        else:
+            # Номера принадлежат только возможным адресатам, даже в смешанной истории.
+            history.append(dict(role="assistant", text=row["text"]))
+    return history
 
 
 def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def candidates(runtime, room, edition, mode):
+def _budget(edition, mode):
     # Бюджет оставляет место для инструкций всех масок, как при автономном ответе.
     reserve = max(len("\n\n".join(edition.sections(mode, disposition=k).values()).encode())
                   for k in edition.choices()) + len(edition.prompts[apples.GROUP_PUBLICATION].encode())
     reserve = max(reserve, len(edition.prompts[apples.GROUP_CHOICE].encode()),
                   len("\n\n".join(edition.chooser(mode).values()).encode()))
-    return recent(runtime, room, config.GROUP_CONTEXT_BYTES - reserve - 8192)
+    return config.GROUP_CONTEXT_BYTES - reserve - 8192
+
+
+def candidates(runtime, room, edition, mode):
+    """Виртуальная проба адресата в студии работает с репликами после визита."""
+    return recent(runtime, room, _budget(edition, mode))
 
 
 async def choose_message(edition, mode, rows):
-    if not rows:
+    people = [row for row in rows if row["uid"]]
+    if not people:
         return None
     command = COMMANDS[mode]
     data = dict(behavior=command.behavior, form=command.form, history=_data(rows))
     schema = TypeAdapter(create_model(
-        "GroupChoice", choice=(int | None, Field(..., ge=1, le=len(rows))),
+        "GroupChoice", choice=(int | None, Field(..., ge=1, le=len(people))),
         __config__=ConfigDict(extra="forbid", strict=True)))
     result = await llm.generate_json("group_choice", [
-        {"role": "system", "content": edition.prompts[apples.GROUP_CHOICE]},
+        {"role": "system", "content": edition.prompts[apples.GROUP_CHOICE] + "\n\n" + HISTORY_FORMAT},
         {"role": "user", "content": _json(data)},
     ], 0.8, schema=schema)
-    return rows[result["choice"] - 1] if result["choice"] is not None else None
+    return people[result["choice"] - 1] if result["choice"] is not None else None
 
 
-def recent(runtime, room, limit):
-    result = []
+def _after_visit(runtime, room):
     start = boundary(runtime, room)
     # Сообщение могло ждать блокировку во время отправки Лизы. Порядок
     # записи в журнал в этом случае отличается от порядка в Telegram.
@@ -101,15 +119,68 @@ def recent(runtime, room, limit):
             continue
         if row["ids"][0] <= last_mid or row["at"] < last_at:
             continue
-        limit -= len(_json(row["text"]).encode()) + 96
+        yield row
+
+
+def _period_rows(runtime, room, item):
+    people, lisa = item.flags["people"], item.flags["lisa"]
+    if item.period == "visit":
+        if people:
+            yield from _after_visit(runtime, room)
+        return
+    now = runtime.now()
+    start = day_start(now) - (6 * 86400 if item.period == "week" else 0)
+    for row in runtime.store.events(room, outgoing_only=not people):
+        if row["at"] < start:
+            # Входящее событие может опоздать и попасть в журнал после более свежих.
+            if not row["uid"]:
+                break
+            continue
+        if row["at"] > now:
+            continue
+        if (row["uid"] and people and row["ids"]) or (not row["uid"] and lisa):
+            yield row
+
+
+def _fit(rows, limit, *, count_all=False, allow_reply=True):
+    result = []
+    count = largest_reply = 0
+    for row in rows:
+        count += 1
         if limit < 0:
-            break
+            continue
+        size = len(_json(row["text"]).encode())
+        # При Reply выбранный текст входит в запрос ещё раз, отдельно от истории.
+        if allow_reply and row["uid"]:
+            largest_reply = max(largest_reply, size)
+        limit -= size + 96
+        if limit < largest_reply:
+            if not count_all:
+                break
+            limit = -1
+            continue
         result.append(row)
-    return result[::-1]
+    return result[::-1], count
+
+
+def recent(runtime, room, limit):
+    return _fit(_after_visit(runtime, room), limit, allow_reply=False)[0]
+
+
+def history(runtime, room, item):
+    if not item.flags["people"] and (not item.flags["lisa"] or item.period == "visit"):
+        return [], 0
+    edition = group_edition()
+    budget = _budget(edition, item.mode)
+    if item.mode == "free" and item.flags["weather"]:
+        budget = min(budget, _budget(edition, "weather"))
+    return _fit(_period_rows(runtime, room, item), budget, count_all=True,
+                allow_reply="one" in COMMANDS[item.mode].audiences)
 
 
 def current_refs(room, rows):
-    return [[r["seq"], room.grants[str(r["uid"])]] for r in rows]
+    # Исходящие реплики записаны под ключом беседы. Согласие участника им не приписываем.
+    return [[r["seq"], room.grants[str(r["uid"])] if r["uid"] else "room"] for r in rows]
 
 
 def group(runtime, item):
@@ -130,7 +201,7 @@ def check(runtime, item, room):
         raise Unavailable("Сначала проверь доставку в /admin.")
     if item.boundary != boundary(runtime, room):
         raise Unavailable("Лиза уже выступила в беседе. Обнови выбор, чтобы учесть новые сообщения.")
-    tags = set(room.grants.values())
+    tags = {"room", *room.grants.values()}
     if any(tag not in tags for _, tag in item.refs):
         raise Unavailable("Доступ к переписке изменился. Подготовь публикацию заново.")
 
@@ -138,6 +209,8 @@ def check(runtime, item, room):
 async def snapshot(runtime, item):
     """Повтор читает те же события с диска, не закрепляя в черновике чужие слова."""
     if not item.refs:
+        if item.boundary is not None:
+            check(runtime, item, group(runtime, item))
         return []
     room = group(runtime, item)
     check(runtime, item, room)
@@ -145,8 +218,9 @@ async def snapshot(runtime, item):
         raise Unavailable("Участие в беседе не подтверждено. Публикация с перепиской недоступна.")
     check(runtime, item, room)
     chosen = {seq for seq, _ in item.refs}
-    rows = [r for r in runtime.store.events(room, after=item.refs[0][0] - 1, until=item.refs[-1][0])
-            if r["seq"] in chosen and r["uid"] and r["ids"]][::-1]
+    events = runtime.store.events(room, after=item.refs[0][0] - 1, until=item.refs[-1][0],
+                                  outgoing_only=not item.has_people)
+    rows = [r for r in events if r["seq"] in chosen][::-1]
     if current_refs(room, rows) != item.refs:
         raise Unavailable("Состав разрешённых сообщений изменился.")
     if item.parent:
@@ -159,31 +233,23 @@ async def snapshot(runtime, item):
 
 def selected(item, rows):
     for row in rows:
-        if item.parent in row["ids"] and row["thread"] == item.thread:
+        if row["uid"] and item.parent in row["ids"] and row["thread"] == item.thread:
             return row
     raise Unavailable("Исходное сообщение недоступно.")
 
 
 async def prepare(runtime, item, edition):
-    item.context = garden_time.snapshot(datetime.fromtimestamp(runtime.now(), MOSCOW))
-    item.context["place"] = edition.prompts[apples.PLACE_FILE].strip()
-    if item.mode == "free":
+    context = {}
+    if item.flags["time"]:
+        context.update(garden_time.snapshot(datetime.fromtimestamp(runtime.now(), MOSCOW)))
+    if item.flags["place"]:
+        context["place"] = edition.prompts[apples.PLACE_FILE].strip()
+    if item.flags["weather"]:
         weather = await garden_weather.current()
         if weather:
-            item.context["weather"] = {k: weather[k] for k in apples.WEATHER_FIELDS}
-    if item.everyone or item.audience == "none" or not item.history_allowed:
-        return
-    room = group(runtime, item)
-    if not await participates(runtime, room, item.owner):
-        if item.audience == "one":
-            raise Unavailable("Без подтверждённого участия доступна только публикация без истории.")
-        return
-    item.boundary = boundary(runtime, room)
-    check(runtime, item, room)
-    rows = candidates(runtime, room, edition, item.mode)
-    item.refs = current_refs(room, rows)
-    if not rows and item.audience == "one":
-        raise Unavailable("После последней реплики Лизы нет доступных сообщений для ответа.")
+            context["weather"] = {k: weather[k] for k in apples.WEATHER_FIELDS}
+    item.context = context
+    item.context_ready = True
 
 
 async def generate(runtime, book, item, *, choose=False):
@@ -192,14 +258,8 @@ async def generate(runtime, book, item, *, choose=False):
     if item.edition and item.edition != revision:
         raise Unavailable("Инструкции изменились. Начни новый предпросмотр через /send.")
     item.edition = revision
-    if not item.context and not item.source:
-        try:
-            await prepare(runtime, item, edition)
-        except Exception:
-            item.context.clear()
-            item.audience = ""
-            book.save(item)
-            raise
+    if not item.context_ready and not item.source:
+        await prepare(runtime, item, edition)
     if choose:
         item.parent = item.thread = 0
         item.text = item.mask = ""
@@ -219,9 +279,11 @@ async def generate(runtime, book, item, *, choose=False):
     async def call(name, parts, temperature, schema=None):
         if not book.current(item):
             raise Unavailable("Черновик устарел.")
-        if rows:
+        if item.boundary is not None:
             check(runtime, item, group(runtime, item))
         system = "\n\n".join(parts.values())
+        if rows:
+            system += "\n\n" + HISTORY_FORMAT
         payload = _json(data)
         if len(system.encode()) + len(payload.encode()) > config.GROUP_CONTEXT_BYTES:
             raise Unavailable("Текст с контекстом слишком длинный. Сократи правку или измени текст вручную.")
@@ -237,7 +299,7 @@ async def generate(runtime, book, item, *, choose=False):
         if not book.current(item):
             raise Unavailable("Черновик устарел.")
         if item.audience == "one":
-            if not rows:
+            if not any(r["uid"] for r in rows):
                 raise Unavailable("Нет доступных реплик для выбора.")
             if choose or not item.parent:
                 row = await choose_message(edition, item.mode, rows)
@@ -251,7 +313,7 @@ async def generate(runtime, book, item, *, choose=False):
                 await snapshot(runtime, item)
             row = selected(item, rows)
             data["reply"] = row["text"]
-            data["reply_number"] = rows.index(row) + 1
+            data["reply_number"] = data["history"][rows.index(row)]["number"]
         mood = await call(apples.CHOOSE_TASK, edition.chooser(mode, dialogue=mode == "reaction"), 1.0,
                           apples.choice_schema(edition))
         mask = mood["mask"]

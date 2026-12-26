@@ -1,0 +1,227 @@
+"""Контекст публикации от меню Telegram до фактического входа модели."""
+import json
+
+import pytest
+from test_groups import CHAT, FIRST, OWNER, at, make_rig
+from test_owner import choose_model, click, mount, private
+from test_owner_review import buttons, card
+
+from bot import config, llm, userctx
+from bot.owner import compose, preferences
+from bot.services import apples, garden_weather
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def rig(tmp_path, monkeypatch):
+    rig = make_rig(tmp_path, monkeypatch)
+    monkeypatch.setattr(userctx, "VAULT_PATH", tmp_path / "vault")
+    monkeypatch.setattr(config, "GROUP_KEYS_PATH", tmp_path / "keys")
+    mount(rig)
+    return rig
+
+
+async def menu(rig, mode="Дневник", target="Группа"):
+    await private(rig, "/send")
+    await click(rig, target)
+    return await click(rig, mode)
+
+
+def inputs():
+    return [json.loads(call.args[1][1]["content"]) for call in llm._completion.await_args_list]
+
+
+def history():
+    return [row["text"] for row in inputs()[-1].get("history", [])]
+
+
+async def test_quiet_after_visit_still_can_reply_to_morning_message(rig, monkeypatch):
+    welcome = await rig.active()
+    await rig.agree()
+    await rig.text("Утренний поезд", parent=welcome)
+    target = rig.rows()[1]["ids"][0]
+    choose_model(monkeypatch, iter([1]))
+    day = await menu(rig, "Задать вопрос")
+    assert "За весь день  ●" in buttons(day)
+    assert "Участники · 1, Лиза · 2" in day.text
+    visit = await click(rig, "После визита")
+    assert day.message_id == visit.message_id and "нет доступных" in visit.text
+    assert await click(rig, "Продолжить", day) == visit
+    assert "Одному участнику" not in buttons(await click(rig, "Продолжить"))
+    await click(rig, "Изменить контекст")
+    await click(rig, "За весь день")
+    await click(rig, "Продолжить")
+    llm._completion.assert_not_awaited()
+    await click(rig, "Одному")
+    assert history() == [FIRST, "Утренний поезд", "Ответ Лизы"]
+    for data in inputs():
+        assert [r.get("number") for r in data["history"]] == [None, 1, None]
+        assert data["history"][1]["author"] == "Участник 1"
+    assert inputs()[-1]["reply_number"] == 1 and "Участник 1" in rig.sent[-2][0].text
+    await click(rig, "Отправить")
+    assert rig.rows()[-1]["parent"] == target
+
+
+async def test_day_and_week_roll_at_five_and_draft_keeps_its_window(rig):
+    rig.now = at("2026-04-05 04:59")
+    await rig.active()
+    await rig.agree()
+    await rig.text("Вне недели")
+    rig.now += 60
+    await rig.text("Начало недели")
+    rig.now = at("2026-04-11 04:59")
+    await rig.text("До пяти")
+    await menu(rig)
+    await click(rig, "Продолжить")
+    assert history() == ["До пяти"]
+    await click(rig, "Отмена")
+    rig.now += 60
+    await rig.text("Ровно в пять")
+    day = await menu(rig)
+    assert "Участники · 1" in day.text
+    await click(rig, "За неделю")
+    await click(rig, "Продолжить")
+    assert history() == ["Начало недели", "До пяти", "Ровно в пять"]
+    original = inputs()[-1]
+    rig.now += 86400
+    await rig.text("Новый день")
+    rig.start()
+    mount(rig)
+    await private(rig, "/admin")
+    await click(rig, "Требуют")
+    await click(rig, "Вернуться")
+    assert "За неделю" in rig.sent[-2][0].text
+    await click(rig, "Ещё вариант")
+    assert inputs()[-1] == original
+    assert "За весь день  ●" in buttons(await menu(rig))
+
+
+async def test_day_changed_before_continue_offers_week_instead_of_empty_generation(rig):
+    rig.now = at("2026-04-11 04:59")
+    await rig.active()
+    await rig.agree()
+    await rig.text("Вчерашняя новость")
+    await menu(rig)
+    rig.now += 60
+    panel = await click(rig, "Продолжить")
+    assert "история изменилась" in panel.text and "нет доступных" in panel.text
+    llm._completion.assert_not_awaited()
+    await click(rig, "За неделю")
+    await click(rig, "Продолжить")
+    assert history() == [FIRST, "Вчерашняя новость"]
+
+
+async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
+    await rig.active()
+    await rig.agree()
+    await rig.text("Что-то о поездах")
+    await click(rig, "Отправить сообщение", await card(rig))
+    first = await click(rig, "Стихотворение")
+    assert sum(label.endswith("✅") for label in buttons(first)) == 5
+    await click(rig, "За неделю")
+    await click(rig, "Погода")
+    await click(rig, "Реплики Лизы")
+    await click(rig, "Продолжить")
+    await click(rig, "Без адресата")
+    assert history() == ["Что-то о поездах"]
+    garden_weather.current.assert_not_awaited()
+    await click(rig, "Отмена")
+    rig.start()
+    mount(rig)
+    panel = await menu(rig, "Стихотворение")
+    assert {"За весь день  ●", "Реплики Лизы  ⬜", "Погода  ⬜"} <= set(buttons(panel))
+    await click(rig, "Погода")
+    await click(rig, "Отмена")
+    assert "Погода  ⬜" in buttons(await menu(rig, "Стихотворение"))
+    for mode in ("Дневник", "Задать вопрос"):
+        assert sum(label.endswith("✅") for label in buttons(await menu(rig, mode))) == 5
+    with userctx.user_scope(OWNER):
+        assert not (userctx.user_root() / "_request.json").exists()
+        assert all(preferences.load(2, "poem").values())
+
+
+async def test_lisa_alone_is_not_a_candidate_and_broadcast_keeps_hidden_switches(rig, monkeypatch):
+    await rig.active()
+    await rig.agree()
+    await rig.text("Только для одной группы")
+    choose_model(monkeypatch, iter([]))
+    await menu(rig, "Задать вопрос")
+    await click(rig, "Переписка участников")
+    assert "Одному участнику" not in buttons(await click(rig, "Продолжить"))
+    await click(rig, "Всей компании")
+    assert history() == [FIRST] and "reply" not in inputs()[-1]
+    await click(rig, "Отмена")
+    broadcast = await menu(rig, "Задать вопрос", "Во все")
+    assert not any("Лизы" in b or "Переписка" in b or "день" in b for b in buttons(broadcast))
+    await click(rig, "Место")
+    await click(rig, "Продолжить")
+    assert "history" not in inputs()[-1] and "place" not in inputs()[-1]
+    await click(rig, "Отмена")
+    panel = await menu(rig, "Задать вопрос")
+    assert {"Переписка участников  ⬜", "Реплики Лизы  ✅", "Место  ⬜"} <= set(buttons(panel))
+
+
+async def test_deselected_sources_stay_empty_for_repeats_and_corrections(rig):
+    await rig.active()
+    await rig.agree()
+    await rig.text("Лишняя подробность")
+    await menu(rig)
+    for label in preferences.SWITCHES.values():
+        await click(rig, label)
+    await click(rig, "Продолжить")
+    await rig.text("Поздняя реплика")
+    await click(rig, "Ещё вариант")
+    await private(rig, "Короче", await click(rig, "Сказать"))
+    assert len(inputs()) == 6
+    for data in inputs():
+        assert not {"history", "time", "day_part", "weather", "place", "reply"} & data.keys()
+    garden_weather.current.assert_not_awaited()
+
+
+@pytest.mark.parametrize("available", [True, False])
+async def test_weather_without_time_or_place_does_not_refresh(rig, available):
+    await rig.active()
+    await rig.agree()
+    await rig.text("Ветер")
+    weather = dict.fromkeys(apples.WEATHER_FIELDS, 1)
+    garden_weather.current.return_value = dict(weather, local_time="лишнее", is_day=True) if available else None
+    await menu(rig, "Стихотворение")
+    await click(rig, "Время суток")
+    await click(rig, "Место")
+    await click(rig, "Продолжить")
+    await click(rig, "Без адресата")
+    await rig.text("Новый текст")
+    await click(rig, "Ещё вариант")
+    garden_weather.current.assert_awaited_once()
+    assert history() == [FIRST, "Ветер"]
+    for data in inputs():
+        assert not {"time", "day_part", "place"} & data.keys()
+        assert data.get("weather") == (weather if available else None)
+
+
+async def test_week_limit_keeps_whole_tail_and_counts_it(rig, monkeypatch):
+    await rig.active()
+    await rig.agree()
+    for text in ("Старая", "Новая", "Последняя"):
+        await rig.text(text * 20)
+    monkeypatch.setattr(compose, "_budget", lambda *_: 500)
+    await menu(rig)
+    panel = await click(rig, "За неделю")
+    assert "1 из 4" in panel.text
+    await click(rig, "Продолжить")
+    assert history() == ["Последняя" * 20]
+    assert "1 из 4" in rig.sent[-2][0].text
+    assert len(rig.rows()) == 4
+
+
+async def test_consent_revocation_invalidates_diary_without_addressee(rig):
+    await rig.active()
+    consent = await rig.agree()
+    await rig.text("Личная деталь")
+    await menu(rig)
+    preview = await click(rig, "Продолжить")
+    assert history() == [FIRST, "Личная деталь"]
+    await rig.press(consent, uid=2)
+    await click(rig, "Отправить", preview)
+    assert not any(m.chat.id == CHAT and m.text == preview.text for m, _ in rig.sent)
