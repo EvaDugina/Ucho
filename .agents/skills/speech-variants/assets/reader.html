@@ -44,6 +44,11 @@ select{padding:5px 6px;background:var(--paper);border:1px solid #b4c5d7;min-heig
 #stats .link{margin-left:auto}
 .link,#foot button{color:var(--wine);min-height:28px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:4px}
 .link:hover,#foot button:hover{color:var(--navy)}
+#fileInfo{display:flex;align-items:baseline;flex-wrap:wrap;gap:3px 14px;margin:4px 5.4% 0;font-size:14px;color:var(--muted);overflow-wrap:anywhere}
+#panelState{overflow-wrap:anywhere;margin-bottom:4px}
+#fileInfo.problem{color:var(--wine)}
+#linkFile,#panelLink,#unlink{font-weight:600}
+#linkFile:disabled{color:var(--muted)}
 #warning{margin:12px 5.4% 0;font-size:15px;color:var(--wine)}
 #reader{padding:0 5.4%}
 section{padding:34px 0 18px}
@@ -134,7 +139,7 @@ dialog p{margin:12px 0}
 @media(max-height:500px){#bar{position:static}}
 @media print{
  body,main{background:white}#book{display:block}aside{padding:0;position:static;max-height:none}
- #bar,#nav,#jump,#showLegend,#stats,#warning,.acts,.hd button,#foot,dialog,.buttons,.edTop button{display:none!important}
+ #bar,#nav,#jump,#showLegend,#stats,#fileInfo,#warning,.acts,.hd button,#foot,dialog,.buttons,.edTop button{display:none!important}
  article{display:block;break-inside:avoid;padding:10px 0}
  h1{font-size:24pt}h2{font-size:19pt}.words{font-size:14pt}.verse{font-size:12pt}
 }
@@ -159,6 +164,7 @@ dialog p{margin:12px 0}
 <button id="choice" aria-haspopup="dialog">Мой выбор</button>
 </div>
 <div id="stats"><span id="count" role="status"></span><button id="picked" aria-pressed="false">Выбранные</button><button id="edited" aria-pressed="false">Правки</button><button id="clear" class="link">Сбросить фильтры</button></div>
+<div id="fileInfo"><button class="link" id="linkFile" hidden>Связать файл</button><span id="fileState" role="status"></span><button id="manualSave" class="link" hidden>Скачать выбор</button></div>
 <p id="warning" role="status" hidden></p>
 <div id="reader"></div>
 <div id="foot"><button id="up">К началу</button><button id="next"></button></div>
@@ -167,9 +173,11 @@ dialog p{margin:12px 0}
 <dialog id="panel" aria-labelledby="heading">
 <div class="sheetTop"><h2 id="heading">Мой выбор</h2><button class="close">Закрыть</button></div>
 <p id="brief"></p><p class="small" id="saveNote"></p>
+<p id="panelState" class="small" role="status"></p>
+<button id="panelLink" class="link" hidden>Связать файл</button><button id="unlink" class="link" hidden>Отключить автозапись в файл</button>
 <div id="send"><button id="download" class="primary">Скачать выбор</button><button id="copy">Скопировать для чата</button></div>
 <p id="transfer" role="status"></p><textarea id="shareText" hidden readonly aria-label="Текст для чата"></textarea>
-<p class="small">Для разбора прикрепите файл к чату или вставьте текст. В файле сохраняются исходные реплики, правки, отметки и заметки. Черновики помечены отдельно.</p>
+<p class="small">Для разбора без браузера сохраните JSON в «Загрузки» с предложенным именем. Автозапись обновляет один файл. «Скачать выбор» создаёт разовую копию. Включены оригиналы, правки, отметки, черновики и заметки.</p>
 <button id="reveal" class="link" aria-expanded="false">Показать итоги по версиям</button>
 <div id="summary" hidden></div>
 </dialog>
@@ -197,7 +205,7 @@ let saved={},writeOK=true;
 function storageError(){
   writeOK=false;
   $('warning').hidden=false;
-  $('warning').textContent='Автосохранение недоступно. До закрытия страницы скачайте результат через «Мой выбор».';
+  $('warning').textContent='Браузер не запоминает изменения. Проверьте запись в файл или скачайте выбор до закрытия страницы.';
 }
 try{saved=JSON.parse(localStorage.getItem(storageKey)||'{}')||{}}catch{storageError()}
 // Optional adapter for an earlier edition.
@@ -245,15 +253,193 @@ const counts=()=>({
   notes:scenes.filter(s=>s.note.trim()).length,
   covered:scenes.filter(s=>s.variants.some(v=>v.chosen)).length
 });
+// The picker grants access to one result file only. Never guess a filesystem path.
+const canLink=typeof window.showSaveFilePicker==='function';
+const bindingKey=JSON.stringify([book.id,location.pathname]);
+let db,link=null,mode='starting',writing=false,queued=null,timer,connecting=false,sessionOnly=false;
+let lastSeen='',latestDoc,revision=saved.savedAt||null;
+function answers(doc){
+  return JSON.stringify(doc.scenes.map(s=>[s.id,s.title,s.note,s.variants.map(v=>
+    [v.id,v.original,v.current,v.selected,v.draft,v.blind])]));
+}
+function fileStatus(state,detail){
+  mode=state;
+  const busy=writing||connecting||!!queued||state==='starting';
+  const name=link?.handle.name;
+  const messages={
+    starting:'Проверяю автосохранение…',
+    off:'Для автозаписи выберите «Загрузки» и оставьте предложенное имя.',
+    unavailable:'Автозапись в файл недоступна. Скачайте выбор после изменений.',
+    waiting:'Восстановите доступ, чтобы обновить файл '+name+'.',
+    saving:'Сохраняю в '+name+'…',
+    ready:'Сохранено в '+name+(sessionOnly?'. Автозапись работает до закрытия вкладки.':''),
+    error:'Файл не обновлён. Выберите новый или скачайте выбор вручную.',
+    conflict:'Содержимое отличается. Для сохранности выберите новый файл.'
+  };
+  const value=detail||messages[state];
+  $('fileState').textContent=value;$('panelState').textContent=value;
+  $('manualSave').hidden=!['unavailable','error','conflict','waiting'].includes(state);
+  $('fileInfo').classList.toggle('problem',['waiting','conflict','error'].includes(state));
+  for(const b of [$('linkFile'),$('panelLink')]){
+    b.hidden=!canLink||state==='ready'||state==='saving'||state==='starting';
+    b.disabled=busy;
+    b.textContent=state==='waiting'?'Разрешить запись':state==='conflict'||state==='error'?'Выбрать новый файл':'Связать файл';
+  }
+  $('unlink').hidden=!link;$('unlink').disabled=busy;
+}
+function openDB(){
+  return new Promise((resolve,reject)=>{
+    const req=indexedDB.open('speech-variants.files.v1',1);
+    req.onupgradeneeded=()=>req.result.createObjectStore('links');
+    req.onsuccess=()=>resolve(req.result);
+    req.onerror=req.onblocked=()=>reject(new Error('Не удалось открыть хранилище'));
+  });
+}
+function record(value){
+  return new Promise((resolve,reject)=>{
+    const t=db.transaction('links',value===undefined?'readonly':'readwrite');
+    const store=t.objectStore('links');
+    const req=value===undefined?store.get(bindingKey):value===null?store.delete(bindingKey):store.put(value,bindingKey);
+    t.oncomplete=()=>resolve(req.result);
+    t.onabort=t.onerror=()=>reject(t.error);
+  });
+}
+async function remember(){
+  if(!db){sessionOnly=true;return}
+  try{await record(link);sessionOnly=false}catch{sessionOnly=true}
+}
+async function readDisk(handle){
+  const file=await handle.getFile();
+  if(file.size===0)return '';
+  if(file.size>Math.max(10_000_000,pack(latestDoc).length*8))throw new Error('Неверный размер файла');
+  return file.text();
+}
+function pack(doc){return JSON.stringify(doc,null,2)}
+function enqueue(immediate){
+  if(!link||!['ready','saving'].includes(mode))return;
+  queued=latestDoc;
+  clearTimeout(timer);
+  fileStatus('saving');
+  if(immediate)drain();else timer=setTimeout(drain,350);
+}
+async function drain(){
+  if(writing||!queued)return;
+  writing=true;
+  let finish='ready';
+  try{
+    while(queued){
+      const doc=queued;queued=null;
+      const text=pack(doc);
+      const handle=link.handle;
+      if(await readDisk(handle)!==link.previous){finish='conflict';break}
+      if(text!==link.previous){
+        const writer=await handle.createWritable({mode:'exclusive'});
+        try{
+          if(await readDisk(handle)!==link.previous){await writer.abort();finish='conflict';break}
+          await writer.write(text);await writer.close();
+        }catch(err){try{await writer.abort()}catch{}throw err}
+        link.previous=text;
+        await remember();
+      }
+    }
+  }catch(e){
+    finish=e.name==='NotAllowedError'?'waiting':'error';
+  }finally{
+    writing=false;queued=null;fileStatus(finish);
+  }
+}
+function noteChange(doc,typing=false){
+  const fingerprint=answers(doc);
+  const changed=lastSeen!==fingerprint;
+  if(changed&&lastSeen)revision=new Date().toISOString();
+  lastSeen=fingerprint;doc.savedAt=revision;latestDoc=doc;
+  if(changed)enqueue(!typing);
+}
+async function resumeLink(){
+  if(!canLink){fileStatus('unavailable');return}
+  try{db=await openDB();link=await record()||null}catch{sessionOnly=true}
+  if(!link){fileStatus('off');return}
+  try{
+    if(!writeOK||!Array.isArray(saved.scenes)||!compatible(link.previous)){
+      fileStatus('conflict');return;
+    }
+    if(await link.handle.queryPermission({mode:'readwrite'})!=='granted'){
+      fileStatus('waiting');return;
+    }
+    await reconcile();
+  }catch{fileStatus('error')}
+}
+function compatible(text){
+  try{
+    const doc=JSON.parse(text);
+    return doc.id===book.id&&doc.format==='speech-variants-v1'&&doc.scenes.length===scenes.length&&
+      doc.scenes.every(s=>{
+        const scene=scenes.find(item=>item.id===s.id);
+        return scene&&s.title===scene.title&&s.variants.length===scene.variants.length&&
+          s.variants.every(v=>scene.variants.some(item=>item.id===v.id&&item.text===v.original));
+      });
+  }catch{return false}
+}
+async function reconcile(){
+  if(await readDisk(link.handle)!==link.previous){fileStatus('conflict');return}
+  const prev=JSON.parse(link.previous);
+  const differs=answers(prev)!==lastSeen;
+  if(differs&&(!revision||!prev.savedAt||revision<=prev.savedAt)){
+    fileStatus('conflict');return;
+  }
+  fileStatus('ready');
+  if(differs)enqueue(true);
+}
+async function connect(){
+  if(writing||connecting||queued||!canLink)return;
+  const before=mode;
+  connecting=true;
+  try{
+    if(before==='waiting'&&link){
+      const permission=await link.handle.requestPermission({mode:'readwrite'});
+      connecting=false;
+      if(permission!=='granted'){fileStatus(permission==='denied'?'error':'waiting');return}
+      await reconcile();return;
+    }
+    const handle=await window.showSaveFilePicker({
+      startIn:'downloads',suggestedName:book.id+'-choice-live.json',
+      types:[{description:'Выбор и правки',accept:{'application/json':['.json']}}]
+    });
+    const previous=await readDisk(handle);
+    connecting=false;
+    if(previous&&(!compatible(previous)||answers(JSON.parse(previous))!==lastSeen)){
+      fileStatus(before,'В этом файле уже есть другие данные. Выберите новое имя.');return;
+    }
+    link={handle,previous};
+    revision=new Date().toISOString();latestDoc.savedAt=revision;
+    if(writeOK){try{localStorage.setItem(storageKey,JSON.stringify(latestDoc))}catch{storageError()}}
+    fileStatus('ready');enqueue(true);
+  }catch(e){
+    connecting=false;
+    fileStatus(e.name==='AbortError'?before:'error');
+  }finally{connecting=false}
+}
+$('linkFile').onclick=$('panelLink').onclick=connect;
+$('unlink').onclick=async()=>{
+  if(writing||queued||connecting)return;
+  try{if(db)await record(null)}catch{fileStatus(mode,'Не удалось отключить файл. Попробуйте ещё раз.');return}
+  link=null;fileStatus('off','Связь отключена. Файл остался на диске.');
+};
+document.addEventListener('visibilitychange',()=>{if(document.hidden)drain()});
+window.addEventListener('beforeunload',event=>{
+  if(queued||writing){drain();event.preventDefault();event.returnValue=true}
+});
+
 function snapshot(){
-  return {format:'speech-variants-v1',id:book.id,title:book.title,blind,current,
+  return {format:'speech-variants-v1',id:book.id,title:book.title,savedAt:revision,blind,current,
     form:$('form').value,version:$('version').value,summary:counts(),
     scenes:scenes.map(s=>({id:s.id,title:s.title,group:s.group,mood:s.mood,context:s.context,source:s.source,
       order:s.order,note:s.note,variants:s.variants.map(v=>({id:v.id,number:v.num,label:v.label,
         form:v.mode,selected:v.chosen,blind:v.wasBlind,blindNumber:s.order.indexOf(v.id)+1,
         original:originals.get(v),current:v.current,edited:changed(v),draft:pending(v)?v.draft:null}))}))};
 }
-function persist(){
+function persist(typing=false){
+  const doc=snapshot();noteChange(doc,typing);
   if(!writeOK)return;
   try{
     if(stale){
@@ -261,7 +447,7 @@ function persist(){
       $('warning').hidden=false;
       $('warning').textContent='Часть исходных текстов изменилась. Их прежние редакции сохранены отдельно в этом браузере.';
     }
-    localStorage.setItem(storageKey,JSON.stringify(snapshot()));
+    localStorage.setItem(storageKey,JSON.stringify(doc));
   }catch{storageError()}
 }
 document.title=book.title;
@@ -371,7 +557,7 @@ function paintBody(s,v,row,body,edit,focus=false){
       hint.textContent=save.disabled?'Введите текст реплики.':pending(v)?'Черновик':'';
     }
     check();requestAnimationFrame(size);
-    input.oninput=()=>{v.draft=input.value;size();check();refresh();persist()};
+    input.oninput=()=>{v.draft=input.value;size();check();refresh();persist(true)};
     input.onkeydown=e=>{
       if(e.isComposing)return;
       if(e.key==='Escape'){e.preventDefault();cancel()}
@@ -429,7 +615,7 @@ function sceneView(s,items){
     field.hidden=!s.showNote;note.textContent=s.showNote?'Свернуть заметку':s.note.trim()?'Моя заметка':'Заметка';
     note.setAttribute('aria-expanded',String(s.showNote));
   }
-  field.oninput=()=>{s.note=field.value;persist()};paintNote();
+  field.oninput=()=>{s.note=field.value;persist(true)};paintNote();
   items.forEach(v=>renderLine(section,s,v));
 }
 function redraw(up=false){
@@ -498,7 +684,7 @@ $('reveal').onclick=()=>reveal($('summary').hidden);
 $('choice').onclick=()=>{
   const c=counts();
   $('brief').textContent='Выбрано реплик — '+c.picked+'. Сохранено правок — '+c.edited+'. Заметок — '+c.notes+'. Черновиков — '+c.drafts+'.';
-  $('saveNote').textContent=writeOK?'Выбор и правки сохраняются в этом браузере.':'Автосохранение недоступно. Скачайте результат перед закрытием страницы.';
+  $('saveNote').textContent=writeOK?'Выбор и правки сохраняются в этом браузере. Внешняя копия обновляется после привязки файла.':'Браузер не запоминает изменения. Проверьте автозапись в файл.';
   $('shareText').hidden=true;$('transfer').textContent='';
   $('summary').replaceChildren();$('reveal').hidden=versions.length<2;
   for(const name of versions){
@@ -510,9 +696,9 @@ $('choice').onclick=()=>{
   $('panel').showModal();
 };
 document.querySelector('.close').onclick=()=>$('panel').close();
-$('download').onclick=()=>{
+$('manualSave').onclick=$('download').onclick=()=>{
   const a=document.createElement('a');
-  a.href=URL.createObjectURL(new Blob([JSON.stringify(snapshot(),null,2)],{type:'application/json;charset=utf-8'}));
+  a.href=URL.createObjectURL(new Blob([pack({...snapshot(),savedAt:new Date().toISOString()})],{type:'application/json;charset=utf-8'}));
   a.download=book.id+'-choice.json';document.body.append(a);a.click();a.remove();
   setTimeout(()=>URL.revokeObjectURL(a.href),30000);
 };
@@ -540,6 +726,7 @@ function route(){
 }
 window.addEventListener('hashchange',route);
 route();
+resumeLink();
 </script>
 </body>
 </html>
