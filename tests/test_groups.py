@@ -392,6 +392,10 @@ async def test_context_cuts_only_oldest_and_retry_step(rig):
     await rig.text("Давай?", parent=first)
     assert rig.sent[-1][0].text == "Получилось"
     assert [c.args[0] for c in llm._completion.await_args_list] == ["lisa_choose","lisa_dialogue","lisa_dialogue"]
+    choice, reply, _ = llm._completion.await_args_list
+    assert apples._source(apples.DIALOGUE_CHOOSER).strip() in choice.args[1][0]["content"]
+    for path in (apples.DIALOGUE, apples.SAMPLES):
+        assert apples._source(path).strip() in reply.args[1][0]["content"]
     assert len(apples.active_edition().choices()) == 15
     assert not rig.room.reached
 

@@ -165,13 +165,21 @@ TRAITS = {
 
 # Узнаём только неизменённые файлы прежних редакций. Авторские правки
 # в любом другом поле той же версии остаются на месте.
-_BEFORE_CONTEXT = {
-    CHOOSER: "4990c6d3ea6878556be9ec0ec5a3a666921c546d6021450bf24e536471e56ff2",
-    "apples/format.md": "2b777e3b48eca3f5e47eb8172b1b5a0dff293bc254286638f6fd56bc0d2d454f",
-    POEM_FILE: "9c3934da92acca6aec4a9b1e0bda6cc0b21da9c06fca90e2138a49ad71d19577",
-    DIALOGUE_CHOOSER: "b35bca6ab690262b5a1fe8444373ca637c13fb791f07238e281a4530380066bc",
-    MEMORY: "614325576b8373eba5d3ffd94246d8e3a5582feefa8b9a84de84a24fdedafb56",
-    DIALOGUE: "ec7ac4fe1fad1375f9e44ec160f99ed0925138d4d279b3b60377ca523621109f",
+# При просмотре истории оставляем исходную интонацию каждой версии.
+_PREVIOUS_ACTIVE_DEFAULTS = {
+    CHOOSER: {"4990c6d3ea6878556be9ec0ec5a3a666921c546d6021450bf24e536471e56ff2"},
+    "apples/format.md": {"2b777e3b48eca3f5e47eb8172b1b5a0dff293bc254286638f6fd56bc0d2d454f"},
+    POEM_FILE: {"9c3934da92acca6aec4a9b1e0bda6cc0b21da9c06fca90e2138a49ad71d19577"},
+    DIALOGUE_CHOOSER: {
+        "b35bca6ab690262b5a1fe8444373ca637c13fb791f07238e281a4530380066bc",
+        "217f62bf6b43463dbed7043c497c557deec3bbad7fbf50f0a31cf0f0b7928a0c",
+    },
+    MEMORY: {"614325576b8373eba5d3ffd94246d8e3a5582feefa8b9a84de84a24fdedafb56"},
+    DIALOGUE: {
+        "ec7ac4fe1fad1375f9e44ec160f99ed0925138d4d279b3b60377ca523621109f",
+        "3ca8510904033bbdb903e7ac600e74dfec513a0d4a3054d068179608f2afffad",
+    },
+    SAMPLES: {"a22e847346ae09c349427c9c813ac3ce1c493ee893ad435448f1293ff9c65547"},
 }
 _PREVIOUS_DEFAULTS = {
     POEM_FILE: {"c0e6abd5d30aa51b0730fb3260ff36b545132b49803b5d98fce15f6ad8d50005"},
@@ -398,9 +406,9 @@ class AppleEdition(Edition):
             if sha256(text.encode()).hexdigest() in _PREVIOUS_DEFAULTS[path]:
                 self.prompts[path] = _source(path)
         if not (info.context or {}).get("historical"):
-            for path in self.prompts.keys() & _BEFORE_CONTEXT.keys():
+            for path in self.prompts.keys() & _PREVIOUS_ACTIVE_DEFAULTS.keys():
                 text = self.prompts[path].replace("\r\n", "\n").strip()
-                if sha256(text.encode()).hexdigest() == _BEFORE_CONTEXT[path]:
+                if sha256(text.encode()).hexdigest() in _PREVIOUS_ACTIVE_DEFAULTS[path]:
                     self.prompts[path] = _source(path)
         m.text = self.prompts[MASK_FILE]
         if m.description == "Лиза сама выбирает настроение и форму отклика.":

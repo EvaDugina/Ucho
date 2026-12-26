@@ -37,6 +37,9 @@ class AppleDrafts(Drafts):
                 self.commit(current, "Лиза в яблоках · Вопрос Лизы")
             elif not apples.GROUP_FILES.keys() <= previous["prompts"].keys():
                 self.commit(current, "Лиза в яблоках · Публикации в беседах")
+            elif any(previous["prompts"].get(p) != current["prompts"][p]
+                     for p in (apples.DIALOGUE, apples.DIALOGUE_CHOOSER, apples.SAMPLES)):
+                self.commit(current, "Лиза в яблоках · Короткие реплики в разговоре")
             elif any(previous.get(key, {}) != current[key] for key in ("prompts", "masks", "speech")):
                 self.commit(current, "Лиза в яблоках · Дневник для себя")
         else:

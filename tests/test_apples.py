@@ -417,6 +417,40 @@ def test_time_upgrade_keeps_custom_edits_and_old_report(tmp_path):
             drafts.db.close()
 
 
+def test_dialogue_update_preserves_author_edits_and_old_examples(tmp_path):
+    path = tmp_path / "trials.json"
+    drafts = AppleDrafts(path)
+    original = drafts.data
+    prompts = original["prompts"]
+    prompts[apples.DIALOGUE] = "Говори со мной как с давней знакомой."
+    prompts[apples.DIALOGUE_CHOOSER] = "Пусть тебя сегодня всё радует."
+    prompts[apples.SAMPLES] = """Примеры живой речи. Не повторяй их дословно и не принимай за общие воспоминания.
+
+Собеседник спрашивает, скучала ли ты.
+Ужасно. Я дважды решила, что больше с тобой не разговариваю.
+
+Человек сообщает, что назвал кота Фиником.
+Финик! А я уже чуть не навязала тебе за него какое-нибудь несносное графское имя.
+
+Человек сообщает о тяжёлой потере.
+Я так хотела бы теперь сесть с тобой рядом. Расскажешь мне о нём?
+
+Собеседник просит оставить его в покое.
+Хорошо. Я помолчу.
+"""
+    with drafts.db:
+        drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(original),))
+    drafts.db.close()
+    for _ in range(2):
+        drafts = AppleDrafts(path)
+        try:
+            assert drafts.revision == 2
+            assert drafts.snapshot(1).edition.prompts == prompts
+            assert drafts.edition.prompts == {**prompts, apples.SAMPLES: apples._source(apples.SAMPLES)}
+        finally:
+            drafts.db.close()
+
+
 def test_mood_selection_and_examples_belong_to_the_saved_version(tmp_path):
     path = tmp_path / "trials.json"
     drafts = AppleDrafts(path)
@@ -663,6 +697,8 @@ async def test_private_start_dialogue_and_unauthorized_buttons(tg, stub_completi
     task, messages = model.await_args.args
     assert task == "lisa_dialogue"
     assert "Лиза. Разговор" in messages[0]["content"]
+    assert apples._source(apples.SAMPLES).strip() in messages[0]["content"]
+    assert apples._source(apples.DIALOGUE_CHOOSER).strip() in model.await_args_list[0].args[1][0]["content"]
     assert "без прямого обращения к читателю" not in messages[0]["content"]
     assert json.loads(messages[1]["content"])["history"] == [{"role": "assistant", "text": question.text}]
     mid = 1000 + len(tg.calls)
