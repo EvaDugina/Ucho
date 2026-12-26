@@ -1,5 +1,6 @@
 """Автономные проверки через Docker с Bash и Git. Все ветки и контейнеры тестовые."""
 import os
+import re
 import subprocess
 import tempfile
 import unittest
@@ -88,6 +89,7 @@ case "$*" in
     'run --rm --pull never --network none '*)
         [[ $* == *"$new pytest "*"tests/smoke" && $fault != tests ]]
         if [[ $fault == race ]]; then git -C origin update-ref refs/heads/master "$before"; fi
+        if [[ $fault == lost_tag ]]; then git -C origin update-ref -d refs/tags/0.1.0; fi
         if [[ $fault == override ]]; then touch compose.server.yml; fi
         if [[ $fault == replace ]]; then echo "local local plain ucho group-keys replaced" >volume; fi;;
     'exec '*' sh -ec '*)
@@ -173,23 +175,83 @@ else exec /usr/bin/git "$@"; fi
         self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
         return result.stdout.strip()
 
-    def publish(self):
-        response = self.remote("check", self.target, self.before).split()
-        self.assertEqual(response[:2], ["READY", self.before])
-        self.git("-C", "source", "merge-base", "--is-ancestor", self.before, self.target)
-        self.git("-C", "source", "push", "--no-follow-tags", "--recurse-submodules=no",
-                 "origin", self.target + ":refs/heads/stable")
-        return ["deploy", self.target, *response[1:]]
+    def publish(self, *, stable=None):
+        stable = stable or self.before
+        response = self.remote("check", self.target, stable).split()
+        self.assertEqual(response[0], "READY")
+        if stable == self.before:
+            self.assertEqual(response[1], self.before)
+        self.git("-C", "source", "merge-base", "--is-ancestor", stable, self.target)
+        # Воспроизводим локальную публикацию из SKILL.md на изолированном origin.
+        lines = self.git("-C", "source", "ls-remote", "--tags", "origin").splitlines()
+        refs = {ref: sha for sha, ref in (line.split() for line in lines)}
+        versions = [ref.removeprefix("refs/tags/") for ref in refs
+                    if re.fullmatch(r"refs/tags/(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", ref)]
+        matching = [v for v in versions if refs.get(f"refs/tags/{v}^{{}}") == self.target]
+        updates = [] if stable == self.target else [self.target + ":refs/heads/stable"]
+        if matching:
+            version, = matching
+            tag = refs["refs/tags/" + version]
+        else:
+            major, minor, _ = max((tuple(map(int, v.split("."))) for v in versions), default=(0, 0, 0))
+            version = f"{major}.{minor + 1}.0"
+            ref = "refs/tags/" + version
+            self.git("-C", "source", "tag", "-a", version, self.target, "-m", "Яблонная " + version)
+            tag = self.git("-C", "source", "rev-parse", "--verify", ref)
+            self.assertEqual(self.git("-C", "source", "cat-file", "-t", tag), "tag")
+            self.assertEqual(self.git("-C", "source", "rev-parse", ref + "^{commit}"), self.target)
+            updates.append(tag + ":" + ref)
+        if updates:
+            self.git("-C", "source", "push", "--atomic", "--no-follow-tags", "--recurse-submodules=no",
+                     "origin", *updates)
+        return ["deploy", self.target, *response[1:], version, tag]
 
     def test_release_and_current(self):
         output = self.remote(*self.publish())
         self.assertIn("NOTES SENT\nLIVE " + self.target, output)
         self.assertEqual((self.lab / f"notes-{self.target}").read_bytes(), b"target\0\n")
-        args = self.remote("check", self.target, self.target).split()
-        self.assertIn("CURRENT ", self.remote("deploy", self.target, *args[1:]))
+        self.assertIn("CURRENT ", self.remote(*self.publish(stable=self.target)))
+        self.assertEqual(self.git("-C", "origin", "tag"), "0.1.0")
         calls = (self.lab / "calls").read_text()
         self.assertEqual(calls.count("up -d"), 1)
         self.assertEqual(calls.count("deploy.patch_notes"), 1)
+
+    def test_tag_uses_published_commit_and_numeric_version(self):
+        for version in ("0.9.0", "0.10.1", "preview"):
+            self.git("-C", "source", "tag", "-a", version, self.before, "-m", version)
+            self.git("-C", "source", "push", "origin", "refs/tags/" + version)
+        local = self.commit("не опубликован")
+        args = self.publish()
+        self.assertEqual(args[-2], "0.11.0")
+        self.assertEqual(self.git("-C", "origin", "rev-parse", "0.11.0^{commit}"), self.target)
+        self.assertEqual(self.git("-C", "source", "rev-parse", "HEAD"), local)
+        self.assertIn("LIVE ", self.remote(*args))
+
+    def test_missing_wrong_or_lightweight_tag_stops_before_fetch(self):
+        args = self.publish()
+        self.assertEqual(self.remote(*args[:-2], ok=False), "STOP arguments")
+        self.assertEqual(self.remote(*args[:-2], "0.*.0", args[-1], ok=False), "STOP arguments")
+        self.assertEqual(self.remote(*args[:-2], "0.2.0", args[-1], ok=False), "STOP refs")
+        self.assertEqual(self.remote(*args[:-1], "1" * 40, ok=False), "STOP refs")
+        self.git("-C", "origin", "tag", "0.3.0", self.target)
+        self.assertEqual(self.remote(*args[:-2], "0.3.0", self.target, ok=False), "STOP refs")
+        self.git("-C", "origin", "tag", "-a", "0.4.0", self.before, "-m", "old")
+        old = self.git("-C", "origin", "rev-parse", "refs/tags/0.4.0")
+        self.assertEqual(self.remote(*args[:-2], "0.4.0", old, ok=False), "STOP refs")
+        self.assertEqual(self.git("-C", "app", "rev-parse", "HEAD"), self.before)
+        self.assertNotIn("image tag", (self.lab / "calls").read_text())
+
+    def test_tag_disappears_before_switch(self):
+        self.failure("lost_tag", "STOP before-switch", 0)
+
+    def test_atomic_push_rejects_tag_collision_without_moving_stable(self):
+        self.git("-C", "origin", "tag", "-a", "0.1.0", self.before, "-m", "reserved")
+        self.git("-C", "source", "tag", "-a", "0.1.0", self.target, "-m", "collision")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.git("-C", "source", "push", "--atomic", "--no-follow-tags", "--recurse-submodules=no",
+                     "origin", self.target + ":refs/heads/stable", "refs/tags/0.1.0:refs/tags/0.1.0")
+        self.assertEqual(self.git("-C", "origin", "rev-parse", "stable"), self.before)
+        self.assertEqual(self.git("-C", "origin", "rev-parse", "0.1.0^{commit}"), self.before)
 
     def test_notes_use_only_subject_and_selected_trailers(self):
         self.target = self.commit("feat(chat): заголовок\n\nСлужебный текст\n\n"
@@ -245,17 +307,17 @@ notify_owner
 
     def test_equal_branches_with_old_server(self):
         self.git("-C", "source", "push", "origin", "master:stable")
-        args = self.remote("check", self.target, self.target).split()
+        args = self.publish(stable=self.target)
         self.assertEqual(self.git("-C", "app", "rev-parse", "HEAD"), self.before)
-        self.assertIn("LIVE " + self.target, self.remote("deploy", self.target, *args[1:]))
+        self.assertEqual(self.git("-C", "origin", "rev-parse", "0.1.0^{commit}"), self.target)
+        self.assertIn("LIVE " + self.target, self.remote(*args))
         self.assertEqual(self.git("-C", "app", "rev-parse", "HEAD"), self.target)
 
     def test_group_keys_and_next_release(self):
         self.update_compose()
         self.assertIn("LIVE " + self.target, self.remote(*self.publish()))
         self.assertEqual((self.lab / "mounted").read_text().strip(), "ucho_group-keys")
-        args = self.remote("check", self.target, self.target).split()
-        self.assertIn("CURRENT ", self.remote("deploy", self.target, *args[1:]))
+        self.assertIn("CURRENT ", self.remote(*self.publish(stable=self.target)))
         self.assertEqual((self.lab / "calls").read_text().count("up -d"), 1)
         self.before = self.target
         self.env["old"] = self.new
@@ -263,6 +325,7 @@ notify_owner
         self.target = self.commit("next")
         self.git("-C", "source", "push", "origin", "master")
         self.assertIn("LIVE " + self.target, self.remote(*self.publish()))
+        self.assertEqual(self.git("-C", "origin", "tag"), "0.1.0\n0.2.0")
         self.assertEqual((self.lab / f"notes-{self.target}").read_bytes(), b"next\0\n")
         self.assertIn("first", (self.lab / "volume").read_text())
 
@@ -270,8 +333,8 @@ notify_owner
         self.update_compose()
         self.failure("tests", "STOP smoke", 0)
         self.env["fault"] = ""
-        args = self.remote("check", self.target, self.target).split()
-        self.assertIn("LIVE ", self.remote("deploy", self.target, *args[1:]))
+        self.assertIn("LIVE ", self.remote(*self.publish(stable=self.target)))
+        self.assertEqual(self.git("-C", "origin", "tag"), "0.1.0")
 
     def test_group_keys_rollback(self):
         self.update_compose()

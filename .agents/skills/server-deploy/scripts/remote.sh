@@ -20,9 +20,18 @@ config_id() { inspect_bot '{{index .Config.Labels "com.docker.compose.config-has
 owner() { inspect_bot '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.Config.Image}}'; }
 
 check_refs() {
-    local refs
-    refs=$(git ls-remote --sort=refname --refs origin refs/heads/master refs/heads/stable)
-    [[ $refs == "$target"$'\trefs/heads/master\n'"$1"$'\trefs/heads/stable' ]]
+    local refs expected tag
+    local patterns=(refs/heads/master refs/heads/stable)
+    expected="$target"$'\trefs/heads/master\n'"$1"$'\trefs/heads/stable'
+    if [[ -n $version ]]; then
+        # До публикации проверяем только ветки. Затем сверяем и сам объект
+        # аннотированного тега, и коммит, на который он указывает.
+        tag="refs/tags/$version"
+        patterns+=("$tag" "$tag^{}")
+        expected+=$'\n'"$tag_id"$'\t'"$tag"$'\n'"$target"$'\t'"$tag^{}"
+    fi
+    refs=$(git ls-remote --sort=refname origin "${patterns[@]}")
+    [[ $refs == "$expected" ]]
 }
 
 check_tree() {
@@ -220,11 +229,16 @@ trap finish EXIT
 release() {
     # EXIT выполняется после выхода из функции. Состояние отката нужно оставить
     # доступным до завершения процесса, в том числе при срабатывании errexit.
-    local mode=$1 target=$2 head path created next_disk since live_id
+    local mode=$1 target=$2 head path created next_disk since live_id version='' tag_id=''
     [[ $target =~ ^[a-f0-9]{40}$ ]]
     case "$mode" in
         check) [[ $# == 3 && $3 =~ ^[a-f0-9]{40}$ ]] ;;
-        deploy) [[ $# == 6 && $3 =~ ^[a-f0-9]{40}$ && $4 =~ ^[a-f0-9]{64}$ && $5 =~ ^[a-f0-9]{64}$ && $6 =~ ^[a-f0-9]{64}$ ]] ;;
+        deploy)
+            [[ $# == 8 && $3 =~ ^[a-f0-9]{40}$ && $4 =~ ^[a-f0-9]{64}$ && $5 =~ ^[a-f0-9]{64}$ && $6 =~ ^[a-f0-9]{64}$ ]]
+            version=$7
+            tag_id=$8
+            [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && $tag_id =~ ^[a-f0-9]{40}$ ]]
+            ;;
         *) return 1 ;;
     esac
 
