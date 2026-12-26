@@ -1,0 +1,37 @@
+services:
+  bot:
+    build:
+      context: .
+      args:
+        # Public cache of the Docker Official Image. This avoids Docker Hub's
+        # anonymous pull limit on fresh VPS deploys; override after docker login
+        # with PYTHON_BASE_IMAGE=python:3.12-slim if needed.
+        PYTHON_BASE_IMAGE: ${PYTHON_BASE_IMAGE:-mirror.gcr.io/library/python:3.12-slim}
+        # Standard Docker proxy build args for apt/pip inside image builds.
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-}
+        ALL_PROXY: ${ALL_PROXY:-}
+    container_name: ucho-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TZ: Europe/Moscow
+      # Non-secret AITunnel fallback route. If OPENROUTER_API_KEY is set in .env,
+      # bot/config.py prefers OpenRouter and ignores these AITunnel model defaults.
+      AITUNNEL_BASE_URL: https://api.aitunnel.ru/v1
+      LLM_MODEL_DEFAULT: gemini-3.8-flash
+      LLM_MODEL_FALLBACKS: gemini-3.7-flash
+      CONTAINER_LOG_DIR: ${CONTAINER_LOG_DIR:-/app/.logs}
+      CONTAINER_LOG_MAX_BYTES: ${CONTAINER_LOG_MAX_BYTES:-10485760}
+      CONTAINER_LOG_BACKUP_COUNT: ${CONTAINER_LOG_BACKUP_COUNT:-5}
+      BACKUP_PATH: /backups
+    volumes:
+      - ./.logs:/app/.logs
+      # Путь к папке вольта на хосте берётся из VAULT_HOST_PATH в .env.
+      # Без этой переменной compose упадёт с понятной ошибкой — это сознательно,
+      # чтобы путь не дублировался в двух местах.
+      - "${VAULT_HOST_PATH:?set VAULT_HOST_PATH in .env (see .env.example)}:/vault"
+      # Готовые снимки доступны на хосте и переживают пересоздание контейнера.
+      - "${BACKUP_HOST_PATH:-../UchoBackups}:/backups"

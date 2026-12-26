@@ -9,21 +9,19 @@ from typing import Literal
 
 from pydantic import ConfigDict, TypeAdapter, ValidationInfo, create_model, model_validator
 
+from .. import command_catalog
 from ..groups import authors
 from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
 from . import garden_time
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
-COMMAND_MODES = {"liza": "free", "poem": "poem", "ask": "question"}
-# Два способа письма и их авторские настройки сохраняются внутри одной команды.
-MODES = ("reaction", "free", "weather", "poem", "question")
+COMMAND_MODES = command_catalog.ENTRIES
+MODES = ("reaction", *command_catalog.MODES)
 SOURCES = {"history": "История", "memory": "Память", "weather": "Погода", "time": "Время", "place": "Место"}
 DEFAULT_SOURCES = {
     "reaction": ("history", "memory", "time"),
-    "free": ("weather", "time", "place"),
-    "poem": ("time",),
-    "question": ("history", "memory", "time"),
+    **{c.modes[0].key: c.sources for c in command_catalog.COMMANDS if c.modes},
 }
 WEATHER_FIELDS = ("condition", "temperature_c", "feels_like_c", "precipitation_mm", "wind_m_s")
 PLACE_FILE = "apples/place.md"
@@ -60,10 +58,7 @@ REFERENCE_COUNT = 105
 PUBLICATION = PROMPTS / "published" / "apples.json"
 STEPS = {
     "reaction": ("Реакция Лизы", "apples/reaction.md", 0.85),
-    "free": ("Свободная запись", "apples/free.md", 0.85),
-    "weather": ("Запись по погоде", "apples/weather.md", 0.85),
-    "poem": ("Визуальная поэзия", POEM_FILE, 0.85),
-    "question": ("Вопрос Лизы", QUESTION_FILE, 0.85),
+    **{key: (m.title, m.prompt, m.temperature) for key, m in command_catalog.MODES.items()},
 }
 CHOOSER = "apples/choose.md"
 CHOOSE_TASK = "lisa_choose"
@@ -363,7 +358,9 @@ class AppleEdition(Edition):
             if not prompts.keys() & DIALOGUE_FILES.keys():
                 prompts = {**prompts, **{path: _source(path) for path in DIALOGUE_FILES}}
                 data = {**data, "prompts": prompts}
-            for path in (POEM_FILE, PLACE_FILE, QUESTION_FILE, *GROUP_FILES):
+            extensions = (m.prompt for m in command_catalog.MODES.values()
+                          if m.key not in {"free", "weather", "question", "poem"})
+            for path in (POEM_FILE, PLACE_FILE, QUESTION_FILE, *GROUP_FILES, *extensions):
                 if path not in prompts:
                     prompts = {**prompts, path: _source(path)}
                     data = {**data, "prompts": prompts}
@@ -602,15 +599,11 @@ def active_edition():
     return edition if isinstance(edition, AppleEdition) else published()
 
 
-async def generate(mode: str, *, day_part: str | None = None, text: str = "", weather: dict | None = None,
-                   context: dict | None = None, dialogue: dict | None = None,
-                   exclude=None, chosen=None, on_choice=None, returning=None) -> dict:
-    from .. import llm, model_context
-
+def prepare_input(mode, text, context, returning, dialogue, day_part, weather):
     group_history = returning == "group" and context and context.get("history")
     if mode not in MODES or (mode == "reaction") != bool(text.strip() or group_history):
         raise ValueError("Для реакции нужна одна запись")
-    task = {"poem": "lisa_poem", "question": "lisa_question"}.get(mode, "lisa_entry")
+    task = command_catalog.MODES[mode].task if mode != "reaction" else "lisa_dialogue"
     if context is not None:
         if mode in ("free", "weather") and (mode == "weather") != ("weather" in context):
             raise ValueError("Проверь контекст записи")
@@ -638,6 +631,15 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
             if "is_day" in weather:
                 conditions["light"] = "светло" if weather["is_day"] else "темно"
             data["weather"] = conditions
+    return task, data, dialogue
+
+
+async def generate(mode: str, *, day_part: str | None = None, text: str = "", weather: dict | None = None,
+                   context: dict | None = None, dialogue: dict | None = None,
+                   exclude=None, chosen=None, on_choice=None, returning=None) -> dict:
+    from .. import llm, model_context
+
+    task, data, dialogue = prepare_input(mode, text, context, returning, dialogue, day_part, weather)
     active = model_context.experiment.get()
     studio = active if isinstance(getattr(active, "edition", None), AppleEdition) else None
     edition = active_edition()

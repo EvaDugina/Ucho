@@ -8,6 +8,7 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
 
 from .. import config
 from .. import lisa_lines as lines
+from ..callbacks import acknowledge
 from ..owner.ledger import safe
 from ..owner.reports import update_marks
 from . import delivery, voice
@@ -220,7 +221,8 @@ async def incoming(runtime, message, update_id=0):
         mid = message.message_id
         at = int(message.date.timestamp())
         direct = _direct(runtime, room, message)
-        away = runtime.admin and runtime.admin.book.epoch
+        offline = getattr(runtime, 'offline', None)
+        away = runtime.admin and (runtime.admin.book.epoch or offline)
         mentioned = bool(away and not direct and message.text and message.entities
                          and await runtime.admin.away.mentioned(message))
         if not room.admin and not direct and not mentioned:
@@ -245,7 +247,7 @@ async def incoming(runtime, message, update_id=0):
                 else ("direct" if direct else "message"), maintenance=away or None,
             )
             if away and (direct or mentioned):
-                runtime.admin.away.collect_group(room, row)
+                runtime.admin.away.collect_group(room, row, offline=offline)
         else:
             room.arrived(mid, at)
         runtime.interrupt(room, automatic_only=True)
@@ -285,16 +287,9 @@ def make_router(runtime):
 
     @router.callback_query(F.data.startswith("grp:"))
     async def manage(query: CallbackQuery, event_update: Update):
-        ok = await callback(runtime, query, event_update.update_id)
         if not runtime.replaying:
-            action = query.data.rsplit(":", 1)[-1]
-            if action in {"seen", "again", "skip"}:
-                await query.answer("Готово" if ok else "Кнопка недоступна или устарела.")
-            elif not ok:
-                await query.answer(lines.STALE)
-            else:
-                await query.answer(lines.LATER if action == "later" else None)
-        return ok
+            await acknowledge(query)
+        return await callback(runtime, query, event_update.update_id)
 
     @router.message(F.chat.type == "private", F.text.regexp(LINK))
     async def open_panel(message: Message):

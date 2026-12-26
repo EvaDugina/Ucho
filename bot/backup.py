@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .atomic import atomic_write_json
+from .atomic import atomic_write_json, atomic_write_text
 
 _SNAPSHOT_NAME = re.compile(r"^backup-\d{8}T\d{12}Z$")
 log = logging.getLogger(__name__)
@@ -90,6 +90,10 @@ def prune_backups(destination: Path, *, keep: int = 4) -> int:
     return len(old_paths)
 
 
+def _fail_walk(error: OSError):
+    raise error
+
+
 def create_backup(
     source: Path,
     destination: Path,
@@ -125,7 +129,7 @@ def create_backup(
     count = 0
     total = 0
     try:
-        for root, dirs, files in os.walk(source, followlinks=False):
+        for root, dirs, files in os.walk(source, onerror=_fail_walk, followlinks=False):
             current = Path(root)
             excluded_dirs = {".git", ".obsidian", ".ssh"}
             for name in dirs:
@@ -234,7 +238,7 @@ def restore_backup(snapshot: Path, destination: Path) -> Path:
         if not _matches_manifest(staging, manifest):
             raise ValueError("restored files differ from backup")
         if any((staging / ".ucho").glob("admin-*.sqlite3")):
-            (staging / ".ucho" / "restored").write_text(uuid.uuid4().hex, encoding="ascii")
+            atomic_write_text(staging / ".ucho" / "restored", uuid.uuid4().hex)
         os.rename(staging, destination)
     except Exception:
         if staging.exists() and staging.resolve(strict=False).parent == destination.parent:

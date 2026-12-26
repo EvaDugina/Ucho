@@ -282,6 +282,8 @@ class Team:
             raise Unavailable("Приглашение закрыто.")
         buttons = []
         body = self.details(grant)
+        if key.startswith("restore-"):
+            body.insert(0, "После восстановления доступа нет. Сверь роль и список бесед.")
         if grant.uid:
             buttons.append(("✅ Назначить", self.commit, grant, False, key))
         else:

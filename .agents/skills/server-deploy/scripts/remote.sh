@@ -7,10 +7,20 @@ export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o Con
 exec 3>&1 >/dev/null 2>&1
 stage=arguments
 switching=0
-# Разрешён только проверенный переход между двумя версиями файла в Git.
+# Разрешён только проверенный переход между известными версиями файла в Git.
 legacy=b7a178bf1e2964fc95d00c59364c00741265585f
 with_keys=518830d3be40821bce49ed220026ba8186baeefb
+versioned=5c3853ee71f32d1fa6eb9a272279ee21b20008f9
 keys_volume=ucho_group-keys
+
+# Аргумент сборки не меняет подключения работающего контейнера.
+layout_for() {
+    case "$1" in
+        "$legacy") echo "$legacy" ;;
+        "$with_keys"|"$versioned") echo "$with_keys" ;;
+        *) return 1 ;;
+    esac
+}
 
 report() { printf '%s\n' "$*" >&3; }
 inspect_bot() { docker container inspect --format "$1" ucho-bot; }
@@ -48,7 +58,7 @@ check_tree() {
 compose_blob() {
     local blob
     blob=$(git rev-parse --verify "$1:docker-compose.yml") || return 1
-    [[ $blob == "$legacy" || $blob == "$with_keys" ]] || return 1
+    layout_for "$blob" >/dev/null || return 1
     [[ $(git ls-tree "$1" -- docker-compose.yml) == "100644 blob $blob"$'\tdocker-compose.yml' ]] || return 1
     printf '%s\n' "$blob"
 }
@@ -88,7 +98,7 @@ check_files() {
     [[ $(git hash-object --no-filters docker-compose.yml) == "$disk" ]] || return 1
     [[ $(settings_stamp) == "$settings" ]] || return 1
     [[ $(compose_bot config --services) == bot && $(compose_bot config --images) == ucho-bot ]] || return 1
-    if [[ $disk == "$with_keys" ]]; then expected=group-keys; fi
+    if [[ $(layout_for "$disk") == "$with_keys" ]]; then expected=group-keys; fi
     volumes=$(compose_bot config --volumes) || return 1
     [[ $volumes == "$expected" ]]
 }
@@ -194,7 +204,7 @@ rollback() {
     fi
     docker image tag "$backup" ucho-bot || return 1
     # Compose мог успеть создать том, но ещё не заменить контейнер.
-    if [[ -z $keys_before && $disk == "$with_keys" ]]; then
+    if [[ -z $keys_before && $(layout_for "$disk") == "$with_keys" ]]; then
         keys_before=$(keys_identity) || return 1
     fi
     if [[ $active == "$original" && $(inspect_bot '{{.State.Status}}') == running ]]; then
@@ -205,7 +215,7 @@ rollback() {
     check_files || return 1
     check_volume "$initial" || return 1
     start_bot || return 1
-    healthy "$previous" "$disk"
+    healthy "$previous" "$(layout_for "$disk")"
 }
 
 finish() {
@@ -277,12 +287,10 @@ release() {
     for path in ../compose.server.yml .env; do
         [[ -f $path && ! -L $path && $(stat -c %Z "$path") -lt $created ]]
     done
-    if [[ $disk == "$initial" ]]; then
-        [[ $(stat -c %Z docker-compose.yml) -lt $created ]]
-    else
+    if [[ $(layout_for "$disk") != "$initial" || $(stat -c %Z docker-compose.yml) -ge $created ]]; then
         # Незавершённая сборка после fast-forward: до переключения мог
         # остаться исходный контейнер без тома. Требуем закреплённый образ.
-        [[ $initial == "$legacy" && $disk == "$with_keys" ]]
+        [[ $(layout_for "$disk") == "$with_keys" && ( $initial == "$legacy" || $disk == "$versioned" ) ]]
         [[ $(image_id "ucho-bot:rollback-${previous#sha256:}") == "$previous" ]]
     fi
     check_original
@@ -308,11 +316,11 @@ release() {
     git merge-base --is-ancestor "$head" "$target"
     git diff --quiet "$head" "$target" -- .dockerignore
     next_disk=$(compose_blob "$target")
-    [[ $next_disk == "$disk" || ( $disk == "$legacy" && $next_disk == "$with_keys" ) ]]
+    [[ $next_disk == "$disk" || $disk == "$legacy" || ( $disk == "$with_keys" && $next_disk == "$versioned" ) ]]
     check_tree "$head"
-    if [[ $initial == "$disk" && $head == "$target" && $(image_id "ucho-bot:stable-$target") == "$previous" ]]; then
+    if [[ $initial == "$(layout_for "$disk")" && $head == "$target" && $(image_id "ucho-bot:stable-$target") == "$previous" ]]; then
         stage=current
-        healthy "$previous" "$disk"
+        healthy "$previous" "$(layout_for "$disk")"
         report "CURRENT $target $previous"
         return
     fi
@@ -336,6 +344,7 @@ release() {
     check_original
     report "HEAD $target"
     stage=build
+    export UCHO_VERSION="${version:-$target}"
     # До успешной проверки обычный compose up должен находить прежнюю сборку.
     printf 'services:\n  bot:\n    image: ucho-bot:candidate\n' | compose_bot -f - build bot
     candidate=$(image_id ucho-bot:candidate)
@@ -343,6 +352,12 @@ release() {
     stage=smoke
     docker run --rm --pull never --network none -e VAULT_PATH=/tmp/ucho-test \
         -e BACKUP_PATH=/tmp/ucho-test-backups "$candidate" pytest -p no:cacheprovider tests/smoke
+    if [[ $disk == "$versioned" ]]; then
+        stage=storage-access
+        # Скрипт из кандидата работает под его UID. Читает только метаданные.
+        docker run --rm --pull never --network none --volumes-from "$original" \
+            "$candidate" python -m deploy.check_storage
+    fi
     report "TESTED $candidate"
 
     stage=before-switch
@@ -356,12 +371,12 @@ release() {
     docker image tag "$candidate" ucho-bot
     switching=1
     start_bot
-    if [[ $disk == "$with_keys" ]]; then
+    if [[ $(layout_for "$disk") == "$with_keys" ]]; then
         stage=keys-access
         check_keys_access "$(inspect_bot '{{.Id}}')"
     fi
     stage=health
-    healthy "$candidate" "$disk"
+    healthy "$candidate" "$(layout_for "$disk")"
     switching=0
     stage=mark
     docker image tag "$candidate" "ucho-bot:stable-$target"

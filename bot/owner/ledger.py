@@ -150,6 +150,7 @@ class Ledger:
                 db, "restored"
             ) != self.restore_id():
                 self.restoring = True
+                access.suspend_restored(db)
                 db.execute("UPDATE queue SET state='unknown' WHERE state IN ('waiting','held')")
                 db.execute("DELETE FROM settings WHERE name LIKE 'away:%'")
                 if self.epoch:

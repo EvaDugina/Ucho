@@ -4,10 +4,13 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-from .. import ratelimit, session_log, userctx
+from aiogram.types import Message
+
+from .. import ratelimit, request_runtime, session_log, userctx
 from ..atomic import atomic_write_json
 from ..errors import LLMError
 from ..groups.state import token
+from ..services import dialogue_memory
 from ..services import war_news as news
 from ..services import war_voice as voice
 from .access import allowed
@@ -47,6 +50,43 @@ def submitted(message, args=None):
     return text, "Материал собеседника", ""
 
 
+def input_path(bot_id, uid):
+    return userctx.root_for(uid) / ".ucho" / f"war-input-{bot_id}.json"
+
+
+def pending_input(bot_id, uid):
+    path = input_path(bot_id, uid)
+    if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink():
+        raise Unavailable("Недоступное хранилище /war.")
+    if not path.exists():
+        return None
+    state = json.loads(path.read_text("utf-8"))
+    if state and (state["bot"], state["uid"], state["chat"]) != (bot_id, uid, uid):
+        raise Unavailable("Устаревший адрес /war.")
+    return state
+
+
+def material(message):
+    return {"source": submitted(message), "message": {
+        "message_id": message.message_id, "date": int(message.date.timestamp()),
+        "chat": {"type": "private", "id": message.chat.id}, "text": message.text or message.caption,
+        "from": {"id": message.chat.id, "is_bot": False, "first_name": "Автор"},
+    }}
+
+
+def hold_offline(bot_id, message):
+    uid = message.chat.id
+    state = pending_input(bot_id, uid)
+    if not state:
+        return False
+    # Намерение во время простоя не определяем автоматически.
+    if state["material"]:
+        return state["origin"] == message.message_id
+    state.update(origin=message.message_id, material=material(message))
+    atomic_write_json(input_path(bot_id, uid), state)
+    return True
+
+
 class WarMenu:
     def __init__(self, ui, publisher=None):
         self.ui = ui
@@ -54,27 +94,86 @@ class WarMenu:
         self.pending = None
         self.current = None
         self.target = self.parent = None
+        self.prompt = self.material = self.origin = None
+        state = pending_input(ui.bot.id, ui.owner)
+        if state:
+            self.pending = self.current = state["key"]
+            self.target, self.prompt = state["target"], state["prompt"]
+            self.material, self.origin = state["material"], state["origin"]
+            self.saved_version = state["version"]
+
+    def persist(self):
+        state = {}
+        if self.pending:
+            state = dict(bot=self.ui.bot.id, uid=self.ui.owner, chat=self.ui.owner, step="source",
+                         key=self.pending, target=self.target, prompt=self.prompt, version=self.saved_version,
+                         material=self.material, origin=self.origin)
+        atomic_write_json(input_path(self.ui.bot.id, self.ui.owner), state)
+
+    async def clarify(self):
+        self.check(self.pending)
+        await self.ui.post("Куда отнести присланный текст?",
+                           ("Для записи", self.decide, self.pending, "war"),
+                           ("Для разговора", self.decide, self.pending, "dialogue"),
+                           ("Отмена", self.decide, self.pending, "cancel"))
+
+    async def decide(self, key, choice):
+        self.check(key)
+        if not self.material or key != self.pending:
+            raise Unavailable("Этот выбор уже закрыт.")
+        saved = self.material
+        if choice == "war":
+            return await self.act(key, "input", saved["source"])
+        self.reset()
+        if choice == "dialogue":
+            from ..apple_telegram import react
+            message = Message.model_validate(saved["message"], context={"bot": self.ui.bot})
+            return await react(message)
+        await self.ui.post("Выбор отменён.")
+
+    async def receive(self, message):
+        self.check(self.pending)
+        if self.material:
+            self.ui.store.remember_service(self.ui.owner, message.message_id)
+            return await self.clarify()
+        self.origin = message.message_id
+        parent = message.reply_to_message
+        explicit = parent and parent.message_id == self.prompt and parent.chat.id == self.ui.owner
+        if not explicit and not message.forward_origin and dialogue_memory.question_for(self.ui.bot.id):
+            self.material = material(message)
+            self.persist()
+            self.ui.store.remember_service(self.ui.owner, message.message_id)
+            return await self.clarify()
+        return await self.accept(message)
 
     def check(self, key):
         service = office(self.ui.bot)
         if (not key or key != self.current or not self.ui.valid()
+                or (self.pending and self.ui.version != self.saved_version)
                 or not allowed(self.ui.bot, self.ui.owner, "war")
                 or (self.ui.version and service and service.book.epoch)):
             raise Unavailable("Этот выбор /war больше не действует.")
         if self.target:
             pid, version = self.target
-            item = self.publisher.book.items.get(pid)
+            from .publications import eligible
+            item = self.publisher.book.items.get(pid) if self.publisher else None
             if (not item or not self.publisher.book.current(item) or item.version != version
-                    or item.stage != "draft" or not self.publisher.has(item, "generate")):
+                    or item.stage != "draft" or not self.publisher.has(item, "generate")
+                    or not all(eligible(self.ui.store, self.publisher.runtime.rooms.get(t["chat"]), t)
+                               for t in item.recipients)):
                 raise Unavailable("Черновик недоступен.")
 
     def reset(self):
-        self.pending = self.current = None
+        pending = self.pending
+        self.pending = self.current = self.material = self.origin = self.prompt = None
+        if pending:
+            self.persist()
 
     async def start(self, message=None, args=None, *, target=None):
         self.reset()
         key = self.current = token()
         self.target = target
+        self.origin = message.message_id if message else None
         self.parent = None
         self.check(key)
         if message:
@@ -99,7 +198,6 @@ class WarMenu:
 
     async def accept(self, message, reply=False):
         key = self.pending
-        self.pending = None
         if reply and not self.target:
             self.parent = message.message_id
         await self.act(key, "input", submitted(message))
@@ -124,7 +222,10 @@ class WarMenu:
         self.check(key)
         # Одна операция на экран. Ответ от предыдущей загрузки не оживляет старый выбор.
         key = self.current = token()
+        was_pending = self.pending
         self.pending = None
+        if was_pending and action != "input":
+            self.persist()
         if action == "cancel":
             self.reset()
             if self.target:
@@ -141,11 +242,28 @@ class WarMenu:
             preference(self.ui.bot.id, action)
         if action == "own":
             self.pending = key
-            await self.ui.post("Пришли следующим сообщением текст, пересылку или ссылку на статью. "
+            self.saved_version = self.ui.version
+            self.prompt = self.material = None
+            self.persist()
+            self.prompt = await self.ui.post("Пришли следующим сообщением текст, пересылку или ссылку на статью. "
                                "Можно также ответить командой /war на исходное сообщение в личке.",
                                ("Другой повод", self.act, key, "menu"),
                                ("Отмена", self.act, key, "cancel"))
+            if self.pending == key:
+                self.persist()
             return
+        sid = f"war-{self.ui.bot.id}-{key}"
+        user_text = arg[0] if action == "input" else "/war"
+        session_log.append_required(session_id=sid, role="user", kind="war", text=user_text,
+                                    message_id=self.origin)
+        if self.origin and self.ui.store:
+            self.ui.store.remember_service(self.ui.owner, self.origin)
+        if was_pending:
+            self.persist()
+        self.origin = None
+        await request_runtime.after_admission(lambda: self.generate(key, action, arg))
+
+    async def generate(self, key, action, arg):
         try:
             with track(self.ui.bot, "/war", self.ui.version is None):
                 await self.prepare(key, action, arg)
@@ -158,8 +276,7 @@ class WarMenu:
 
     async def prepare(self, key, action, arg):
         sid = f"war-{self.ui.bot.id}-{key}"
-        user_text = arg[0] if action == "input" else "/war"
-        session_log.append_required(session_id=sid, role="user", kind="war", text=user_text)
+        self.check(key)
         war = {}
         if action in {"auto", "list"}:
             names, rows = await news.collect()

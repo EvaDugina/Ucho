@@ -9,6 +9,7 @@ import sqlite3
 from dataclasses import asdict, dataclass, field
 
 from .. import config
+from ..command_catalog import DELEGATED
 from ..groups.state import token
 
 ROLES = {
@@ -32,7 +33,7 @@ GLOBAL = {
     "dm": "Личные показатели",
     "own": "Активность владельца",
     "money": "Экономика",
-    **{k: "/" + k for k in ("liza", "poem", "ask", "waiting", "war")},
+    **{k: "/" + k for k in DELEGATED},
 }
 TOPICS = {
     "new": "Новые собеседники",
@@ -123,6 +124,17 @@ def save(db, grant):
     db.execute("INSERT OR REPLACE INTO delegates VALUES(?,?)", (grant.uid, grant.dump()))
 
 
+def suspend_restored(db):
+    """Старые ссылки недействительны. Связанные действия остаются со старой identity."""
+    grants = profiles(db)
+    db.execute("DELETE FROM nominations")
+    db.execute("DELETE FROM delegates")
+    for grant in grants:
+        grant.identity, grant.version = token(), token()
+        grant.command_versions = {}
+        db.execute("INSERT INTO nominations VALUES(?,?)", ("restore-" + token(), grant.dump()))
+
+
 class Directory:
     def __init__(self, book):
         self.book = book
@@ -201,7 +213,7 @@ class Directory:
                     return False
                 grant.muted, grant.time = old.muted, old.time
                 grant.command_versions = old.command_versions
-                for command in ("ask", "poem", "liza", "war"):
+                for command in DELEGATED:
                     if old.allows(command) and not grant.allows(command):
                         grant.command_versions[command] = token()
             if (

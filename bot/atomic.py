@@ -19,12 +19,23 @@ from pathlib import Path
 from typing import Any
 
 
-def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None:
+def sync_directory(path: Path) -> None:
+    if os.name == "posix":
+        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def atomic_write_text(path: Path, content: str, encoding: str = "utf-8", *, sync_parent=True) -> None:
     """Записать строку в файл атомарно.
 
     Создаёт родительские директории при необходимости. Если запись прервалась
     (kill, отказ диска) — целевой файл остаётся прежним; недозаписанный ``.tmp``
-    может остаться, его безопасно удалить вручную.
+    может остаться, его безопасно удалить вручную. sync_parent=False оставляет
+    синхронизацию каталога общей точке фиксации или используется для производных
+    данных. Ошибка синхронизации самого файла всегда передаётся вызывающему коду.
     """
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -36,15 +47,16 @@ def atomic_write_text(path: Path, content: str, encoding: str = "utf-8") -> None
     with open(tmp, "w", encoding=encoding, newline="\n") as f:
         f.write(content)
         f.flush()
-        with suppress(OSError):
-            os.fsync(f.fileno())
+        os.fsync(f.fileno())
     os.replace(tmp, path)
+    if sync_parent:
+        sync_directory(path.parent)
 
 
-def atomic_write_json(path: Path, obj: Any, indent: int = 2) -> None:
+def atomic_write_json(path: Path, obj: Any, indent: int = 2, *, sync_parent=True) -> None:
     """Записать JSON в файл атомарно. ``ensure_ascii=False`` для кириллицы."""
     text = json.dumps(obj, ensure_ascii=False, indent=indent)
-    atomic_write_text(path, text + "\n")
+    atomic_write_text(path, text + "\n", sync_parent=sync_parent)
 
 
 def atomic_write_bytes(path: Path, content: bytes) -> None:
@@ -58,6 +70,6 @@ def atomic_write_bytes(path: Path, content: bytes) -> None:
     with open(tmp, "wb") as handle:
         handle.write(content)
         handle.flush()
-        with suppress(OSError):
-            os.fsync(handle.fileno())
+        os.fsync(handle.fileno())
     os.replace(tmp, path)
+    sync_directory(path.parent)

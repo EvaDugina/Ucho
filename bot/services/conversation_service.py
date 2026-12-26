@@ -82,7 +82,9 @@ def prepare_probe_answer(
         )
     current.pending_answer_event_id = event["event_id"]
     current.pending_answer = text
-    session.persist_required()
+    # Завершение приёма синхронизирует общий каталог _session и _request.
+    request = request_runtime.current()
+    session.persist_required(sync_parent=not (request and request.admitting))
     request_runtime.mark_raw(event)
     return {
         "event": event, "question": active_question, "domain": active_domain,

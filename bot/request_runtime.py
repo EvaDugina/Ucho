@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import contextmanager, suppress
@@ -10,9 +9,9 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from weakref import WeakValueDictionary
 
-from . import lisa_lines, model_context, userctx
-from .atomic import atomic_write_json
-from .id_index import IdIndex
+from . import lisa_lines, model_context
+from .repositories.request_state import RECENT_IDS as RECENT_IDS
+from .repositories.request_state import _seen, bot_state, interrupted_event, load_state, save_state
 
 log = logging.getLogger(__name__)
 FAILURE_MESSAGE = lisa_lines.FAILED
@@ -27,6 +26,10 @@ class Request:
     raw_event_id: str | None = None
     expired_menu_id: int | None = None
     prepared: dict = field(default_factory=dict)
+    admitting: bool = False
+    raw_session_id: str | None = None
+    retry_event: dict | None = None
+    prior_turns: list | None = None
     superseded: bool = False
     failed: bool = False
     failure_message: str = FAILURE_MESSAGE
@@ -39,7 +42,7 @@ _context_valid: ContextVar[Callable[[], bool] | None] = ContextVar("context_vali
 _deferred: ContextVar[asyncio.Event | None] = ContextVar("deferred_requests", default=None)
 _active: dict[tuple[int, int], Request] = {}
 _locks = WeakValueDictionary()
-RECENT_IDS = 64
+_background: set[asyncio.Task] = set()
 
 
 def admission_lock(bot_id, uid):
@@ -74,42 +77,6 @@ def check() -> None:
         raise ContextExpired
 
 
-def load_state() -> dict:
-    path = userctx.user_root() / "_request.json"
-    if not path.exists():
-        return {"bots": {}}
-    state = json.loads(path.read_text("utf-8"))
-    if not isinstance(state, dict) or not isinstance(state.get("bots"), dict):
-        raise ValueError("invalid request runtime")
-    return state
-
-
-def bot_state(state: dict, bot_id: int) -> dict:
-    return state["bots"].setdefault(str(bot_id), {"seen": [], "latest": {}, "waiting": None})
-
-
-def _index():
-    return IdIndex(userctx.user_root() / ".ucho" / "requests.sqlite3")
-
-
-def _seen(record, bot_id, request_id):
-    return request_id in record["seen"] or (
-        record.get("indexed") and _index().contains(f"{bot_id}:{request_id}".encode())
-    )
-
-
-def save_state(state: dict) -> None:
-    for bot_id, record in state["bots"].items():
-        ids = record.get("seen", [])
-        if len(ids) > RECENT_IDS:
-            # Сначала фиксируем старые ID. После сбоя повторная вставка безопасна.
-            split = len(ids) - RECENT_IDS // 2
-            _index().add(f"{bot_id}:{item}".encode() for item in ids[:split])
-            record["indexed"] = True
-            del ids[:split]
-    atomic_write_json(userctx.user_root() / "_request.json", state)
-
-
 async def edit_controls(bot_id, uid, request_id, edit):
     """Меню не вытесняет последний запрос, в том числе неудачный."""
     key = (bot_id, uid)
@@ -132,6 +99,10 @@ def mark_raw(event: dict) -> None:
     if request is None:
         return
     request.raw_event_id = event["event_id"]
+    request.raw_session_id = event["session_id"]
+    if request.admitting:
+        # Одна замена _request.json связывает исходное событие с seen после prepare.
+        return
     state = load_state()
     record = bot_state(state, request.bot_id)
     if record["latest"].get("id") == request.id:
@@ -158,6 +129,8 @@ async def finish_waiting() -> None:
 
 def can_recover(bot_id: int, event_id: str | None) -> bool:
     record = bot_state(load_state(), bot_id)["latest"]
+    if record.get("delivery") or record.get("id", "").startswith("return:"):
+        return False
     return not record or (
         record.get("raw_event_id") == event_id
         and record.get("status") in {"running", "interrupted", "failed"}
@@ -238,6 +211,8 @@ async def run(
         record = bot_state(state, bot.id)
         if not resume and _seen(record, bot.id, request_id):
             return False
+        interrupted = not resume and prepare and record["latest"].get("id") == request_id
+        retry_event = interrupted_event(request_id) if interrupted else None
         previous = _active.get(key)
         # Проверка и захват права на вариант атомарны относительно приёма нового текста.
         if guard is not None and (previous is not None or not guard()):
@@ -250,8 +225,10 @@ async def run(
                 return False
         else:
             # Устойчивая замена записывается до отмены: kill здесь не воскресит старый raw.
-            record["seen"].append(request_id)
-            record["latest"] = {"id": request_id, "status": "running", "raw_event_id": None}
+            if prepare is None:
+                record["seen"].append(request_id)
+            record["latest"] = {"id": request_id, "status": "admitting" if prepare else "running",
+                                "raw_event_id": None}
             record.pop("context_editor", None)
             save_state(state)
             if previous is not None:
@@ -267,14 +244,24 @@ async def run(
                 active_session.pending_voice = None
                 active_session.queued_answer = None
                 session.persist_required()
-        request = Request(bot, uid, bot.id, request_id, expired_menu_id=expired_menu)
+        request = Request(bot, uid, bot.id, request_id, expired_menu_id=expired_menu, retry_event=retry_event)
         if resume:
             request.raw_event_id = record["latest"].get("raw_event_id")
         _active[key] = request
         token = _current.set(request)
         try:
             if prepare is not None:
+                request.admitting = not resume
                 request.prepared = await prepare()
+                request.admitting = False
+                if not resume:
+                    state = load_state()
+                    record = bot_state(state, bot.id)
+                    record["latest"]["status"] = "running"
+                    if request.raw_event_id:
+                        record["latest"].update(raw_event_id=request.raw_event_id, session_id=request.raw_session_id)
+                    record["seen"].append(request_id)
+                    save_state(state)
             request.task = asyncio.create_task(_execute(request, work, _deferred.get()))
         except BaseException:
             if _active.get(key) is request:
@@ -307,7 +294,33 @@ def defer():
         gate.set()
 
 
+def deferring():
+    return _deferred.get() is not None
+
+
+async def after_admission(work):
+    """Служебная генерация после записи входа, вне очереди получения Telegram."""
+    gate = _deferred.get()
+    if gate is None:
+        return await work()
+
+    async def execute():
+        await gate.wait()
+        try:
+            await work()
+        except Exception:
+            log.exception("service action failed")
+
+    task = asyncio.create_task(execute())
+    _background.add(task)
+    task.add_done_callback(_background.discard)
+
+
 async def shutdown() -> None:
+    jobs = list(_background)
+    for task in jobs:
+        task.cancel()
+    await asyncio.gather(*jobs, return_exceptions=True)
     requests = list(_active.values())
     for request in requests:
         if request.task is not None and not request.task.done():

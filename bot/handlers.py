@@ -8,14 +8,12 @@ from __future__ import annotations
 import asyncio
 import html
 import logging
-from pathlib import Path
 
 from aiogram import Bot, F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import (
     CallbackQuery,
-    FSInputFile,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
@@ -29,7 +27,7 @@ from . import (
     userctx,
     vault,
 )
-from .commands import STUDIO_COMMANDS, set_owner_commands
+from .commands import STUDIO_COMMANDS
 from .config import DOMAINS
 from .errors import LLMError, LLMFormatError, VaultError
 from .llm import ask_next
@@ -39,9 +37,9 @@ from .services import (
     conversation_service,
     deletion_service,
     diary_delivery,
+    entrypoints,
     note_service,
     session_messages,
-    start_caption,
     telegram_books,
     telegram_voices,
     voice_service,
@@ -212,21 +210,7 @@ async def _generate_question(
 
 @router.message(CommandStart())
 async def cmd_start(message: Message, *, owner: bool = True) -> None:
-    if owner:
-        try:
-            await set_owner_commands(message.bot)
-        except Exception:
-            log.exception("failed to set commands after /start")
-    request_runtime.check()
-    number, caption = start_caption.choose(message.bot.id)
-    await message.answer_photo(
-        photo=FSInputFile(Path(__file__).parent / "assets" / "start-mirror.jpg"),
-        has_spoiler=True,
-        caption=caption,
-        parse_mode=None,
-        caption_entities=[session_messages.pre_entity(caption)],
-    )
-    start_caption.remember(message.bot.id, number)
+    await entrypoints.cmd_start(message, owner=owner)
 
 
 @router.message(Command("help"))
@@ -242,7 +226,7 @@ async def cmd_help(message: Message) -> None:
 
 @router.message(Command("pebble"))
 async def cmd_pebble(message: Message) -> None:
-    await message.answer("Больно.")
+    await entrypoints.cmd_pebble(message)
 
 
 @router.message(Command("mirror"))

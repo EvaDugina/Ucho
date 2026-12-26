@@ -8,7 +8,7 @@ from .. import session_log, telegram_ids
 from ..groups.state import MOSCOW
 from ..lisa_text import contains_link
 from ..services import apples, war_voice
-from . import compose, delivery, health, preferences
+from . import compose, delivery, draft_state, health, preferences
 from .access import allowed, profile
 from .compose import AUDIENCES, COMMANDS, Unavailable
 from .ledger import safe, track
@@ -377,9 +377,7 @@ class Publisher(Review):
             self.book.discard(item)
 
     async def act(self, pid, version, action, arg=None):
-        item = self.book.items.get(pid)
-        if not item or item.version != version or not self.book.current(item) or pid in self.busy:
-            raise Unavailable("Эта кнопка устарела. Открой «Требуют решения» в /admin.")
+        item = draft_state.begin(self.book, pid, version)
         if item.stage == REVIEW and action == "open" and not self.chief:
             if item.owner == self.ui.owner and self.visible(item):
                 return await self.status_card(item)
@@ -388,9 +386,7 @@ class Publisher(Review):
         self.busy.add(pid)
         try:
             self.edits = {key: value for key, value in self.edits.items() if value[0] != pid}
-            if item.stage != REVIEW or action != "open":
-                item.version += 1
-                self.book.save(item)
+            draft_state.advance(self.book, item, action)
             title = COMMANDS[item.mode].title if item.mode else "Готовая реплика"
             with track(self.runtime.bot, "/send · " + title, self.chief):
                 await self.perform(item, action, arg)
@@ -428,7 +424,7 @@ class Publisher(Review):
         if action == "mode":
             if arg == "war" and not allowed(self.ui.bot, self.ui.owner, "war"):
                 raise Unavailable("Нет доступа к /war.")
-            item.mode = arg
+            draft_state.configure(item, action, arg)
             if arg == "war":
                 self.book.save(item)
                 await self.war.start(target=(item.id, item.version))
@@ -436,17 +432,12 @@ class Publisher(Review):
             await self.context_menu(item)
             return
         if action == "occasion":
-            if item.mode != "war" or item.war:
-                raise Unavailable("Повод уже выбран.")
-            item.war = arg
+            draft_state.configure(item, action, arg)
             self.book.save(item)
             await self.context_menu(item)
             return
         if action in {"period", "toggle", "continue"}:
-            if action == "period":
-                item.period = arg
-            elif action == "toggle":
-                item.flags[arg] = not item.flags[arg]
+            draft_state.configure(item, action, arg)
             await self.context_menu(item, update=True, confirm=action == "continue")
             return
         if action == "resolve":

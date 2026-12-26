@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import telegram_ids, userctx
-from .atomic import atomic_write_text
+from .atomic import atomic_write_text, sync_directory
 from .errors import VaultError
 
 log = logging.getLogger(__name__)
@@ -128,6 +128,8 @@ def append(
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
+        if not line_no and required:
+            sync_directory(d)
         try:
             _write_markdown_view(path)
         except Exception:
@@ -177,7 +179,7 @@ def _write_markdown_view(raw_path: Path) -> None:
         message = str(row.get("text") or "")
         parts.extend(f"> {line}" if line else ">" for line in message.splitlines() or [""])
         parts.append("")
-    atomic_write_text(raw_path.with_suffix(".md"), "\n".join(parts).rstrip() + "\n")
+    atomic_write_text(raw_path.with_suffix(".md"), "\n".join(parts).rstrip() + "\n", sync_parent=False)
 
 
 def rebuild_views() -> int:

@@ -109,6 +109,10 @@ async def send_question(
     overhead = 0 if plain else len(format_q(q_num, domain))
     parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=not poem)
     current = session.get()
+    from . import private_delivery
+
+    letter = (private_delivery.begin(bot, chat_id, parts, details, event_kind, q_num, reply_to_message_id)
+              if standalone and current else None)
     delivered: list[Message] = []
     # Самостоятельная запись не открывает следующий вопрос и не предлагает сменить голос.
     selectable = not standalone and plain and model_context.minimal() and details.get("answer_to")
@@ -134,6 +138,8 @@ async def send_question(
                 mask = details.get("variant") or details["voice"]["mask"]
                 kwargs["reply_markup"] = voice_buttons(mask)
             delivered.append(await bot.send_message(chat_id, body, **kwargs))
+            if letter:
+                private_delivery.confirm(letter, delivered[-1].message_id)
     finally:
         # Отмена и обрыв между частями не должны скрыть уже отправленные сообщения.
         if current is not None and delivered:

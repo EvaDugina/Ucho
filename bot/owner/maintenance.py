@@ -167,8 +167,8 @@ class Maintenance:
             index=index,
         )
 
-    def collect_group(self, room, row):
-        epoch = self.book.epoch
+    def collect_group(self, room, row, *, offline=None):
+        epoch = self.book.epoch or offline
         chat = room.chat
         uid = row["uid"]
         with self.book.db() as db:
@@ -176,9 +176,9 @@ class Maintenance:
             if row["seq"] <= self.floor(db, room, epoch):
                 return
             db.execute("DELETE FROM queue WHERE key=? AND state='skipped'", (key,))
-            if enqueue(db, key, "group", chat=chat, epoch=epoch, invite=room.invite):
+            if enqueue(db, key, "group", chat=chat, epoch=epoch, invite=room.invite) and not offline:
                 self.book_hold(db, key)
-            if row["kind"] == "away_direct":
+            if not offline and row["kind"] == "away_direct":
                 self._stub(
                     db, uid, chat, room.grants[str(uid)], row["ids"][0], row["thread"], room.invite
                 )

@@ -58,8 +58,10 @@ class AppleDrafts(Drafts):
         labels[apples.EXAMPLES_FILE] = f"Эталонные реплики · {count}"
         shared = [path for path in labels if path in apples.SHARED or path in apples.MOOD_LABELS]
         fields = {k: v for k, v in SPEECH.items() if k not in self.edition.hidden_speech}
-        groups = {"Разговор": ["reaction"], "/liza": ["free", "weather"], "/poem": ["poem"],
-                  "/ask": ["question"], "/send": [], "/pebble": []}
+        from ..command_catalog import COMMANDS
+        groups = {"Разговор": ["reaction"], **{
+            "/" + c.name: [m.key for m in c.modes] for c in COMMANDS if c.modes and "studio" in c.triggers
+        }, "/send": [], "/pebble": []}
         related = {k: shared for k, steps in groups.items() if steps}
         related["/send"] = list(apples.GROUP_FILES)
         related["Разговор"] = [path for path in labels if path in {

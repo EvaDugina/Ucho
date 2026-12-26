@@ -223,6 +223,18 @@ async def _send_payload(
 
 async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher, *, allowed_updates=None) -> bool:
     """Принять накопленные updates без ожидания генерации каждого старого ответа."""
+    from uuid import uuid4
+
+    from .intake import DurableDispatcher
+    from .owner.ledger import office
+    from .services import returns
+
+    service = office(bot)
+    active = isinstance(dispatcher, DurableDispatcher) or service is not None
+    if service and service.runtime and not service.book.epoch:
+        epoch = service.book.setting("offline") or uuid4().hex
+        service.book.set("offline", epoch)
+        service.runtime.offline = epoch
     offset: int | None = None
     with request_runtime.defer():
         while True:
@@ -233,9 +245,20 @@ async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher, *, allowed_u
                 log.exception("offline backlog unavailable")
                 return False
             if not updates:
+                if active:
+                    await returns.finish(bot)
+                    if service and service.runtime:
+                        service.book.set("offline", "")
+                        service.runtime.offline = None
                 return True
             for update in updates:
-                await dispatcher.feed_update(bot, update)
+                dispatch = True
+                if active and (query := update.callback_query):
+                    dispatch = (query.data or "").startswith("grp:") and query.data.endswith(":revoke")
+                if active and (msg := update.message) and msg.chat.type == "private":
+                    dispatch = not returns.collect(bot, msg.as_(bot))
+                if dispatch:
+                    await dispatcher.feed_update(bot, update)
                 offset = update.update_id + 1
 
 async def _process_offline_user(bot: Bot, uid: int, messages: list[Message]) -> None:

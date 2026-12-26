@@ -7,11 +7,12 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from .. import config, lisa_lines, session_log, userctx, vault
-from ..errors import LLMError, LLMFormatError
+from .. import config, lisa_lines, request_runtime, session_log, userctx, vault
+from ..callbacks import acknowledge
+from ..errors import LLMError, LLMFormatError, VaultError
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
-from ..services import waiting_messages
+from ..services import private_delivery, waiting_messages
 from . import delivery
 from .access import profile
 from .admin import Admin
@@ -20,6 +21,7 @@ from .flow import Publisher
 from .ledger import safe, track
 from .team import person
 from .ui import Panels
+from .war import input_path, pending_input
 
 log = logging.getLogger(__name__)
 
@@ -47,7 +49,9 @@ def make_router(bot, runtime):
     def authorized(event):
         if not private(event):
             return None
-        uid = event.from_user.id
+        return actor_for(event.from_user.id)
+
+    def actor_for(uid):
         if uid == ui.owner == config.OWNER_TELEGRAM_ID:
             return admin
         if not admin.service:
@@ -78,9 +82,17 @@ def make_router(bot, runtime):
                 reason = ("Модель дважды вернула ответ неверного формата." if isinstance(exc, LLMFormatError)
                           else "Не удалось получить ответ модели.")
                 await panel.post(reason + " Черновик можно открыть в /admin.", ("Требуют решения", actor.queue))
+            except (VaultError, OSError):
+                if request_runtime.deferring():
+                    raise
+                await panel.post(failure)
             except Exception as exc:
                 log.warning("admin action failed: %s", type(exc).__name__)
                 await panel.post(failure)
+
+    @router.message(private_delivery.addressed)
+    async def receipt(message: Message):
+        await private_delivery.respond(message)
 
     @router.message(F.chat.type == "private", F.users_shared)
     async def selected(message):
@@ -114,6 +126,10 @@ def make_router(bot, runtime):
         session_log.append_required(session_id=sid, role="user", kind="waiting",
                                     text=message.text, message_id=message.message_id)
         store.remember_service(ui.owner, message.message_id)
+        await request_runtime.after_admission(lambda: finding_for(actor, message, sid))
+
+    async def finding_for(actor, message, sid):
+        ui = actor.ui
         try:
             with track(bot, "/waiting", actor.chief):
                 finding = await waiting_messages.generate_finding()
@@ -135,11 +151,15 @@ def make_router(bot, runtime):
         actor = authorized(message)
         if not actor or not actor.can("war") or (not actor.chief and actor.service.book.epoch):
             return
+        if store.is_service(actor.ui.owner, message.message_id):
+            return
         parent = message.reply_to_message
         if actor.war.pending and parent and not command.args and parent.chat.id == actor.ui.owner:
+            actor.war.origin = message.message_id
             await run(actor, actor.war.accept, parent, True)
         else:
             await run(actor, actor.war.start, message, command.args)
+        store.remember_service(actor.ui.owner, message.message_id)
 
     @router.message(F.chat.type == "private", F.content_type == "text", Command("send", "admin", "waiting"))
     async def command(message: Message, command):
@@ -174,13 +194,13 @@ def make_router(bot, runtime):
         actor = authorized(query)
         if not actor or not isinstance(query.message, Message):
             if not runtime or not runtime.replaying:
-                await query.answer("Действие недоступно.")
+                await acknowledge(query, "Действие недоступно.")
             return
         action = actor.ui.consume(query)
         if not action:
-            await query.answer("Кнопка устарела. Открой /admin.")
+            await acknowledge(query, "Кнопка устарела. Открой /admin.")
             return
-        await query.answer()
+        await acknowledge(query)
         await run(actor, action[1], *action[2:])
 
     def expects_input(message: Message):
@@ -210,20 +230,56 @@ def make_router(bot, runtime):
     def war_input(message: Message):
         if message.chat.type != "private" or not (message.text or message.forward_origin):
             return False
-        actor = authorized(message)
-        if not actor or not actor.war.pending:
+        if not message.from_user or not is_private_user_chat(message, message.from_user.id):
             return False
         if not message.forward_origin and message.text.lstrip().startswith("/"):
-            actor.war.reset()
             return False
-        return True
+        uid = message.chat.id
+        if store.is_service(uid, message.message_id):
+            return True
+        state = pending_input(bot.id, uid)
+        # Ожидание решения относится к одному тексту. Новые реплики проходят дальше.
+        return bool(state and (not state["material"] or state["origin"] == message.message_id))
 
     @router.message(war_input)
     async def news(message: Message):
+        uid = message.chat.id
+        if store.is_service(uid, message.message_id):
+            return
         actor = authorized(message)
-        if actor and actor.war.pending:
-            store.remember_service(actor.ui.owner, message.message_id)
-            await run(actor, actor.war.accept, message)
+        if not actor or not actor.war.pending or actor.ui.version != actor.war.saved_version:
+            from ..atomic import atomic_write_json
+            atomic_write_json(input_path(bot.id, uid), {})
+            if actor:
+                actor.war.reset()
+            store.remember_service(uid, message.message_id)
+            await Panels(bot, store, uid).post("Права изменились. Старое приглашение /war закрыто.")
+            return
+        await run(actor, actor.war.receive, message)
+
+    async def review_input(uid, state):
+        actor = actor_for(uid)
+        if actor:
+            # Во время простоя вход мог быть записан уже после создания панели.
+            from .war import WarMenu
+            actor.war = WarMenu(actor.ui, actor.publisher)
+            if actor.publisher:
+                actor.publisher.war = actor.war
+            try:
+                actor.war.check(actor.war.pending)
+            except Unavailable:
+                pass
+            else:
+                await run(actor, actor.war.clarify)
+                return
+        from ..atomic import atomic_write_json
+        atomic_write_json(input_path(bot.id, uid), {})
+        if actor:
+            actor.war.reset()
+        await Panels(bot, store, uid).post("Доступ к /war или адресат изменился. Старый выбор закрыт.")
+
+    if admin.service:
+        admin.service.review_input = review_input
 
     def service_reply(message: Message):
         parent = message.reply_to_message

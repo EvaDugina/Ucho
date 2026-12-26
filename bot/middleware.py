@@ -8,6 +8,7 @@ from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
 from . import lisa_lines, model_context, userctx, users, vault
+from .callbacks import acknowledge
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +42,8 @@ class AccessMiddleware(BaseMiddleware):
         elif not users.is_allowed(uid) and (not self.public_dialogue or isinstance(event, CallbackQuery)):
             from .owner.access import profile
             if not isinstance(event, CallbackQuery) or not self.public_dialogue or not profile(event.bot, uid):
+                if self.public_dialogue and isinstance(event, CallbackQuery):
+                    await acknowledge(event, lisa_lines.STALE)
                 return
         with userctx.user_scope(uid):
             if userctx.user_root().is_symlink():

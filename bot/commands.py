@@ -10,12 +10,16 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramNetworkError, TelegramRetryAfter, TelegramServerError
 from aiogram.types import BotCommand, BotCommandScopeAllPrivateChats, BotCommandScopeChat
 
+from .command_catalog import BY_NAME, COMMANDS
 from .config import OWNER_TELEGRAM_ID
 
 log = logging.getLogger(__name__)
 MENU_NETWORK_ERRORS = (ConnectionError, TimeoutError, TelegramNetworkError, TelegramServerError)
-PEBBLE = BotCommand(command="pebble", description="Бросить камень")
-PUBLIC_COMMANDS = [PEBBLE]
+BOT_COMMANDS = [BotCommand(command=c.name, description=c.description)
+                for c in COMMANDS if not c.hidden and "telegram" in c.triggers]
+PUBLIC_COMMANDS = [item for item in BOT_COMMANDS if BY_NAME[item.command].public]
+LISA_COMMANDS = [item for item in BOT_COMMANDS if "studio" in BY_NAME[item.command].triggers]
+PEBBLE = next(item for item in PUBLIC_COMMANDS if item.command == "pebble")
 
 # Совместимость с архивным редактором. Меню действующего бота ниже.
 STUDIO_COMMANDS = [
@@ -25,22 +29,6 @@ STUDIO_COMMANDS = [
     BotCommand(command="leta", description="Удалить дневник (снимки хранятся до ротации)"),
     BotCommand(command="help", description="Подсказка по командам"),
     BotCommand(command="start", description="Начать работу с ботом"),
-]
-
-
-LISA_COMMANDS = [
-    BotCommand(command="liza", description="Выбрать, о чём мне написать в дневнике"),
-    BotCommand(command="poem", description="Визуальная поэзия"),
-    BotCommand(command="ask", description="Хочешь, я задам тебе вопрос?"),
-    PEBBLE,
-]
-
-BOT_COMMANDS = [
-    *LISA_COMMANDS,
-    BotCommand(command="war", description="О войне и судьбах мирных людей"),
-    BotCommand(command="send", description="Подготовить публикацию в беседы"),
-    BotCommand(command="admin", description="Управление беседами и состояние бота"),
-    BotCommand(command="waiting", description="Заглянуть в мои личные файлы"),
 ]
 
 

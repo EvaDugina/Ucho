@@ -154,7 +154,7 @@ class Admin(Dashboard):
             return await self.ui.listing("Требуют решения" if entries else "Ожидающих решений нет.", entries,
                                          footer=[("Назад", self.home)])
         if self.team:
-            entries += [(f"Назначение · {g.name}", self.team.pending, key)
+            entries += [(("Сверить после восстановления · " if key.startswith("restore-") else "Назначение · ") + g.name, self.team.pending, key)
                         for key, g in self.team.directory.pending().items() if g.uid]
         if self.service and self.service.uncertain():
             entries.append(("⚠️ Служебные доставки", self.inspect))

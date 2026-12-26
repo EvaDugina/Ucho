@@ -2,13 +2,13 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 
 from pydantic import ConfigDict, Field, TypeAdapter, create_model
 
 from .. import config, llm, ratelimit
+from ..command_catalog import PUBLICATIONS as COMMANDS
 from ..groups import authors
 from ..groups.delivery import member
 from ..groups.state import MOSCOW, day_start
@@ -18,23 +18,6 @@ from ..services import apples, garden_time, garden_weather, war_voice
 from .access import profile
 from .publications import LIMIT, eligible
 
-
-@dataclass(frozen=True)
-class Command:
-    title: str
-    behavior: str
-    form: str
-    audiences: tuple[str, ...]
-
-
-COMMANDS = {
-    "free": Command("Дневник", "Сделать дневниковую запись", "текст", ("none",)),
-    "question": Command("Задать вопрос", "Задать вопрос", "текст", ("company", "one")),
-    "poem": Command("Стихотворение", "Сочинить стихотворение", "текст с сохранением вёрстки",
-                    ("none", "company", "one")),
-    "war": Command("О войне · /war", "Написать о войне и мирных людях", "текст",
-                   ("none", "company", "one")),
-}
 AUDIENCES = {"none": "Без адресата", "company": "Всей компании", "one": "Одному участнику"}
 HISTORY_FORMAT = authors.RULE + (
     " В history поле number обозначает конкретное сообщение участника. "

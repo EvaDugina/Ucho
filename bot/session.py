@@ -132,11 +132,11 @@ def persist() -> None:
     _persist()
 
 
-def persist_required() -> None:
+def persist_required(*, sync_parent=True) -> None:
     current = get()
     if userctx.current_uid() is None or current is None:
         raise ValueError("no current user session")
-    atomic_write_json(_session_file(), current.to_dict())
+    atomic_write_json(_session_file(), current.to_dict(), sync_parent=sync_parent)
 
 
 def voice_sent(metadata: dict | None) -> None:
@@ -184,12 +184,13 @@ def get() -> Optional[Session]:
     return _active.get(uid) if uid is not None else None
 
 
-def start(domain: Optional[str] = None) -> Session:
+def start(domain: Optional[str] = None, *, persist_empty=True) -> Session:
     uid = userctx.current_uid()
     current = Session(domain=domain, id=uuid.uuid4().hex, voice_mask="")
     if uid is not None:
         _active[uid] = current
-    _persist()
+    if persist_empty:
+        _persist()
     return current
 
 

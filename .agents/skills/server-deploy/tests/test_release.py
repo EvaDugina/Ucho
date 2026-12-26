@@ -8,9 +8,9 @@ from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1] / "scripts" / "remote.sh"
 COMPOSE = (PACKAGE.parents[4] / "docker-compose.yml").read_text(encoding="utf-8")
-LEGACY = COMPOSE.replace("      GROUP_KEYS_PATH: /group-keys\n", "").removesuffix(
-    "      - group-keys:/group-keys\n\nvolumes:\n  group-keys:\n"
-)
+FIXTURES = Path(__file__).parent / "fixtures"
+LEGACY = (FIXTURES / "legacy.yml").read_text(encoding="utf-8")
+KEYS = (FIXTURES / "keys.yml").read_text(encoding="utf-8")
 
 # Состояние Docker вынесено из репозитория, чтобы проверить и защиту грязной копии.
 DOCKER = r"""#!/bin/bash
@@ -87,6 +87,10 @@ case "$*" in
             *) exit 45;;
         esac;;
     'run --rm --pull never --network none '*)
+        if [[ $* == *"--volumes-from "*"python -m deploy.check_storage" ]]; then
+            [[ $fault != storage_denied ]]
+            exit
+        fi
         [[ $* == *"$new pytest "*"tests/smoke" && $fault != tests ]]
         if [[ $fault == race ]]; then git -C origin update-ref refs/heads/master "$before"; fi
         if [[ $fault == lost_tag ]]; then git -C origin update-ref -d refs/tags/0.1.0; fi
@@ -328,6 +332,24 @@ notify_owner
         self.assertEqual(self.git("-C", "origin", "tag"), "0.1.0\n0.2.0")
         self.assertEqual((self.lab / f"notes-{self.target}").read_bytes(), b"next\0\n")
         self.assertIn("first", (self.lab / "volume").read_text())
+
+    def test_build_arg_transition_keeps_volume_and_disallows_reverse(self):
+        self.update_compose(KEYS)
+        self.assertIn("LIVE ", self.remote(*self.publish()))
+        before = (self.lab / "volume").read_text()
+        self.before = self.target
+        self.env.update(old=self.new, new="sha256:" + "9" * 64)
+        self.update_compose()
+        self.assertIn("LIVE ", self.remote(*self.publish()))
+        self.assertIn("CURRENT ", self.remote(*self.publish(stable=self.target)))
+        self.assertEqual((self.lab / "volume").read_text(), before)
+        self.before = self.target
+        self.update_compose(KEYS)
+        self.assertEqual(self.remote(*self.publish(), ok=False), "STOP fetch")
+
+    def test_storage_access_before_switch(self):
+        self.update_compose()
+        self.failure("storage_denied", "STOP storage-access", 0)
 
     def test_group_keys_retry_after_failed_smoke(self):
         self.update_compose()

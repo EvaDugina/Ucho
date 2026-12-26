@@ -656,10 +656,10 @@ async def test_offline_backlog_saves_all_but_generates_only_last(rig, monkeypatc
 async def test_waiting_id_write_failure_cleans_up_using_memory(rig, monkeypatch):
     original = request_runtime.save_state
 
-    def save(state):
+    def save(state, **options):
         if request_runtime.bot_state(state, 1).get("waiting"):
             raise OSError("disk unavailable")
-        original(state)
+        original(state, **options)
 
     monkeypatch.setattr(request_runtime, "save_state", save)
     monkeypatch.setattr(conversation_service, "process_answer", AsyncMock(return_value={"reaction": "Ответ", "personality_delta": []}))

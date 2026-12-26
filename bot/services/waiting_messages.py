@@ -116,7 +116,7 @@ def next_delay() -> float:
 
 def next_finding(bot_id: int, uid: int, mode: str) -> Finding:
     # Общий круг продолжается при смене команды.
-    source = mode if mode != "common" and random.random() < 0.6 else "common"
+    source = mode if mode in SIZES and mode != "common" and random.random() < 0.6 else "common"
     lines = catalog()[source]
     key = (bot_id, uid, source)
     deck, previous = _decks.get(key, ([], None))
@@ -152,7 +152,7 @@ async def cleanup(bot, uid: int, *, owner: str | None = None) -> bool:
         record = request_runtime.bot_state(state, bot.id)
         if record.get("waiting") == waiting:
             record["waiting"] = None
-            request_runtime.save_state(state)
+            request_runtime.save_state(state, sync_parent=False)
         return True
     except Exception:
         log.warning("waiting message cleanup deferred uid=%s", uid, exc_info=True)
@@ -221,7 +221,7 @@ class WaitingMessage:
             request_runtime.bot_state(state, r.bot_id)["waiting"] = {
                 "request_id": r.id, "chat_id": r.uid, "message_id": self.message_id,
             }
-            request_runtime.save_state(state)
+            request_runtime.save_state(state, sync_parent=False)
         except Exception:
             # Telegram мог ответить успешно, а запись служебного ID — отказать.
             # Пока ID есть в памяти, удаляем сообщение без зависимости от диска.

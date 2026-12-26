@@ -1,8 +1,7 @@
 import asyncio
 import logging
 
-from aiogram import Bot, Dispatcher
-from aiogram.types import ErrorEvent
+from aiogram import Bot
 
 from . import backup, llm, recovery, request_runtime, session, session_log, userctx, vault
 from .apple_telegram import restore_entry, restore_reaction, router
@@ -24,6 +23,7 @@ from .config import (
 from .errors import BILLING_ALERT
 from .groups.router import make_router
 from .groups.runtime import Runtime
+from .intake import DurableDispatcher
 from .logging_setup import configure_logging
 from .owner.ledger import office, safe
 from .owner.router import make_router as owner_router
@@ -81,7 +81,7 @@ async def run_bot(bot: Bot) -> None:
         log.exception('waiting phrases unavailable')
 
     llm.set_billing_notifier(lambda: _send_billing_alert(bot))
-    dp = Dispatcher()
+    dp = DurableDispatcher()
     groups = Runtime(bot) if GROUPS_ENABLED else None
     dp.include_router(owner_router(bot, groups))
     if backup_failed and office(bot):
@@ -89,15 +89,6 @@ async def run_bot(bot: Bot) -> None:
     if groups:
         dp.include_router(make_router(groups))
     dp.include_router(router)
-
-    @dp.errors()
-    async def _on_error(event: ErrorEvent) -> bool:
-        # Глобальная сеть безопасности: что не поймал локальный try/except в
-        # хэндлере — логируем здесь (трейс в stderr + .ucho/log.md через
-        # logging), наружу пользователю трейс НЕ выпускаем. Возвращаем True —
-        # помечаем апдейт обработанным, чтобы aiogram не дублировал трейс.
-        log.error("unhandled error on update: %r", event.exception, exc_info=event.exception)
-        return True
 
     await setup_commands(bot)
     if not BACKGROUND_JOBS_ENABLED:
@@ -108,8 +99,6 @@ async def run_bot(bot: Bot) -> None:
         while not await recovery.process_offline_backlog(
             bot, dp, allowed_updates=dp.resolve_used_update_types(),
         ):
-            if not groups:
-                break
             # Не публиковать отложенную реплику до разбора отзывов и выхода из чата.
             await asyncio.sleep(5)
         userctx.set_user(OWNER_TELEGRAM_ID)
@@ -145,7 +134,7 @@ async def run_bot(bot: Bot) -> None:
     scheduler = start_scheduler(bot, groups=groups)
     log.info("bot starting polling…")
     try:
-        await dp.start_polling(bot, close_bot_session=False)
+        await dp.start_polling(bot, close_bot_session=False, handle_as_tasks=False)
     finally:
         if office(bot):
             await office(bot).close()

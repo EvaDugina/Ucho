@@ -3,23 +3,15 @@ FROM ${PYTHON_BASE_IMAGE}
 
 WORKDIR /app
 
-RUN pip install --no-cache-dir --upgrade pip
-
-# Базовые тяжёлые зависимости — отдельным слоем РАНЬШЕ requirements.txt: пока
-# requirements-base.txt не меняется, слой берётся из кэша и не перекачивается при
-# добавлении новых либ в requirements.txt.
-COPY requirements-base.txt .
-RUN pip install --no-cache-dir -r requirements-base.txt
-
-# Лёгкие/часто меняемые зависимости — последним pip-слоем.
-COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
-
-# Тестовые инструменты держим в образе: проект по правилам запускает pytest только
-# через Docker, а `docker compose run --rm bot pytest` должен быть самодостаточным.
-COPY requirements-dev.txt .
-RUN pip install --no-cache-dir -r requirements-dev.txt
-
+# Все прямые и транзитивные зависимости устанавливаем из одного снимка.
+COPY requirements-base.txt requirements.txt requirements-dev.txt requirements-lock.txt ./
+RUN pip install --no-cache-dir -r requirements-lock.txt -r requirements-base.txt \
+        -r requirements.txt -r requirements-dev.txt && pip check
+# Каталоги для новых именованных томов. Права существующих bind mounts
+# подготавливаются до переключения, без автоматического chown архива.
+RUN groupadd --gid 10001 ucho && useradd --uid 10001 --gid 10001 --create-home ucho \
+    && install -d -o ucho -g ucho -m 0700 /group-keys /vault /backups /app/.logs /studio-keys /drafts /history
+ENV PYTHONDONTWRITEBYTECODE=1
 COPY bot/ ./bot/
 COPY prompts/ ./prompts/
 RUN python -m bot.services.apples
@@ -35,4 +27,5 @@ ENV PYTHONPATH=/app
 ARG UCHO_VERSION
 ENV UCHO_VERSION=${UCHO_VERSION}
 
+USER 10001:10001
 CMD ["python", "-m", "bot.main"]

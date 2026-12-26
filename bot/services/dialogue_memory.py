@@ -69,6 +69,9 @@ def question_for(bot_id, message_id=None):
         return next((e for e in reversed(session_log.iter_events())
                      if _is_question(e) and message_id in chat.message_ids(e)), None)
     turns = _turns(bot_id)
+    request = request_runtime.current()
+    if request and request.bot_id == bot_id and not request.raw_event_id:
+        request.prior_turns = turns
     if turns and _is_question(turns[-1][0]):
         return turns[-1][0]
     return None
@@ -260,7 +263,14 @@ async def refresh(bot_id, edition, *, turns=None):
 
 
 async def collect(bot_id, event, edition, sources, before, reply, *, recover=False):
-    turns = _turns(bot_id, before=before) if {"history", "memory"}.intersection(sources) else []
+    request = request_runtime.current()
+    turns = []
+    if {"history", "memory"}.intersection(sources):
+        if (request and request.bot_id == bot_id and request.prior_turns is not None and event
+                and request.raw_event_id == before == event["event_id"] and not request.retry_event):
+            turns = [t for t in request.prior_turns if _order(t[0]) < _order(event)]
+        else:
+            turns = _turns(bot_id, before=before)
     complete = True
     if "memory" in sources and not recover:
         complete = await refresh(bot_id, edition, turns=turns)
