@@ -93,6 +93,10 @@ case "$*" in
     'exec '*' sh -ec '*)
         [[ $2 == "$id" && -f mounted && $fault != keys_denied ]]
         [[ $5 == 'test -d /group-keys && test -r /group-keys && test -w /group-keys && test -x /group-keys' ]];;
+    'exec -i '*' python -m deploy.patch_notes '*)
+        [[ $3 == "$id" && $image == "$new" && $(cat "ucho-bot:stable-$7") == "$new" ]]
+        cat > "notes-$7"
+        [[ $fault != notify ]];;
     'exec '*)
         [[ $* == *'python -m deploy.verify_menu' ]]
         [[ $fault != both && ( $fault != menu || $image != "$new" ) ]];;
@@ -178,10 +182,66 @@ else exec /usr/bin/git "$@"; fi
         return ["deploy", self.target, *response[1:]]
 
     def test_release_and_current(self):
-        self.assertIn("LIVE " + self.target, self.remote(*self.publish()))
+        output = self.remote(*self.publish())
+        self.assertIn("NOTES SENT\nLIVE " + self.target, output)
+        self.assertEqual((self.lab / f"notes-{self.target}").read_bytes(), b"target\0\n")
         args = self.remote("check", self.target, self.target).split()
         self.assertIn("CURRENT ", self.remote("deploy", self.target, *args[1:]))
-        self.assertEqual((self.lab / "calls").read_text().count("up -d"), 1)
+        calls = (self.lab / "calls").read_text()
+        self.assertEqual(calls.count("up -d"), 1)
+        self.assertEqual(calls.count("deploy.patch_notes"), 1)
+
+    def test_notes_use_only_subject_and_selected_trailers(self):
+        self.target = self.commit("feat(chat): заголовок\n\nСлужебный текст\n\n"
+                                  "Patch-note: Появились ответы.\nPatch-note: Добавлены кнопки.")
+        self.git("-C", "source", "push", "origin", "master")
+        output = self.remote(*self.publish())
+        self.assertIn("NOTES SENT", output)
+        self.assertNotIn("Появились", output)
+        self.assertEqual((self.lab / f"notes-{self.target}").read_text(),
+                         "feat(chat): заголовок\0Появились ответы.\0Добавлены кнопки.\ntarget\0\n")
+
+    def test_unconfirmed_notes_do_not_rollback_or_retry(self):
+        self.env["fault"] = "notify"
+        output = self.remote(*self.publish())
+        self.assertIn("NOTES UNCONFIRMED\nLIVE " + self.target, output)
+        self.assertIn(self.new, (self.lab / "live").read_text())
+        self.assertEqual(self.git("-C", "app", "rev-parse", "refs/ucho/live"), self.target)
+        self.assertEqual((self.lab / "calls").read_text().count("deploy.patch_notes"), 1)
+
+    def test_notes_include_changes_since_before_rollback(self):
+        self.failure("menu", "ROLLED_BACK health", 2)
+        self.env["fault"] = ""
+        self.before = self.target
+        self.target = self.commit("fix: исправили запуск")
+        self.git("-C", "source", "push", "origin", "master")
+        self.assertIn("NOTES SENT", self.remote(*self.publish()))
+        self.assertEqual((self.lab / f"notes-{self.target}").read_text(),
+                         "fix: исправили запуск\0\ntarget\0\n")
+
+    def test_update_script_preserves_range_and_does_not_reuse_old_changes(self):
+        # Обычный update.sh использует тот же Git, но выполняет скрипт заново
+        # после fast-forward. Всё происходит в отдельном тестовом репозитории.
+        self.target = self.commit("fix: настроили меню")
+        self.git("-C", "source", "push", "origin", "master:stable")
+        library = (PACKAGE.parents[4] / "deploy/lib.sh").read_text()
+        script = """
+APP_DIR=$PWD
+BRANCH=stable
+compose_cmd() { cat > "$LAB/notes-$run"; }
+sync_release_branch
+UCHO_UPDATE_REEXECED=1
+sync_release_branch
+run=first
+notify_owner
+run=repeat
+notify_owner
+"""
+        subprocess.run(["bash", "-euo", "pipefail"], input=library + script,
+                       cwd=self.app, env=self.env, text=True, check=True, capture_output=True)
+        self.assertEqual((self.lab / "notes-first").read_text(),
+                         "fix: настроили меню\0\ntarget\0\n")
+        self.assertEqual((self.lab / "notes-repeat").read_bytes(), b"")
 
     def test_equal_branches_with_old_server(self):
         self.git("-C", "source", "push", "origin", "master:stable")
@@ -203,6 +263,7 @@ else exec /usr/bin/git "$@"; fi
         self.target = self.commit("next")
         self.git("-C", "source", "push", "origin", "master")
         self.assertIn("LIVE " + self.target, self.remote(*self.publish()))
+        self.assertEqual((self.lab / f"notes-{self.target}").read_bytes(), b"next\0\n")
         self.assertIn("first", (self.lab / "volume").read_text())
 
     def test_group_keys_retry_after_failed_smoke(self):
@@ -350,6 +411,7 @@ else exec /usr/bin/git "$@"; fi
         self.assertIn(self.old, (self.lab / "live").read_text())
         self.assertEqual(self.old, (self.lab / "ucho-bot").read_text().strip())
         self.assertEqual((self.lab / "calls").read_text().count("up -d"), switches)
+        self.assertNotIn("deploy.patch_notes", (self.lab / "calls").read_text())
         self.assertEqual(self.git("-C", "origin", "rev-parse", "stable"), self.target)
 
 

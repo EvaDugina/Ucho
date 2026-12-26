@@ -83,12 +83,23 @@ def test_preflight_accepts_openrouter_instead_of_aitunnel(tmp_path: Path) -> Non
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize("fail_at", ["none", "pytest tests/smoke", "deploy.remove_legacy_library"])
+@pytest.mark.parametrize("fail_at", [
+    "none", "pytest tests/smoke", "deploy.remove_legacy_library", "deploy.verify_menu",
+    "deploy.patch_notes",
+])
 def test_release_sequence_and_failures(tmp_path, fail_at):
     app = tmp_path / "app"
     app.mkdir()
+    previous, target = "a" * 40, "b" * 40
     result = _run_lib(app, (
-        'SKIP_TESTS=0; compose_cmd() { echo "$*"; '
+        'SKIP_TESTS=0; git() { case "$*" in '
+        f'"rev-parse --verify HEAD") echo {target};; '
+        f'"rev-parse --verify -q refs/ucho/live") echo {previous};; '
+        f'"update-ref --no-deref refs/ucho/live {target}") touch marked;; '
+        f'log*" {previous}..{target}") echo "feat: новое меню";; '
+        '*) exit 41;; esac; }; '
+        'compose_cmd() { echo "$*"; '
+        'if [[ "$*" == *deploy.patch_notes* ]]; then cat >notes; fi; '
         f'[[ "$*" != *{shlex.quote(fail_at)}* ]]; }}; release_bot'
     ))
     calls = result.stdout.splitlines()
@@ -102,9 +113,16 @@ def test_release_sequence_and_failures(tmp_path, fail_at):
         "exec -T bot python -m deploy.verify_menu",
         "ps bot",
         "logs --tail=80 bot",
+        f"exec -T bot python -m deploy.patch_notes {target}",
     ]
-    if fail_at == "none":
+    if fail_at in {"none", "deploy.patch_notes"}:
+        if fail_at == "deploy.patch_notes":
+            assert "не подтвердил" in calls.pop()
+            assert calls.pop() == ""
         assert result.returncode == 0 and calls == expected
+        assert (app / "marked").exists()
+        assert (app / "notes").read_text() == "feat: новое меню\n"
     else:
         stop_at = next(i for i, cmd in enumerate(expected) if fail_at in cmd)
         assert result.returncode != 0 and calls == expected[:stop_at + 1]
+        assert not (app / "marked").exists()

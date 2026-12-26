@@ -10,6 +10,16 @@ sync_release_branch() {
   local target="refs/remotes/origin/$BRANCH"
   # Явный refspec работает и для старой копии, отслеживавшей только main.
   git -C "$APP_DIR" fetch origin "refs/heads/$BRANCH:$target"
+  # Старый update.sh при первом обновлении мог уже передвинуть HEAD и вызвать
+  # новый скрипт. При следующих выпусках метка переживёт и exec, и сбой сборки.
+  if ! git -C "$APP_DIR" rev-parse --verify -q refs/ucho/live >/dev/null; then
+    local before=HEAD
+    if [[ ${UCHO_UPDATE_REEXECED:-0} == 1 ]]; then before='HEAD@{1}'; fi
+    if [[ $(git -C "$APP_DIR" rev-parse --verify "$before") != $(git -C "$APP_DIR" rev-parse --verify "$target") ]]; then
+      git -C "$APP_DIR" update-ref --no-deref refs/ucho/live "$before" ||
+        log "Не удалось запомнить исходную версию для обзора"
+    fi
+  fi
   if git -C "$APP_DIR" show-ref --verify --quiet "refs/heads/$BRANCH"; then
     git -C "$APP_DIR" merge-base --is-ancestor "refs/heads/$BRANCH" "$target" ||
       die "Local $BRANCH has commits outside origin/$BRANCH"
@@ -18,6 +28,22 @@ sync_release_branch() {
   else
     git -C "$APP_DIR" switch -c "$BRANCH" "$target"
   fi
+}
+
+notify_owner() {
+  local target since range
+  target=$(git rev-parse --verify HEAD) || return 1
+  if since=$(git rev-parse --verify -q refs/ucho/live); then
+    range=("$since..$target")
+  else
+    # На новой установке достаточно описания последнего изменения.
+    range=(-1 "$target")
+  fi
+  git update-ref --no-deref refs/ucho/live "$target" ||
+    log "Не удалось запомнить версию для следующего обзора"
+  git log --no-merges --no-show-signature --no-notes --no-color --encoding=UTF-8 \
+    --format='%s%x00%(trailers:key=Patch-note,valueonly,unfold,separator=%x00)' "${range[@]}" |
+    compose_cmd exec -T bot python -m deploy.patch_notes "$target"
 }
 
 release_bot() {
@@ -33,6 +59,7 @@ release_bot() {
   compose_cmd exec -T bot python -m deploy.verify_menu
   compose_cmd ps bot
   compose_cmd logs --tail=80 bot
+  notify_owner || log "Бот обновлён. Telegram не подтвердил доставку обзора владельцу"
 }
 
 die() {

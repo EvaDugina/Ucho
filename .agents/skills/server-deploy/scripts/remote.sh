@@ -150,6 +150,7 @@ healthy() {
                 END {exit failed}' || return 1
             [[ $(config_id) == "$actual" ]] || return 1
             check_layout "$2" || return 1
+            live_id=$id
             return 0
         fi
         sleep 2
@@ -159,6 +160,17 @@ healthy() {
 
 start_bot() {
     compose_bot up -d --no-deps --no-build --pull never --force-recreate bot
+}
+
+notify_owner() {
+    local range=(-1 "$target")
+    if [[ -n $1 ]]; then range=("$1..$target"); fi
+    # После отката HEAD может уже указывать на неудачный выпуск. Запоминаем
+    # именно работающую ревизию, даже если Telegram не подтвердит доставку.
+    git update-ref --no-deref refs/ucho/live "$target" || report "WARN release-marker"
+    git log --no-merges --no-show-signature --no-notes --no-color --encoding=UTF-8 \
+        --format='%s%x00%(trailers:key=Patch-note,valueonly,unfold,separator=%x00)' "${range[@]}" |
+        timeout 30 docker exec -i "$live_id" python -m deploy.patch_notes "$target"
 }
 
 rollback() {
@@ -208,7 +220,7 @@ trap finish EXIT
 release() {
     # EXIT выполняется после выхода из функции. Состояние отката нужно оставить
     # доступным до завершения процесса, в том числе при срабатывании errexit.
-    local mode=$1 target=$2 head path created next_disk
+    local mode=$1 target=$2 head path created next_disk since live_id
     [[ $target =~ ^[a-f0-9]{40}$ ]]
     case "$mode" in
         check) [[ $# == 3 && $3 =~ ^[a-f0-9]{40}$ ]] ;;
@@ -296,6 +308,12 @@ release() {
     docker image tag "$previous" "$backup"
     [[ $(image_id "$backup") == "$previous" ]]
     report "BACKUP $backup"
+    # Метка остаётся локальной на сервере. При первом переходе фиксируем
+    # исходную версию до fast-forward на случай неудачной сборки или отката.
+    if ! since=$(git rev-parse --verify -q refs/ucho/live) && [[ $head != "$target" ]]; then
+        since=$head
+        git update-ref --no-deref refs/ucho/live "$head" || report "WARN release-marker"
+    fi
     stage=fast-forward
     git merge --ff-only --quiet "$target"
     disk=$next_disk
@@ -333,6 +351,11 @@ release() {
     switching=0
     stage=mark
     docker image tag "$candidate" "ucho-bot:stable-$target"
+    if notify_owner "$since"; then
+        report "NOTES SENT"
+    else
+        report "NOTES UNCONFIRMED"
+    fi
     report "LIVE $target $candidate"
 }
 
