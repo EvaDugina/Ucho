@@ -1344,7 +1344,7 @@ async def test_stale_menu_removed_commands_and_location(tg, stub_completion, wea
     await tg.feed("liza:all", tap=current)
     for command in ("/mylouvre", "/telo", "/whereismylouvre"):
         await tg.feed(command)
-        assert tg.calls[-1].text.endswith("— /liza, /poem, /ask, /pebble, /send, /admin, /waiting.")
+        assert tg.calls[-1].text.endswith("— /liza, /poem, /ask, /pebble, /war, /send, /admin, /waiting.")
     await tg.feed({"location": {"latitude": -33.44567, "longitude": 42.123456}})
     assert tg.calls[-1].text == "А напиши мне это словами. Я здесь могу только читать."
     model.assert_not_called()

@@ -6,9 +6,10 @@ from datetime import datetime
 
 from .. import session_log, telegram_ids
 from ..groups.state import MOSCOW
-from ..services import apples
+from ..lisa_text import contains_link
+from ..services import apples, war_voice
 from . import compose, delivery, health, preferences
-from .access import profile
+from .access import allowed, profile
 from .compose import AUDIENCES, COMMANDS, Unavailable
 from .ledger import safe, track
 from .preferences import PERIODS, SURROUNDINGS, SWITCHES
@@ -23,6 +24,7 @@ from .publications import (
     recipient,
 )
 from .review import Review
+from .war import WarMenu
 
 
 def original(bot_id, mid):
@@ -34,7 +36,7 @@ def original(bot_id, mid):
             continue
         meta = event.get("metadata", {})
         if (event["role"] == "assistant" and not meta.get("partial") and event.get("text")
-                and meta.get("mode") in apples.MODES):
+                and meta.get("mode") in (*apples.MODES, "war")):
             return event
         break
     raise Unavailable("Выбери полностью доставленную реплику Лизы из этой личной переписки.")
@@ -47,6 +49,13 @@ class Publisher(Review):
         self.book = shared or Publications(runtime.store)
         self.busy = self.book.busy
         self.edits = {}
+        self.war = WarMenu(ui, self)
+
+    def original(self, mid):
+        event = original(self.ui.bot.id, mid)
+        if event["metadata"]["mode"] == "war" and not allowed(self.ui.bot, self.ui.owner, "war"):
+            raise Unavailable("Нет доступа к /war.")
+        return event
 
     def button(self, item, title, action, arg=None):
         return (title, self.act, item.id, item.version, action, arg)
@@ -87,7 +96,7 @@ class Publisher(Review):
         if not self.chief and self.runtime.paused():
             raise Unavailable("Идёт обслуживание. Открой /send после возвращения Лизы.")
         if mid is not None:
-            original(self.ui.bot.id, mid)
+            self.original(mid)
         rooms = self.targets(mid, listing=True)
         entries = []
         if self.targets(mid):
@@ -106,7 +115,7 @@ class Publisher(Review):
         rooms = self.targets(mid, invite=invite, review=review)
         if not rooms:
             raise Unavailable("Беседа недоступна. Начни заново через /send.")
-        event = original(self.ui.bot.id, mid) if mid is not None else None
+        event = self.original(mid) if mid is not None else None
         grant = profile(self.ui.bot, self.ui.owner)
         if not self.chief and not grant:
             raise Unavailable("Не удалось проверить права.")
@@ -114,13 +123,17 @@ class Publisher(Review):
         if event:
             item.source = event["event_id"]
             item.text = event["text"]
-            item.mode = "poem" if event["metadata"]["mode"] == "poem" else "free"
+            mode = event["metadata"]["mode"]
+            item.mode = mode if mode in {"poem", "war"} else "free"
+            if mode == "war":
+                item.war = event["metadata"]["war"]
             item.audience = "none"
         await self.act(item.id, item.version, "open")
 
     async def modes(self, item):
         await self.ui.post("Что Лиза сделает?", *[
             self.button(item, command.title, "mode", mode) for mode, command in COMMANDS.items()
+            if mode != "war" or allowed(self.ui.bot, self.ui.owner, "war")
         ], self.button(item, "Отмена", "cancel"))
 
     async def history_access(self, item, *, refresh):
@@ -235,6 +248,9 @@ class Publisher(Review):
         if not item.mode:
             await self.modes(item)
             return
+        if item.mode == "war" and not item.war:
+            await self.war.start(target=(item.id, item.version))
+            return
         if not item.audience or (not item.source and not item.flags and not item.context_ready):
             await self.perform(item, "refresh")
             return
@@ -258,6 +274,8 @@ class Publisher(Review):
         if item.identity and item.refs:
             item.captured = True
         header = [f"Предпросмотр · {delivery.identity(item)} · версия {item.version}"]
+        if details := war_voice.preview(item.war):
+            header.append(details)
         if item.comment:
             header.append("↩️ Замечания владельца · " + item.comment)
         active = 0
@@ -408,7 +426,20 @@ class Publisher(Review):
             await self.masks(item)
             return
         if action == "mode":
+            if arg == "war" and not allowed(self.ui.bot, self.ui.owner, "war"):
+                raise Unavailable("Нет доступа к /war.")
             item.mode = arg
+            if arg == "war":
+                self.book.save(item)
+                await self.war.start(target=(item.id, item.version))
+                return
+            await self.context_menu(item)
+            return
+        if action == "occasion":
+            if item.mode != "war" or item.war:
+                raise Unavailable("Повод уже выбран.")
+            item.war = arg
+            self.book.save(item)
             await self.context_menu(item)
             return
         if action in {"period", "toggle", "continue"}:
@@ -468,6 +499,9 @@ class Publisher(Review):
         if action == "audience":
             item.audience = arg
         if action == "replace":
+            if item.mode == "war" and contains_link(arg):
+                await self.ui.post("Убери ссылку из реплики. Источник останется в предпросмотре.")
+                return await self.view(item)
             if not publishable(arg):
                 if item.stage == REVIEW:
                     await self.ui.post("Замена должна содержать от 1 до 300 знаков.")

@@ -47,6 +47,8 @@ class Publication:
     parent: int = 0
     thread: int = 0
     context: dict = field(default_factory=dict)
+    # Выбранный повод переживает смену адресата, правки и повторное открытие.
+    war: dict = field(default_factory=dict)
     edition: str = ""
     everyone: bool = False
     frozen: bool = False

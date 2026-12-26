@@ -17,6 +17,7 @@ LABELS = {
     "burst": "После оживления",
     "reaction": "Разговор",
     "free": "/liza",
+    "war": "/war",
     "weather": "/liza",
     "poem": "/poem",
     "question": "/ask",

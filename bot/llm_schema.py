@@ -18,7 +18,7 @@ from pydantic_core import PydanticCustomError
 from . import about, moods
 from .config import DOMAINS
 from .groups.authors import CODE
-from .lisa_text import MAX_SENTENCES, paragraph, sentence_count
+from .lisa_text import MAX_SENTENCES, contains_link, paragraph, sentence_count
 from .voice import MaskProposal
 
 Text = Annotated[str, StringConstraints(pattern=r"\S")]
@@ -57,6 +57,15 @@ class LisaQuestion(LisaComposition):
 
 class GroupReturn(LisaComposition):
     text: Annotated[str, StringConstraints(max_length=300, pattern=r"\S")]
+
+
+class WarEntry(GroupReturn):
+    @field_validator("text")
+    @classmethod
+    def without_links(cls, text):
+        if contains_link(text):
+            raise ValueError("В реплике не должно быть ссылок")
+        return text
 
 
 class LisaWaiting(Reply):
@@ -203,7 +212,7 @@ def _without_author_code(answer):
 
 _COMPOSITIONS = {
     "lisa_dialogue": LisaComposition, "lisa_question": LisaQuestion,
-    "lisa_entry": LisaEntry, "lisa_poem": LisaComposition,
+    "lisa_entry": LisaEntry, "lisa_poem": LisaComposition, "lisa_war": WarEntry,
 }
 GROUP_SCHEMAS = {
     task: TypeAdapter(Annotated[model, AfterValidator(_without_author_code)])

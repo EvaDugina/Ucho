@@ -15,6 +15,7 @@ from .ledger import span
 from .reports import Report
 from .service import Service
 from .team import Team
+from .war import WarMenu
 
 MODES = {"active": "Активна", "quiet": "Без инициативы", "paused": "На паузе"}
 STAGES = {"pending": "Приглашение", "approved": "Знакомство", "uncertain": "Проверить знакомство",
@@ -26,6 +27,7 @@ class Admin(Dashboard):
         self.ui = ui
         self.runtime = runtime
         self.publisher = publisher
+        self.war = publisher.war if publisher else WarMenu(ui)
         self.inputs = {}
         self.team = None
         if shared:

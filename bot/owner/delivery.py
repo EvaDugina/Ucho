@@ -64,7 +64,8 @@ def permitted(runtime, item, target):
     if not item.identity:
         return item.owner == config.OWNER_TELEGRAM_ID
     grant = profile(runtime.bot, item.owner)
-    return bool(grant and grant.identity == item.identity and grant.allows(item.permission, target["chat"]))
+    return bool(grant and grant.identity == item.identity and grant.allows(item.permission, target["chat"])
+                and (item.mode != "war" or grant.allows("war")))
 
 
 def can_retry(runtime, item, target):

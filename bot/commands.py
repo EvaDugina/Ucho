@@ -37,6 +37,7 @@ LISA_COMMANDS = [
 
 BOT_COMMANDS = [
     *LISA_COMMANDS,
+    BotCommand(command="war", description="О войне и судьбах мирных людей"),
     BotCommand(command="send", description="Подготовить публикацию в беседы"),
     BotCommand(command="admin", description="Управление беседами и состояние бота"),
     BotCommand(command="waiting", description="Заглянуть в мои личные файлы"),

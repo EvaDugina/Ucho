@@ -7,6 +7,7 @@ from copy import deepcopy
 
 from .. import config
 from ..groups.state import token
+from ..services import war_voice
 from . import compose, delivery
 from .access import ROLES, profile
 from .compose import Unavailable
@@ -26,7 +27,7 @@ class Review:
         if not item.identity:
             return None
         grant = profile(self.ui.bot, item.owner)
-        if grant and grant.identity == item.identity:
+        if grant and grant.identity == item.identity and (item.mode != "war" or grant.allows("war")):
             return grant
         return None
 
@@ -214,6 +215,8 @@ class Review:
             f"📩 На согласовании · {delivery.identity(item)}",
             f"✍️ {grant.name} · ID {grant.uid}",
         ]
+        if details := war_voice.preview(item.war):
+            header.append(details)
         for target in item.recipients:
             room = self.runtime.rooms.get(target["chat"])
             role = grant.role_at(target["chat"])

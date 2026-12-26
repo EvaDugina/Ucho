@@ -52,6 +52,7 @@ DESCRIPTION = "Лиза пишет о своём. Настроение меня�
 MASK_FILE = "masks/lisa-apples.md"
 LANGUAGE_FILE = "apples/language.md"
 POEM_FILE = "apples/poem.md"
+WAR_FILE = "apples/war.md"
 QUESTION_FILE = "apples/question.md"
 EXAMPLES_FILE = "apples/examples.txt"
 ORIGINAL_COUNT = 103
@@ -573,6 +574,8 @@ def published():
 
 
 def validate_prompts():
+    if not _source(WAR_FILE).strip():
+        raise ValueError("Нужны правила /war.")
     first = _source(GROUP_FIRST).strip()
     if not first or len(first) > 4000:
         raise ValueError("Для знакомства с группой нужна одна реплика.")

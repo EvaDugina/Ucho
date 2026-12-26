@@ -32,7 +32,7 @@ GLOBAL = {
     "dm": "Личные показатели",
     "own": "Активность владельца",
     "money": "Экономика",
-    **{k: "/" + k for k in ("liza", "poem", "ask", "waiting")},
+    **{k: "/" + k for k in ("liza", "poem", "ask", "waiting", "war")},
 }
 TOPICS = {
     "new": "Новые собеседники",
@@ -79,7 +79,7 @@ class Grant:
 
     def allows(self, key, chat=None):
         if key in GLOBAL:
-            return self.options.get(key, True)
+            return self.options.get(key, key != "war")
         if key in LOCAL:
             role = self.role_at(chat)
             if role not in PRESETS:
@@ -201,7 +201,7 @@ class Directory:
                     return False
                 grant.muted, grant.time = old.muted, old.time
                 grant.command_versions = old.command_versions
-                for command in ("ask", "poem", "liza"):
+                for command in ("ask", "poem", "liza", "war"):
                     if old.allows(command) and not grant.allows(command):
                         grant.command_versions[command] = token()
             if (

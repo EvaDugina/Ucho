@@ -5,6 +5,13 @@ from razdel import sentenize
 
 MAX_SENTENCES = 3
 
+_LINK = re.compile(r"://|www\.|\bt\.me/|\b[\w-]+\.(?:ru|рф|com|org|net|info|ua|news)\b", re.I)
+
+
+def contains_link(text: str) -> bool:
+    return bool(_LINK.search(text))
+
+
 # В дневнике «упала на пол. Лежу» и «Я. Опять я» встречаются в значении
 # полных фраз. Razdel иногда принимает их за сокращение и инициал.
 _MISSED_BREAK = re.compile(r"(?:\b(?:пол|ум|им|гор|ком|Я)\.|[!?]|[а-яё]{5,}\.)\s+(?=[А-ЯЁа-яё])")

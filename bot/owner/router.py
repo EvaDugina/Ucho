@@ -130,12 +130,25 @@ def make_router(bot, runtime):
         session_log.append_required(session_id=sid, role="assistant", kind="waiting",
                                     text=text, message_id=mid)
 
+    @router.message(F.chat.type == "private", F.content_type == "text", Command("war"))
+    async def war_command(message: Message, command):
+        actor = authorized(message)
+        if not actor or not actor.can("war") or (not actor.chief and actor.service.book.epoch):
+            return
+        parent = message.reply_to_message
+        if actor.war.pending and parent and not command.args and parent.chat.id == actor.ui.owner:
+            await run(actor, actor.war.accept, parent, True)
+        else:
+            await run(actor, actor.war.start, message, command.args)
+
     @router.message(F.chat.type == "private", F.content_type == "text", Command("send", "admin", "waiting"))
     async def command(message: Message, command):
         actor = authorized(message)
         if not actor:
             return
         panel, writer = actor.ui, actor.publisher
+        if actor.war.pending:
+            actor.war.reset()
         if command.command == "waiting" and (not actor.can("waiting") or
                 (not actor.chief and actor.service.book.epoch)):
             return
@@ -193,6 +206,24 @@ def make_router(bot, runtime):
             return
         edit = actor.publisher.edits.pop(mid)
         await run(actor, actor.publisher.act, *edit, message.text)
+
+    def war_input(message: Message):
+        if message.chat.type != "private" or not (message.text or message.forward_origin):
+            return False
+        actor = authorized(message)
+        if not actor or not actor.war.pending:
+            return False
+        if not message.forward_origin and message.text.lstrip().startswith("/"):
+            actor.war.reset()
+            return False
+        return True
+
+    @router.message(war_input)
+    async def news(message: Message):
+        actor = authorized(message)
+        if actor and actor.war.pending:
+            store.remember_service(actor.ui.owner, message.message_id)
+            await run(actor, actor.war.accept, message)
 
     def service_reply(message: Message):
         parent = message.reply_to_message

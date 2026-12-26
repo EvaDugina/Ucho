@@ -39,7 +39,7 @@ class Panels:
         return bool(grant and grant.version == self.version)
 
     async def post(self, text, *actions, poem=False, reply=False, widths=(1,), parent=None, replace=None,
-                   formatted=False, markup=None):
+                   formatted=False, markup=None, require_parent=False):
         if not self.valid():
             return None
         key = token()
@@ -67,7 +67,7 @@ class Panels:
                 return None
             sent = await self.bot.send_message(self.owner, part, parse_mode=None,
                                                reply_parameters=ReplyParameters(
-                                                   message_id=parent, allow_sending_without_reply=True
+                                                   message_id=parent, allow_sending_without_reply=not require_parent
                                                ) if parent else None,
                                                entities=[pre_entity(part)] if poem else headings(part) if formatted else None,
                                                reply_markup=keyboard if i == len(parts) - 1 else None)
