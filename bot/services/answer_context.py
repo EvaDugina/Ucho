@@ -20,6 +20,21 @@ def current(bot_id, mode):
     return selected(record, mode)
 
 
+def attach_question(message, metadata):
+    """Одновременно с записью первого текста фиксируем, на какой вопрос он отвечает."""
+    from .private_reply import _can_write
+
+    parent = message.reply_to_message
+    reply = metadata.get("reply")
+    if parent and (not reply or reply["role"] != "assistant"):
+        return
+    if _can_write(message.bot, "question"):
+        question = dialogue_memory.question_for(message.bot.id, parent.message_id if parent else None)
+        if question:
+            metadata["ask_event_id"] = question["event_id"]
+            metadata["reply"] = reply or {"role": "assistant", "text": question["text"]}
+
+
 def quote(message):
     original = message.reply_to_message
     if not original or original.chat.id != userctx.current_uid():

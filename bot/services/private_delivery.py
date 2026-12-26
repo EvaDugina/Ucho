@@ -55,6 +55,33 @@ def confirm(letter, mid):
     save(letter)
 
 
+def reconcile(bot_id, latest):
+    """Подтверждённый ответ можно дописать в журнал без повторной отправки."""
+    letter = latest.get("delivery")
+    if not letter or letter["status"] != "sent" or letter.get("recorded"):
+        return
+    ids = letter["ids"]
+    if (not ids or len(ids) != len(letter["parts"]) or letter["bot"] != bot_id
+            or letter["uid"] != userctx.current_uid() or latest["id"] != letter["request"]):
+        raise ValueError("invalid confirmed delivery")
+    sid = letter["session"]
+    text = "".join(letter["parts"])
+    for row in session_log.iter_events(strict=True, sessions={sid}):
+        if (row["session_id"] != sid or row.get("telegram_bot_id") != bot_id
+                or row["role"] != "assistant" or row["metadata"].get("partial")):
+            continue
+        if row.get("telegram_message_ids", [row.get("telegram_message_id")]) == ids:
+            if row["text"] != text:
+                raise ValueError("conflicting delivery")
+            break
+    else:
+        session_log.append_required(session_id=sid, role="assistant", kind=letter["kind"],
+                                    text=text, message_ids=ids, message_id=ids[0], q_num=letter["q_num"],
+                                    reply_to_message_id=letter["reply"], metadata=letter["metadata"])
+    letter["recorded"] = True
+    save(letter)
+
+
 def permitted(bot, letter):
     from .private_reply import _can_manage, _can_write
 
@@ -66,10 +93,21 @@ def permitted(bot, letter):
 
 
 async def clarify(bot):
-    letter = current(bot.id)
-    if not letter or letter["status"] != "sending":
+    record = journal.bot_state(journal.load_state(), bot.id)
+    latest = record["latest"]
+    reconcile(bot.id, latest)
+    letter = latest.get("delivery")
+    if not letter:
+        return
+    if letter["status"] == "resend_requested":
+        if record.get("backlog", {}).get("messages") or any(b["messages"] for b in record.get("returns", [])):
+            return
+        await fulfill(bot, letter)
+        return
+    if letter["status"] not in {"sending", "resending", "resend_unknown", "ask_again"}:
         return
     # Даже при обрыве на самом вопросе второй вопрос автоматически не отправляется.
+    letter.pop("prompt", None)
     letter["status"] = "unknown"
     if not save(letter) or not permitted(bot, letter):
         return
@@ -99,27 +137,45 @@ def addressed(message):
         return record.get("delivery_prompt") == parent.message_id
 
 
+def decide(message, letter):
+    """Меняем состояние в памяти. Вызывающий сохраняет его до подтверждения входа."""
+    parent = message.reply_to_message
+    if (not letter or not parent or parent.chat.id != message.chat.id
+            or (parent.from_user and parent.from_user.id != message.bot.id)
+            or message.chat.id != letter["uid"] or message.from_user.id != letter["uid"]
+            or letter.get("prompt") != parent.message_id or letter["status"] != "unknown"
+            or letter.get("decision") == message.message_id or not permitted(message.bot, letter)):
+        return False
+    answer = (message.text or "").strip().casefold().rstrip(".!")
+    if answer in {"дошло", "получил", "получила", "уже дошло"}:
+        letter["status"] = "confirmed_by_user"
+    elif answer in {"нет", "не надо", "отмена"}:
+        letter["status"] = "declined"
+    elif answer in {"да", "пришли", "повтори", "дошли продолжение"}:
+        letter["status"] = "resend_requested"
+    else:
+        letter["status"] = "ask_again"
+    letter["decision"] = message.message_id
+    return True
+
+
+async def fulfill(bot, letter):
+    if not permitted(bot, letter):
+        return
+    letter["status"] = "resending"
+    if save(letter):
+        await resend(bot, letter)
+
+
 async def respond(message):
     uid, bot = message.chat.id, message.bot
     with userctx.user_scope(uid):
         async with runtime.admission_lock(bot.id, uid):
             letter = current(bot.id)
-            if (not letter or letter.get("prompt") != message.reply_to_message.message_id
-                    or letter["status"] != "unknown" or not permitted(bot, letter)):
+            if not decide(message, letter) or not save(letter):
                 return
-            answer = (message.text or "").strip().casefold().rstrip(".!")
-            if answer in {"дошло", "получил", "получила", "уже дошло"}:
-                letter["status"] = "confirmed_by_user"
-            elif answer in {"нет", "не надо", "отмена"}:
-                letter["status"] = "declined"
-            elif answer in {"да", "пришли", "повтори", "дошли продолжение"}:
-                letter["status"] = "resending"
-            else:
-                return
-            letter["decision"] = message.message_id
-            save(letter)
-            if letter["status"] == "resending":
-                await resend(bot, letter)
+            if letter["status"] in {"resend_requested", "ask_again"}:
+                await clarify(bot)
 
 
 async def resend(bot, letter):
@@ -138,7 +194,4 @@ async def resend(bot, letter):
         letter["status"] = "resend_unknown"
         save(letter)
         raise
-    session_log.append_required(session_id=letter["session"], role="assistant", kind=letter["kind"],
-                                text="".join(letter["parts"]), message_ids=letter["ids"],
-                                message_id=letter["ids"][0], q_num=letter["q_num"],
-                                reply_to_message_id=letter["reply"], metadata=letter["metadata"])
+    reconcile(bot.id, journal.bot_state(journal.load_state(),bot.id)["latest"])

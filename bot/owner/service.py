@@ -181,6 +181,8 @@ class Service:
 
     def alert(self, data):
         topic = data["topic"]
+        if topic == "pause":
+            return f"⚠️ Диалог {data['uid']} приостановлен. Входящие сохраняются. Открой «Требуют решения» в /admin."
         if topic == "new":
             return "🌱 Новый собеседник · " + (
                 "впервые в личке" if data["private"] else "впервые ответил Лизе в группе"

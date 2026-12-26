@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import asyncio
 import hashlib
 import json
 import logging
@@ -14,7 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from .atomic import atomic_write_json, atomic_write_text
+from .atomic import atomic_write_json, atomic_write_text, sync_directory
 
 _SNAPSHOT_NAME = re.compile(r"^backup-\d{8}T\d{12}Z$")
 log = logging.getLogger(__name__)
@@ -94,18 +95,31 @@ def _fail_walk(error: OSError):
     raise error
 
 
-def create_backup(
-    source: Path,
-    destination: Path,
-    *,
-    keep: int = 4,
-    now: datetime | None = None,
-) -> BackupResult:
-    """Скопировать данные, исключив Git, локальные настройки редактора и секреты.
+def create_backup(source: Path, destination: Path, *, keep=4, now=None) -> BackupResult:
+    """Синхронная команда для остановленного хранилища и локальных проверок."""
+    return _publish(*_freeze(source, destination, keep, now), keep)
 
-    Вызывается синхронно из event loop: пока идёт копирование, этот процесс бота
-    не может менять файлы. Внешний редактор должен сохранять файлы атомарно.
-    """
+
+_copy_lock = asyncio.Lock()
+
+
+async def create_backup_async(source, destination, *, keep=4, now=None, weekly=None):
+    """Снимаем копию без переключения задач. Потоку доступна только копия."""
+    async with _copy_lock:
+        if weekly and await asyncio.to_thread(has_backup_this_week, destination, now=now, tz_name=weekly):
+            return None
+        frozen = _freeze(source, destination, keep, now)
+        work = asyncio.create_task(asyncio.to_thread(_publish, *frozen, keep))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            # Отмена вызывающего не останавливает поток. Не допускаем вторую ротацию.
+            await work
+            raise
+
+
+def _freeze(source, destination, keep, now):
+    """Пока копируем изменяемые файлы и SQLite, цикл бота не меняет хранилище."""
     if not 1 <= keep <= 4:
         raise ValueError("BACKUP_KEEP must be between 1 and 4")
     if source.is_symlink():
@@ -125,9 +139,7 @@ def create_backup(
     staging.mkdir()
     data = staging / "data"
     data.mkdir()
-    manifest: dict[str, object] = {"created_at": stamp, "files": {}}
-    count = 0
-    total = 0
+    sizes = {}
     try:
         for root, dirs, files in os.walk(source, onerror=_fail_walk, followlinks=False):
             current = Path(root)
@@ -151,7 +163,26 @@ def create_backup(
                     raise ValueError(f"unsafe backup source file: {original}")
                 relative = original.relative_to(source)
                 target = data / relative
+                sizes[relative] = original.stat().st_size
                 shutil.copy2(original, target)
+        return staging, final, stamp, sizes
+    except Exception:
+        shutil.rmtree(staging, ignore_errors=True)
+        raise
+
+
+def _publish(staging, final, stamp, sizes, keep):
+    destination = final.parent
+    data = staging / "data"
+    manifest = {"created_at": stamp, "files": {}}
+    count = total = 0
+    try:
+        for folder, _, names in os.walk(data, topdown=False, onerror=_fail_walk):
+            for name in names:
+                target = Path(folder) / name
+                relative = target.relative_to(data)
+                if target.is_symlink() or sizes.pop(relative, None) != target.stat().st_size:
+                    raise ValueError("incomplete backup file")
                 with target.open("rb+") as handle:
                     digest = hashlib.file_digest(handle, "sha256").hexdigest()
                     os.fsync(handle.fileno())
@@ -159,12 +190,16 @@ def create_backup(
                 manifest["files"][relative.as_posix()] = {"sha256": digest, "bytes": size}
                 count += 1
                 total += size
+            sync_directory(Path(folder))
+        if sizes:
+            raise ValueError("missing backup files")
         manifest["file_count"] = count
         manifest["total_bytes"] = total
         atomic_write_json(staging / "manifest.json", manifest)
         if not verify_backup(staging):
             raise ValueError("backup verification failed")
         os.replace(staging, final)
+        sync_directory(destination)
         last_verified[destination] = datetime.strptime(stamp, "%Y%m%dT%H%M%S%fZ").replace(
             tzinfo=timezone.utc).timestamp()
     except Exception:

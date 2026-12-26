@@ -161,6 +161,8 @@ async def send_question(
                 q_num=q_num, domain=domain, metadata=details,
             )
             if complete:
+                if letter:
+                    request_runtime.current().recorded = letter["request"]
                 session.voice_sent(details)
             if not standalone and (complete or not selectable):
                 session.set_question(delivered_text, domain, q_num=q_num, metadata=details)

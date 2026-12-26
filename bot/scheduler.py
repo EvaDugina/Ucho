@@ -57,9 +57,10 @@ async def _make_backup(*, manual=False, service=None) -> bool:
     if not manual and service and service.copying:
         return False
     try:
-        if not manual and backup.has_backup_this_week(BACKUP_PATH, tz_name=DAILY_TZ):
+        result = await backup.create_backup_async(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP,
+                                                  weekly=None if manual else DAILY_TZ)
+        if not result:
             return True
-        result = backup.create_backup(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP)
         log.info("backup complete path=%s files=%s bytes=%s", result.path, result.files, result.bytes)
         return True
     except Exception:

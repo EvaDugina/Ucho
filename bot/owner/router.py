@@ -7,18 +7,17 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from .. import config, lisa_lines, request_runtime, session_log, userctx, vault
+from .. import config, lisa_lines, request_runtime, userctx, vault
 from ..callbacks import acknowledge
 from ..errors import LLMError, LLMFormatError, VaultError
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
-from ..services import private_delivery, waiting_messages
-from . import delivery
+from ..services import private_delivery
+from . import delivery, waiting
 from .access import profile
 from .admin import Admin
 from .compose import Unavailable
 from .flow import Publisher
-from .ledger import safe, track
 from .team import person
 from .ui import Panels
 from .war import input_path, pending_input
@@ -117,34 +116,9 @@ def make_router(bot, runtime):
         await Panels(bot, store, uid).post("Заявка ждёт подтверждения владельца." if ok
                                            else "Приглашение недоступно или уже использовано.")
 
-    async def waiting(actor, message):
-        ui = actor.ui
-        # Отдельная служебная сессия не меняет активный диалог и не отвечает на /ask.
-        if store.is_service(ui.owner, message.message_id):
-            return
-        sid = f"waiting-{bot.id}-{message.message_id}"
-        session_log.append_required(session_id=sid, role="user", kind="waiting",
-                                    text=message.text, message_id=message.message_id)
-        store.remember_service(ui.owner, message.message_id)
-        await request_runtime.after_admission(lambda: finding_for(actor, message, sid))
-
-    async def finding_for(actor, message, sid):
-        ui = actor.ui
-        try:
-            with track(bot, "/waiting", actor.chief):
-                finding = await waiting_messages.generate_finding()
-        except LLMError as exc:
-            await ui.post(exc.lisa_reply)
-            return
-        if not ui.valid() or (not actor.chief and actor.service.book.epoch):
-            return
-        text = finding.terminal_text()
-        mid = await ui.post(text, poem=True)
-        if admin.service:
-            safe(admin.service.book.private, ui.owner, mid, "sent", command="/waiting", size=len(text))
-            safe(admin.service.book.private, ui.owner, message.message_id, "command", command="/waiting")
-        session_log.append_required(session_id=sid, role="assistant", kind="waiting",
-                                    text=text, message_id=mid)
+    async def review_waiting(uid):
+        if actor := actor_for(uid):
+            await waiting.review(actor)
 
     @router.message(F.chat.type == "private", F.content_type == "text", Command("war"))
     async def war_command(message: Message, command):
@@ -179,7 +153,7 @@ def make_router(bot, runtime):
         elif command.command == "admin":
             await run(actor, actor.home)
         elif command.command == "waiting":
-            await run(actor, waiting, actor, message, failure=lisa_lines.WAITING_FAILED)
+            await run(actor, waiting.accept, actor, message, failure=lisa_lines.WAITING_FAILED)
         elif not writer:
             await run(actor, panel.post, "Работа с беседами отключена.")
         else:
@@ -280,6 +254,7 @@ def make_router(bot, runtime):
 
     if admin.service:
         admin.service.review_input = review_input
+        admin.service.review_waiting = review_waiting
 
     def service_reply(message: Message):
         parent = message.reply_to_message

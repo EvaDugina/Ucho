@@ -30,6 +30,7 @@ class Request:
     raw_session_id: str | None = None
     retry_event: dict | None = None
     prior_turns: list | None = None
+    recorded: str | None = None
     superseded: bool = False
     failed: bool = False
     failure_message: str = FAILURE_MESSAGE
@@ -48,6 +49,11 @@ _background: set[asyncio.Task] = set()
 def admission_lock(bot_id, uid):
     """Закрывает приём нового сообщения только на время окончательной доставки."""
     return _locks.setdefault((bot_id, uid), asyncio.Lock())
+
+
+def returning(bot_id, uid):
+    request = _active.get((bot_id, uid))
+    return request if request and request.id.startswith("return:") else None
 
 
 def current() -> Request | None:
@@ -186,6 +192,8 @@ async def _execute(request: Request, work: Callable[[], Awaitable], gate: asynci
                 record["ask_menu_id"] = None
             if latest.get("id") == request.id and not request.superseded:
                 latest["status"] = status
+                if request.recorded == request.id and latest.get("delivery"):
+                    latest["delivery"]["recorded"] = True
                 save_state(state)
         except Exception:
             log.exception("request cleanup failed uid=%s", request.uid)
@@ -201,16 +209,46 @@ async def run(
     *, prepare: Callable[[], Awaitable[dict]] | None = None, resume: bool = False,
     guard: Callable[[], bool] | None = None,
     claim: Callable[[dict], bool] | None = None,
+    delayed: bool = False,
 ) -> bool:
     """Приём сериализован отдельно от генерации; каждый принятый текст успевает в raw."""
     from . import session
 
     key = (bot.id, uid)
+    if not request_id.startswith("return:") and (prior := returning(bot.id, uid)):
+        if prior.task and prior.task is not asyncio.current_task():
+            if deferring() and not delayed and prepare is None and not resume:
+                # Кнопки предыдущего экрана уже устарели. Живая команда ждёт
+                # только свою серию, не занимая общий обработчик обновлений.
+                if guard or claim or not request_id.startswith("message:"):
+                    return False
+                state = load_state()
+                record = bot_state(state, bot.id)
+                if _seen(record, bot.id, request_id) or request_id in record.get("delayed_commands", []):
+                    return False
+                record.setdefault("delayed_commands", []).append(request_id)
+                save_state(state)
+
+                async def later():
+                    await asyncio.shield(prior.task)
+                    await run(bot, uid, request_id, work, delayed=True)
+
+                await after_admission(later)
+                return True
+            await asyncio.shield(prior.task)
     async with admission_lock(bot.id, uid):
         state = load_state()
         record = bot_state(state, bot.id)
         if not resume and _seen(record, bot.id, request_id):
             return False
+        if delayed:
+            if request_id not in record.get("delayed_commands", []):
+                return False
+            record["delayed_commands"].remove(request_id)
+            if not record["delayed_commands"]:
+                record.pop("delayed_commands")
+        from .services.private_delivery import reconcile
+        reconcile(bot.id, record["latest"])
         interrupted = not resume and prepare and record["latest"].get("id") == request_id
         retry_event = interrupted_event(request_id) if interrupted else None
         previous = _active.get(key)

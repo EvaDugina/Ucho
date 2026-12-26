@@ -7,6 +7,50 @@ import pytest
 from bot import backup
 
 
+@pytest.mark.asyncio
+async def test_concurrent_backup_freezes_files_and_sqlite(tmp_path, monkeypatch):
+    import asyncio
+    import sqlite3
+    import threading
+    from contextlib import closing
+
+    source = tmp_path / "vault"
+    dest = tmp_path / "copies"
+    source.mkdir()
+    entered, release = threading.Event(), threading.Event()
+    real = backup._publish
+    calls = []
+
+    def publish(*args):
+        calls.append(True)
+        entered.set()
+        assert release.wait(5)
+        return real(*args)
+
+    def change(n):
+        with closing(sqlite3.connect(source / "test.db")) as db, db:
+            db.execute("CREATE TABLE IF NOT EXISTS state (id INTEGER)")
+            db.execute("INSERT INTO state VALUES (?)", (n,))
+        (source / "counter").write_text(str(n))
+
+    monkeypatch.setattr(backup, "_publish", publish)
+    change(1)
+    first = asyncio.create_task(backup.create_backup_async(source, dest))
+    assert await asyncio.to_thread(entered.wait, 5)
+    change(2)
+    second = asyncio.create_task(backup.create_backup_async(source, dest))
+    await asyncio.sleep(0)
+    assert len(calls) == 1
+    release.set()
+    for n, result in enumerate(await asyncio.gather(first, second), 1):
+        root = backup.restore_backup(result.path, tmp_path / f"restored-{n}")
+        assert (root / "counter").read_text() == str(n)
+        with closing(sqlite3.connect(root / "test.db")) as db:
+            assert db.execute("SELECT max(id) FROM state").fetchone()[0] == n
+            assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+
 def test_backup_is_complete_excludes_git_and_rotates(tmp_path):
     source = tmp_path / "data"
     destination = tmp_path / "backups"

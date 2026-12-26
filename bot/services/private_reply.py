@@ -237,7 +237,10 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
             session.persist_required()
             if request.superseded or asyncio.current_task().cancelling():
                 raise
-            await private_delivery.clarify(bot)
+            if letter["status"] != "sent":
+                await private_delivery.clarify(bot)
+            # При ошибке записи после подтверждения остаётся полное письмо с ID.
+            # Следующий вход или перезапуск восстановит запись, не обращаясь к сети.
             return
         raise
     if offline:

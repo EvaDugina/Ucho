@@ -61,8 +61,12 @@ def pending_input(bot_id, uid):
     if not path.exists():
         return None
     state = json.loads(path.read_text("utf-8"))
-    if state and (state["bot"], state["uid"], state["chat"]) != (bot_id, uid, uid):
-        raise Unavailable("Устаревший адрес /war.")
+    if not isinstance(state, dict) or state and (
+            (state["bot"], state["uid"], state["chat"]) != (bot_id, uid, uid)
+            or state["step"] not in ("source", "accepted", "started")
+            or not {"key", "target", "prompt", "material", "origin", "version"} <= state.keys()
+            or (state["material"] and len(state["material"]["source"]) != 3)):
+        raise ValueError("Неверное состояние /war.")
     return state
 
 
@@ -95,8 +99,14 @@ class WarMenu:
         self.current = None
         self.target = self.parent = None
         self.prompt = self.material = self.origin = None
-        state = pending_input(ui.bot.id, ui.owner)
+        self.step = "source"
+        try:
+            state = pending_input(ui.bot.id, ui.owner)
+        except (KeyError, TypeError, ValueError, OSError, Unavailable):
+            # returns.finish оформит инцидент после загрузки учёта владельца.
+            return
         if state:
+            self.step, self.parent = state["step"], state.get("parent")
             self.pending = self.current = state["key"]
             self.target, self.prompt = state["target"], state["prompt"]
             self.material, self.origin = state["material"], state["origin"]
@@ -105,13 +115,25 @@ class WarMenu:
     def persist(self):
         state = {}
         if self.pending:
-            state = dict(bot=self.ui.bot.id, uid=self.ui.owner, chat=self.ui.owner, step="source",
+            state = dict(bot=self.ui.bot.id, uid=self.ui.owner, chat=self.ui.owner, step=self.step,
+                         parent=self.parent,
                          key=self.pending, target=self.target, prompt=self.prompt, version=self.saved_version,
                          material=self.material, origin=self.origin)
         atomic_write_json(input_path(self.ui.bot.id, self.ui.owner), state)
 
     async def clarify(self):
         self.check(self.pending)
+        if self.step != "source":
+            sid = f"war-{self.ui.bot.id}-{self.pending}"
+            rows = session_log.iter_events(strict=True, sessions={sid})
+            if any(e["role"] == "assistant" and e["session_id"] == sid for e in rows):
+                self.reset()
+                return
+            if self.step == "accepted":
+                return await self.resume(self.pending)
+            return await self.ui.post("Сохранила материал /war. Запись могла уже появиться. Продолжить?",
+                                      ("Продолжить", self.resume, self.pending),
+                                      ("Отмена", self.decide, self.pending, "cancel"))
         await self.ui.post("Куда отнести присланный текст?",
                            ("Для записи", self.decide, self.pending, "war"),
                            ("Для разговора", self.decide, self.pending, "dialogue"),
@@ -165,6 +187,7 @@ class WarMenu:
 
     def reset(self):
         pending = self.pending
+        self.step = "source"
         self.pending = self.current = self.material = self.origin = self.prompt = None
         if pending:
             self.persist()
@@ -241,6 +264,7 @@ class WarMenu:
         if not self.target and action in MODES:
             preference(self.ui.bot.id, action)
         if action == "own":
+            self.step = "source"
             self.pending = key
             self.saved_version = self.ui.version
             self.prompt = self.material = None
@@ -252,9 +276,15 @@ class WarMenu:
             if self.pending == key:
                 self.persist()
             return
+        if action == "input":
+            self.pending = key
+            self.saved_version = self.ui.version
+            self.step = "accepted"
+            self.material = {"source": arg}
+            self.persist()
+            return await self.resume(key)
         sid = f"war-{self.ui.bot.id}-{key}"
-        user_text = arg[0] if action == "input" else "/war"
-        session_log.append_required(session_id=sid, role="user", kind="war", text=user_text,
+        session_log.append_required(session_id=sid, role="user", kind="war", text="/war",
                                     message_id=self.origin)
         if self.origin and self.ui.store:
             self.ui.store.remember_service(self.ui.owner, self.origin)
@@ -262,6 +292,31 @@ class WarMenu:
             self.persist()
         self.origin = None
         await request_runtime.after_admission(lambda: self.generate(key, action, arg))
+
+    async def resume(self, key):
+        self.check(key)
+        if self.pending != key or self.step == "source":
+            raise Unavailable("Этот выбор закрыт.")
+        sid = f"war-{self.ui.bot.id}-{key}"
+        source = self.material["source"]
+        rows = session_log.iter_events(strict=True, sessions={sid})
+        if not any(e["session_id"] == sid and e["role"] == "user" for e in rows):
+            session_log.append_required(session_id=sid, role="user", kind="war",
+                                        text=source[0], message_id=self.origin)
+        if self.origin and self.ui.store:
+            self.ui.store.remember_service(self.ui.owner, self.origin)
+
+        async def work():
+            self.check(key)
+            self.step = "started"
+            self.persist()
+            await self.generate(key, "input", source)
+            if self.pending == key:
+                self.pending = self.material = self.origin = None
+                self.step = "source"
+                self.persist()
+
+        await request_runtime.after_admission(work)
 
     async def generate(self, key, action, arg):
         try:

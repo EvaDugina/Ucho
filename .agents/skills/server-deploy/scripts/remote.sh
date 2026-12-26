@@ -7,6 +7,7 @@ export GIT_SSH_COMMAND='ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o Con
 exec 3>&1 >/dev/null 2>&1
 stage=arguments
 switching=0
+blocked=''
 # Разрешён только проверенный переход между известными версиями файла в Git.
 legacy=b7a178bf1e2964fc95d00c59364c00741265585f
 with_keys=518830d3be40821bce49ed220026ba8186baeefb
@@ -193,15 +194,36 @@ notify_owner() {
 }
 
 rollback() {
-    local active
+    local active layout
+    blocked=identity
     # Нельзя перезаписать чужую параллельную сборку или переключить другой проект.
     [[ $(image_id "$backup") == "$previous" ]] || return 1
     [[ $(image_id ucho-bot) == "$candidate" ]] || return 1
     active=$(docker container ls -aq --no-trunc --filter 'name=^/ucho-bot$') || return 1
-    if [[ -n $active && $active != "$original" ]]; then
+    if [[ $active != "$original" ]]; then
+        [[ $active =~ ^[a-f0-9]{64}$ ]] || return 1
         [[ $(inspect_bot '{{.Image}}') == "$candidate" ]] || return 1
         [[ $(owner) == 'ucho bot ucho-bot' ]] || return 1
+        [[ $(inspect_bot '{{.Id}}') == "$active" ]] || return 1
+        blocked=stop
+        docker stop "$active" || return 1
+        [[ $(inspect_bot '{{.Id}} {{.Image}} {{.State.Status}}') == "$active $candidate exited" ]] || return 1
+        blocked=mounts
+        layout=$(layout_for "$disk") || return 1
+        check_files || return 1
+        [[ $(live_layout) == "$layout" ]] || return 1
+        check_volume "$layout" || return 1
+        blocked=version
+        [[ $(docker image inspect --format '{{index .Config.Labels "org.ucho.recovery"}}' "$previous") == 1 ]] || return 1
+        blocked=state
+        docker run --rm --pull never --network none --volumes-from "$active:ro" "$candidate" python -m deploy.check_rollback || return 1
+        [[ $(inspect_bot '{{.Id}} {{.Image}} {{.State.Status}}') == "$active $candidate exited" ]] || return 1
+        check_volume "$layout" || return 1
+    else
+        [[ $(inspect_bot '{{.Id}} {{.Image}} {{.State.Status}}') == "$original $previous running" ]] || return 1
     fi
+    [[ $(image_id ucho-bot) == "$candidate" && $(image_id "$backup") == "$previous" ]] || return 1
+    blocked=''
     docker image tag "$backup" ucho-bot || return 1
     # Compose мог успеть создать том, но ещё не заменить контейнер.
     if [[ -z $keys_before && $(layout_for "$disk") == "$with_keys" ]]; then
@@ -225,6 +247,8 @@ finish() {
         if (( switching )); then
             if rollback; then
                 report "ROLLED_BACK $stage $previous"
+            elif [[ -n $blocked ]]; then
+                report "ROLLBACK_BLOCKED $stage $blocked $backup manual-review"
             else
                 report "ROLLBACK_FAILED $stage $backup"
             fi

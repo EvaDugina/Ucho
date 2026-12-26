@@ -51,12 +51,20 @@ case "$*" in
             *) exit 44;;
         esac;;
     'container ls '*) echo "$id";;
+    'stop '*)
+        [[ $2 == "$id" && "$image" == "$new" && $fault != stop_failed ]]
+        echo "$id $image exited" > live;;
     'volume ls --filter name=^ucho_group-keys$ --format {{.Name}}')
         if [[ -f volume ]]; then echo ucho_group-keys; fi;;
     'volume inspect '*)
         [[ ${!#} == ucho_group-keys ]]
         cat volume;;
     'image inspect '*)
+        if [[ $4 == *org.ucho.recovery* ]]; then
+            [[ $5 == "$old" && $fault != unmarked ]] || exit 1
+            echo 1
+            exit
+        fi
         if [[ $5 == sha256:* ]]; then echo "$5"; else cat "$5"; fi;;
     'image tag '*)
         if [[ $3 == sha256:* ]]; then echo "$3" > "$4"; else cat "$3" > "$4"; fi;;
@@ -87,6 +95,10 @@ case "$*" in
             *) exit 45;;
         esac;;
     'run --rm --pull never --network none '*)
+        if [[ $* == *deploy.check_rollback ]]; then
+            [[ $* == *"--volumes-from $id:ro $new python -m deploy.check_rollback" && $status == exited && ! -f pending && $fault != unreadable ]]
+            exit
+        fi
         if [[ $* == *"--volumes-from "*"python -m deploy.check_storage" ]]; then
             [[ $fault != storage_denied ]]
             exit
@@ -105,6 +117,8 @@ case "$*" in
         [[ $fault != notify ]];;
     'exec '*)
         [[ $* == *'python -m deploy.verify_menu' ]]
+        if [[ $image == "$new" && $fault == pending ]]; then touch pending; exit 1; fi
+        [[ ! $fault =~ ^(stop_failed|unmarked|unreadable)$ ]]
         [[ $fault != both && ( $fault != menu || $image != "$new" ) ]];;
     'logs '*)
         echo 'aiogram.dispatcher - Run polling for bot'
@@ -366,9 +380,30 @@ notify_owner
         self.assertIn("READY ", self.remote("check", self.target, self.target))
         self.assertNotIn("volume rm", (self.lab / "calls").read_text())
 
-    def test_wrong_new_mount_rolls_back(self):
+    def blocked(self, fault, reason):
+        self.env["fault"] = fault
+        output = self.remote(*self.publish(), ok=False)
+        self.assertIn("ROLLBACK_BLOCKED health " + reason, output)
+        self.assertIn(self.new, (self.lab / "live").read_text())
+        self.assertEqual(self.new, (self.lab / "ucho-bot").read_text().strip())
+        self.assertEqual((self.lab / "calls").read_text().count("up -d"), 1)
+        self.assertEqual((self.lab / ("ucho-bot:rollback-" + self.old[7:])).read_text().strip(), self.old)
+
+    def test_unmarked_version(self):
+        self.blocked("unmarked", "version")
+
+    def test_read_failed(self):
+        self.blocked("unreadable", "state")
+
+    def test_new_pending_during_check(self):
+        self.blocked("pending", "state")
+
+    def test_stop_failed(self):
+        self.blocked("stop_failed", "stop")
+
+    def test_wrong_new_mount_blocks_rollback(self):
         self.update_compose()
-        self.failure("wrong_mount", "ROLLED_BACK health", 2)
+        self.blocked("wrong_mount", "mounts")
 
     def test_failure_after_volume_creation_keeps_original(self):
         self.update_compose()

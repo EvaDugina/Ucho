@@ -7,6 +7,7 @@ import sqlite3
 from .. import config
 from ..groups import delivery
 from ..groups.state import token
+from ..services import dialogue_pause
 from . import compose, health
 from .access import allowed, profile
 from .compose import Unavailable
@@ -156,6 +157,8 @@ class Admin(Dashboard):
         if self.team:
             entries += [(("Сверить после восстановления · " if key.startswith("restore-") else "Назначение · ") + g.name, self.team.pending, key)
                         for key, g in self.team.directory.pending().items() if g.uid]
+        entries.extend((f"Диалог {uid} · приостановлен", self.review_dialogue, uid)
+                       for uid in dialogue_pause.active(self.ui.bot.id))
         if self.service and self.service.uncertain():
             entries.append(("⚠️ Служебные доставки", self.inspect))
         for room in self.rooms() if self.runtime else []:
@@ -166,6 +169,19 @@ class Admin(Dashboard):
                 entries.append((f"Проверить часть · {room.title[:32]} · {room.chat}", self.remind, room.invite, nonce))
         await self.ui.listing("Требуют решения" if entries else "Ожидающих решений нет.", entries,
                               footer=[("Назад", self.home)])
+
+    async def review_dialogue(self, uid, confirmed=False):
+        self.require_owner()
+        if not confirmed:
+            return await self.ui.post(
+                f"Диалог {uid}. Сначала восстанови журнал и состояние, сверь права и спорные отправки. "
+                "После проверки сохранённые сообщения будут разобраны как за время простоя.",
+                ("Данные сверены · продолжить", self.review_dialogue, uid, True), ("Назад", self.queue))
+        try:
+            ok = await dialogue_pause.reopen(self.ui.bot, uid)
+        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+            ok = False
+        await self.ui.post("Диалог возобновлён." if ok else "Не удалось подтвердить готовность диалога.")
 
     async def remind(self, invite, nonce):
         self.require_owner()

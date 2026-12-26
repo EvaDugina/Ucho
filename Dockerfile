@@ -27,5 +27,6 @@ ENV PYTHONPATH=/app
 ARG UCHO_VERSION
 ENV UCHO_VERSION=${UCHO_VERSION}
 
+LABEL org.ucho.recovery="1"
 USER 10001:10001
 CMD ["python", "-m", "bot.main"]

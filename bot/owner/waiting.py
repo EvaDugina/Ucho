@@ -1,0 +1,121 @@
+"""Один журнал на принятое /waiting. Новый вызов не затирает предыдущий."""
+
+import json
+
+from .. import request_runtime, session_log, userctx
+from ..atomic import atomic_write_json, sync_directory
+from ..errors import LLMError
+from ..services import waiting_messages
+from .ledger import safe, track
+
+
+def valid(actor, item):
+    return (
+        actor.ui.valid()
+        and item["version"] == actor.ui.version
+        and actor.can("waiting")
+        and (actor.chief or not actor.service.book.epoch)
+    )
+
+
+def close(path):
+    path.unlink(missing_ok=True)
+    sync_directory(path.parent)
+
+
+async def accept(actor, message):
+    ui = actor.ui
+    mid = message.message_id
+    if ui.store.is_service(ui.owner, mid):
+        return
+    path = userctx.user_root() / ".ucho" / f"waiting-input-{ui.bot.id}-{mid}.json"
+    if path.exists():
+        return
+    item = dict(bot=ui.bot.id, uid=ui.owner, version=ui.version, mid=mid, step="accepted")
+    atomic_write_json(path, item)
+    await run(actor, path, item, message.text)
+
+
+async def review(actor):
+    ui = actor.ui
+    folder = userctx.user_root() / ".ucho"
+    for path in sorted(folder.glob(f"waiting-input-{ui.bot.id}-*.json")):
+        if folder.is_symlink() or path.is_symlink():
+            raise ValueError("unsafe command path")
+        item = json.loads(path.read_text("utf-8"))
+        if (item["bot"], item["uid"]) != (
+            ui.bot.id,
+            ui.owner,
+        ) or path.name != f"waiting-input-{ui.bot.id}-{item['mid']}.json":
+            raise ValueError("invalid command address")
+        if not valid(actor, item):
+            close(path)
+            continue
+        sid = f"waiting-{ui.bot.id}-{item['mid']}"
+        rows = session_log.iter_events(strict=True, sessions={sid})
+        if any(r["role"] == "assistant" and r["session_id"] == sid for r in rows):
+            close(path)
+        elif item["step"] == "accepted":
+            await run(actor, path, item)
+        else:
+            await ui.post(
+                "Остался запрос /waiting. Ответ мог уже прийти. Выполнить ещё раз?",
+                ("Продолжить", choose, actor, path, item, True),
+                ("Отмена", choose, actor, path, item, False),
+            )
+
+
+async def choose(actor, path, item, retry):
+    if not path.exists() or not valid(actor, item) or json.loads(path.read_text("utf-8")) != item:
+        return
+    if retry:
+        await run(actor, path, item)
+    else:
+        close(path)
+        await actor.ui.post("Выбор отменён.")
+
+
+async def run(actor, path, item, text="/waiting"):
+    ui = actor.ui
+    sid = f"waiting-{ui.bot.id}-{item['mid']}"
+    rows = session_log.iter_events(strict=True, sessions={sid})
+    if not any(r["role"] == "user" and r["session_id"] == sid for r in rows):
+        session_log.append_required(
+            session_id=sid, role="user", kind="waiting", text=text, message_id=item["mid"]
+        )
+    ui.store.remember_service(ui.owner, item["mid"])
+
+    async def generate():
+        if not valid(actor, item):
+            return
+        item["step"] = "started"
+        atomic_write_json(path, item)
+        try:
+            with track(ui.bot, "/waiting", actor.chief):
+                finding = await waiting_messages.generate_finding()
+        except LLMError as exc:
+            await ui.post(exc.lisa_reply)
+            close(path)
+            return
+        if not valid(actor, item):
+            return
+        answer = finding.terminal_text()
+        mid = await ui.post(answer, poem=True)
+        if not mid:
+            return
+        if actor.service:
+            safe(
+                actor.service.book.private,
+                ui.owner,
+                mid,
+                "sent",
+                command="/waiting",
+                size=len(answer),
+            )
+            safe(actor.service.book.private, ui.owner, item["mid"], "command", command="/waiting")
+        session_log.append_required(
+            session_id=sid, role="assistant", kind="waiting", text=answer, message_id=mid
+        )
+        close(path)
+
+    await request_runtime.after_admission(generate)

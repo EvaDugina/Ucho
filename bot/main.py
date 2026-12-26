@@ -28,7 +28,7 @@ from .logging_setup import configure_logging
 from .owner.ledger import office, safe
 from .owner.router import make_router as owner_router
 from .scheduler import start_scheduler
-from .services import waiting_messages
+from .services import dialogue_pause, waiting_messages
 from .services.apples import validate_prompts
 from .telegram_session import TelegramSession
 
@@ -61,11 +61,11 @@ async def run_bot(bot: Bot) -> None:
     backup_failed = False
     if BACKUP_ENABLED:
         try:
-            removed = backup.prune_backups(BACKUP_PATH, keep=BACKUP_KEEP)
+            removed = await asyncio.to_thread(backup.prune_backups, BACKUP_PATH, keep=BACKUP_KEEP)
             if removed:
                 log.info("old backups removed: %s", removed)
-            if not backup.has_backup_this_week(BACKUP_PATH, tz_name=DAILY_TZ):
-                result = backup.create_backup(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP)
+            result = await backup.create_backup_async(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP, weekly=DAILY_TZ)
+            if result:
                 log.info("startup backup complete path=%s files=%s", result.path, result.files)
         except (OSError, ValueError, RuntimeError):
             log.exception("startup backup failed")
@@ -103,7 +103,9 @@ async def run_bot(bot: Bot) -> None:
             await asyncio.sleep(5)
         userctx.set_user(OWNER_TELEGRAM_ID)
         current = session.get()
-        if current and session.has_pending(current) and request_runtime.can_recover(
+        if dialogue_pause.paused(bot.id, OWNER_TELEGRAM_ID):
+            log.warning("owner dialogue paused for review")
+        elif current and session.has_pending(current) and request_runtime.can_recover(
             bot.id, current.pending_answer_event_id,
         ):
             state = request_runtime.load_state()

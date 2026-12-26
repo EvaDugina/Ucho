@@ -526,7 +526,7 @@ async def test_manual_copy_and_failure_notice(rig, tmp_path, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError
 
-    monkeypatch.setattr(backup, "create_backup", fail)
+    monkeypatch.setattr(backup, "_freeze", fail)
     await click(rig, "💾 Создать")
     await flush(rig)
     assert "Не удалось создать проверенную" in rig.sent[-1][0].text

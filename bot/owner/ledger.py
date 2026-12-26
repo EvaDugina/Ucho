@@ -146,17 +146,20 @@ class Ledger:
             self.stop = get(db, "stop", False)
             db.execute("UPDATE queue SET state='unknown' WHERE state IN ('sending','merging')")
             db.execute("UPDATE queue SET state='waiting' WHERE state='preparing'")
-            if (self.root / ".ucho" / "restored").exists() and get(
-                db, "restored"
-            ) != self.restore_id():
+            marker = self.restore_id() if (self.root / ".ucho" / "restored").exists() else None
+            # Старый процесс мог уже отметить общее восстановление, не сняв назначения.
+            if marker is not None and get(db, "rights_restored") != marker:
                 self.restoring = True
                 access.suspend_restored(db)
+                put(db, "rights_restored", marker)
+            if marker is not None and get(db, "restored") != marker:
+                self.restoring = True
                 db.execute("UPDATE queue SET state='unknown' WHERE state IN ('waiting','held')")
                 db.execute("DELETE FROM settings WHERE name LIKE 'away:%'")
                 if self.epoch:
                     self.epoch = secrets.token_hex(12)
                     put(db, "maintenance", self.epoch)
-                put(db, "restored", self.restore_id())
+                put(db, "restored", marker)
                 put(db, "gap", True)
         if (self.root / "users").is_symlink():
             raise ValueError("Недопустимый каталог пользователей")

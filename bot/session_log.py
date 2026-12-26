@@ -102,7 +102,7 @@ def append(
         path = _session_file(d, session_id, timestamp)
         line_no = 0
         if path.exists():
-            line_no = sum(1 for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
+            line_no = sum(1 for line in path.read_text(encoding="utf-8").split("\n") if line.strip())
         telegram_mid = int(message_id) if message_id is not None else None
         entry = {
             "event_id": f"{session_id}:{line_no + 1:06d}",
@@ -158,7 +158,7 @@ def append_required(**kwargs) -> dict:
 def _write_markdown_view(raw_path: Path) -> None:
     """Пересоздать читаемую страницу из канонического JSONL."""
     rows = []
-    for line in raw_path.read_text(encoding="utf-8").splitlines():
+    for line in raw_path.read_text(encoding="utf-8").split("\n"):
         if not line.strip():
             continue
         row = json.loads(line)
@@ -197,7 +197,7 @@ def rebuild_views() -> int:
     return count
 
 
-def iter_events(*, strict: bool = False) -> list[dict]:
+def iter_events(*, strict: bool = False, sessions: set[str] | None = None) -> list[dict]:
     """Все события текущего пользователя по порядку файлов/строк."""
     d = _sessions_dir()
     if not d.exists():
@@ -205,11 +205,15 @@ def iter_events(*, strict: bool = False) -> list[dict]:
     if strict and d.is_symlink():
         raise ValueError("raw sessions directory is a symlink")
     out: list[dict] = []
+    # У серии есть собственные ссылки. Не требуем целостности чужих сессий.
+    suffixes = tuple(f"_{filename_uuid(sid)}.jsonl" for sid in sessions) if sessions else None
     for path in sorted(d.glob("*.jsonl")):
+        if suffixes and not path.name.endswith(suffixes):
+            continue
         if strict and path.is_symlink():
             raise ValueError("raw session is a symlink")
         try:
-            for idx, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for idx, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
                 if not line.strip():
                     continue
                 try:
@@ -219,7 +223,8 @@ def iter_events(*, strict: bool = False) -> list[dict]:
                         raise
                     log.warning("bad session log json in %s:%s", path, idx)
                     continue
-                if not isinstance(row, dict):
+                if (not isinstance(row, dict) or not isinstance(row.get("metadata", {}), dict)
+                        or not isinstance(row.get("text", ""), str)):
                     if strict:
                         raise ValueError("invalid raw event")
                     continue

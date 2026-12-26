@@ -166,7 +166,9 @@ async def start(message: Message):
 
 @router.message(Command(*apples.COMMAND_MODES, "pebble"))
 async def command(message: Message, command: CommandObject):
-    if command.command != "pebble" and not _can_write(message.bot, apples.COMMAND_MODES[command.command]):
+    mode = apples.COMMAND_MODES.get(command.command)
+    version = _command_version(message.bot, mode) if mode else None
+    if command.command != "pebble" and not version:
         return
     if command.args:
         await message.answer(lisa_lines.NO_ARGS.format(command=f"/{command.command}"))
@@ -181,7 +183,8 @@ async def command(message: Message, command: CommandObject):
             return
         retry = active and active.is_retry
         old = None if retry else _new_entry()
-        mode = apples.COMMAND_MODES[command.command]
+        if version != _command_version(message.bot, mode):
+            return
         record = request_runtime.bot_state(request_runtime.load_state(), message.bot.id)
         reply = answer_context.quote(message)
         if not retry and mode not in record.get("sources", {}):
@@ -253,6 +256,14 @@ async def react(message: Message):
         await message.answer(lisa_lines.TOO_LONG if truncated else lisa_lines.EMPTY)
         return
 
+    if not model_context.experiment.get():
+        from .services import returns
+        if returns.queued(message.bot.id):
+            if returns.collect(message.bot, message, live=True):
+                if not request_runtime.returning(message.bot.id, message.chat.id):
+                    await returns.finish_user(message.bot, message.chat.id)
+                return
+
     async def prepare():
         if (active := model_context.experiment.get()) and active.is_retry:
             return active.retry_prepared
@@ -275,15 +286,7 @@ async def react(message: Message):
             session.persist_required()
             service.away.collect_private(message)
             return {"maintenance": True}
-        if _can_write(message.bot, "question"):
-            # Сохраняем связь в том же событии, что и ответ. Даже при отмене
-            # генерации следующий текст уже не займёт место этого ответа.
-            original = message.reply_to_message
-            if not original or (reply and reply["role"] == "assistant"):
-                question = dialogue_memory.question_for(message.bot.id, original.message_id if original else None)
-                if question:
-                    metadata["ask_event_id"] = question["event_id"]
-                    metadata["reply"] = reply or {"role": "assistant", "text": question["text"]}
+        answer_context.attach_question(message, metadata)
         prepared = prepare_probe_answer(
             text, message_id=message.message_id, at=message.date, event_kind="note",
             metadata=metadata, raw_event_id=retry["event_id"] if retry else None,

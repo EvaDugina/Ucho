@@ -131,7 +131,8 @@ async def test_uncertain_dm(tg, stub_completion, monkeypatch, choice, status, co
     assert model.await_count == 2
 
 
-def test_restore_permissions(tmp_path, monkeypatch):
+@pytest.mark.parametrize("legacy_first", [False, True])
+def test_restore_permissions(tmp_path, monkeypatch, legacy_first):
     from bot import userctx
     from bot.owner.access import Directory, Grant
     from bot.owner.ledger import Ledger
@@ -147,6 +148,13 @@ def test_restore_permissions(tmp_path, monkeypatch):
     assert people.change(grant, existing=True, remove=True) and not people.get(124)
     restored = backup.restore_backup(snap.path, tmp_path / "restore")
     monkeypatch.setattr(userctx, "VAULT_PATH", restored)
+    if legacy_first:
+        import sqlite3
+
+        from bot.owner.ledger import put
+        with sqlite3.connect(restored / ".ucho/admin-42.sqlite3") as db:
+            put(db, "restored", (restored / ".ucho/restored").read_text("ascii"))
+        db.close()
     recovered = Ledger(42)
     assert recovered.restoring and not Directory(recovered).get(124)
     people = Directory(Ledger(42))
