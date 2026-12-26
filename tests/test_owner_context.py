@@ -173,7 +173,7 @@ async def test_deselected_sources_stay_empty_for_repeats_and_corrections(rig):
     await rig.text("Поздняя реплика")
     await click(rig, "Ещё вариант")
     await private(rig, "Короче", await click(rig, "Сказать"))
-    assert len(inputs()) == 6
+    assert [call.args[0] for call in llm._completion.await_args_list] == ["lisa_choose", "lisa_entry"] * 3
     for data in inputs():
         assert not {"history", "time", "day_part", "weather", "place", "reply"} & data.keys()
     garden_weather.current.assert_not_awaited()

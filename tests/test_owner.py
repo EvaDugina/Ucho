@@ -270,6 +270,105 @@ async def test_without_membership_no_history_or_target(bot):
     assert bot.rows()[-1]["text"] == "Ответ Лизы"
 
 
+async def test_send_edits_latest_question_with_new_mood_and_same_recipient(bot, monkeypatch):
+    await bot.active()
+    await bot.agree()
+    await bot.text("Купил билет", is_topic_message=True, message_thread_id=77)
+    parent = bot.rows()[-1]["ids"][0]
+    choose_model(monkeypatch, iter([1]))
+    first = await ask_one(bot)
+    assert first.text == "А обратный?"
+    before = bot.rows()
+    llm._completion.reset_mock()
+    llm._completion.side_effect = [
+        Completion('{"mask":"mischief"}', "stub"),
+        Completion('{"text":"А обратный билет?","mood":"тихо"}', "stub"),
+        Completion('{"mask":"mischief"}', "stub"),
+        Completion('{"text":"Обратный билет?","mood":"тихо"}', "stub"),
+    ]
+    for previous_mask, draft, correction, expected in [
+        ("plain", first.text, "Выбери «Озорство» и добавь слово «билет»", "А обратный билет?"),
+        ("mischief", "А обратный билет?", "Убери только «А» в начале", "Обратный билет?"),
+    ]:
+        prompt = await click(bot, "Сказать, что изменить")
+        markup = bot.sent[-1][1]["reply_markup"]
+        assert markup.force_reply and not markup.selective
+        preview = await private(bot, correction, prompt)
+        step, choice, _ = llm._completion.await_args_list[-2].args
+        assert step == apples.CHOOSE_TASK and compose.EDIT_CHOICE in choice[0]["content"]
+        assert "mischief — Озорство" in choice[0]["content"]
+        task, messages, _ = llm._completion.await_args.args
+        assert task == "lisa_question"
+        assert "## Озорство" in messages[0]["content"] and "## Будничность" not in messages[0]["content"]
+        assert "Настроение · Озорство" in bot.sent[-2][0].text
+        data = json.loads(messages[1]["content"])
+        assert "current_mask" not in data
+        assert json.loads(choice[1]["content"]) == dict(data, current_mask=previous_mask)
+        assert (data["draft"], data["correction"]) == (draft, correction)
+        assert data["reply"] == "Купил билет" and data["reply_number"] == 1
+        assert correction not in messages[0]["content"]
+        assert preview.text == expected
+    assert llm._completion.await_count == 4
+    await click(bot, "Отправить", first)
+    assert bot.rows() == before
+    await click(bot, "Отправить", preview)
+    row = bot.rows()[-1]
+    assert (row["text"], row["parent"], row["thread"]) == ("Обратный билет?", parent, 77)
+
+
+async def test_send_diary_edit_is_separate_from_another_variant(bot):
+    await bot.active()
+    await private(bot, "/send")
+    await click(bot, "Группа")
+    await click(bot, "Дневник")
+    draft = await click(bot, "Продолжить")
+    original = llm._completion.await_args.args[1]
+    prompt = await click(bot, "Сказать, что изменить")
+    await private(bot, "Напиши спокойнее", prompt)
+    assert [c.args[0] for c in llm._completion.await_args_list] == ["lisa_choose", "lisa_entry"] * 2
+    _, messages, _ = llm._completion.await_args.args
+    system = messages[0]["content"]
+    assert "correction" in system and "draft" in system and "300" in system
+    assert "Эталоны речи Лизы" not in system
+    data = json.loads(messages[1]["content"])
+    assert data["draft"] == draft.text and data["behavior"] != compose.COMMANDS["free"].behavior
+    await click(bot, "Ещё вариант")
+    assert llm._completion.await_args.args[1] == original
+
+
+async def test_send_saved_poem_edit_survives_format_failure_and_restart(bot):
+    await bot.active()
+    await private(bot, "/send", saved(bot))
+    original = await click(bot, "Группа")
+    prompt = await click(bot, "Сказать, что изменить")
+    llm._completion.side_effect = [
+        Completion('{"mask":"artist"}', "stub"),
+        Completion("{}", "stub"), Completion("{}", "stub"),
+        Completion('{"mask":"plain"}', "stub"),
+        Completion('{"text":"  снег\\n    ещё","mood":"тихо"}', "stub"),
+    ]
+    correction = "Замени только «дождь» на «снег»"
+    await private(bot, correction, prompt)
+    bot.start()
+    mount(bot)
+    await private(bot, "/admin")
+    await click(bot, "Требуют")
+    previous = await click(bot, "Вернуться")
+    assert previous.text == original.text
+    assert "Настроение ·" not in bot.sent[-2][0].text
+    edited = await click(bot, "Повторить правку")
+    assert edited.text == "  снег\n    ещё" and bot.sent[-1][1]["entities"][0].type == "pre"
+    assert len(bot.rows()) == 1 and "Настроение · Будничность" in bot.sent[-2][0].text
+    assert [c.args[0] for c in llm._completion.await_args_list] == [
+        "lisa_choose", "lisa_poem", "lisa_poem", "lisa_choose", "lisa_poem",
+    ]
+    for call in llm._completion.await_args_list:
+        messages = call.args[1]
+        data = json.loads(messages[1]["content"])
+        assert (data["draft"], data["correction"]) == (original.text, correction)
+        assert "history" not in data and "Сочини одно маленькое произведение" not in messages[0]["content"]
+
+
 async def test_editor_cleanup_and_rollback(bot):
     await bot.active()
     book = Publications(bot.store)

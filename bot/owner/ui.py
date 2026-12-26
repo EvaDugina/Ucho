@@ -21,7 +21,8 @@ class Panels:
 
     async def post(self, text, *actions, poem=False, reply=False, widths=(1,), parent=None, replace=None):
         key = token()
-        keyboard = ForceReply(selective=True) if reply else None
+        # В личке у запроса правки нет ни упоминания, ни исходного сообщения владельца для selective.
+        keyboard = ForceReply() if reply else None
         if actions:
             builder = InlineKeyboardBuilder()
             for i, action in enumerate(actions):
