@@ -7,10 +7,11 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from .. import config, userctx
+from .. import config, session_log, userctx
 from ..errors import LLMError, LLMFormatError
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
+from ..services import waiting_messages
 from .admin import Admin
 from .compose import Unavailable
 from .flow import Publisher
@@ -33,7 +34,7 @@ def make_router(bot, runtime):
                     and is_private_user_chat(event, user.id) and event.bot.id == bot.id
                     and not (runtime and runtime.replaying))
 
-    async def run(function, *args):
+    async def run(function, *args, failure="Действие не завершено. Проверь «Требуют решения» в /admin."):
         with userctx.user_scope(ui.owner):
             if userctx.user_root().is_symlink():
                 return
@@ -48,9 +49,27 @@ def make_router(bot, runtime):
             except Exception as exc:
                 # В исключении транспорта может находиться отправляемый текст.
                 log.warning("owner action failed: %s", type(exc).__name__)
-                await ui.post("Действие не завершено. Проверь «Требуют решения» в /admin.")
+                await ui.post(failure)
 
-    @router.message(F.chat.type == "private", F.content_type == "text", Command("send", "admin"))
+    async def waiting(message):
+        # Отдельная служебная сессия не меняет активный диалог и не отвечает на /ask.
+        if store.is_service(ui.owner, message.message_id):
+            return
+        sid = f"waiting-{bot.id}-{message.message_id}"
+        session_log.append_required(session_id=sid, role="user", kind="waiting",
+                                    text=message.text, message_id=message.message_id)
+        store.remember_service(ui.owner, message.message_id)
+        try:
+            finding = await waiting_messages.generate_finding()
+        except LLMError as exc:
+            await ui.post(exc.user_message)
+            return
+        text = finding.terminal_text()
+        mid = await ui.post(text, poem=True)
+        session_log.append_required(session_id=sid, role="assistant", kind="waiting",
+                                    text=text, message_id=mid)
+
+    @router.message(F.chat.type == "private", F.content_type == "text", Command("send", "admin", "waiting"))
     async def command(message: Message, command):
         if not authorized(message):
             return
@@ -58,6 +77,8 @@ def make_router(bot, runtime):
             await run(ui.post, "Отправь команду без аргументов.")
         elif command.command == "admin":
             await run(admin.home)
+        elif command.command == "waiting":
+            await run(waiting, message, failure="Не удалось завершить /waiting. Попробуй ещё раз.")
         elif not publisher:
             await run(ui.post, "Работа с беседами отключена.")
         else:

@@ -160,6 +160,9 @@ def test_archive_contents():
             assert lines[0].endswith("\\") and "." not in lines[0]
             assert ".bmp" not in finding.text
     catalog = {finding.text for finding in groups["common"]}
+    assert "C:\\ЛИЗА\\ЛИЧНОЕ\\если спросит, скучала ли\\\nкаждый_день_заменить_на_иногда.txt" in catalog
+    assert "C:\\ЛИЗА\\ДЛЯ ПУБЛИЧНОГО ЧТЕНИЯ\\\nкак_я_притворяюсь_равнодушной.pdf" in catalog
+    assert "C:\\ЛИЗА\\ЛИЧНОЕ\\инструкции\\\nзачеркнуть_люблю_так_чтобы_читалось.txt" in catalog
     assert "C:\\ЛИЗА\\ПРИЛИЧИЯ\\\nПапка пуста." in catalog
     assert "C:\\ЛИЗА\\ЛИЧНОЕ\\\nне_люблю_его (38).txt" in catalog
     assert "C:\\ЛИЗА\\ГОРДОСТЬ\\\nИспользуется другой программой." in catalog
@@ -345,7 +348,7 @@ async def test_location_is_rejected_even_with_previous_selection_window(rig, cap
 
 
 @pytest.mark.asyncio
-async def test_management_leaves_running_private_request_alone(rig, monkeypatch, tmp_path):
+async def test_management_leaves_running_private_request_alone(rig, monkeypatch, tmp_path, stub_completion):
     from bot.groups.runtime import Runtime
     from bot.groups.store import Store
     from bot.owner.router import make_router
@@ -355,6 +358,7 @@ async def test_management_leaves_running_private_request_alone(rig, monkeypatch,
     runtime.replaying = False
     dp = Dispatcher()
     dp.include_router(make_router(rig.bot, runtime))
+    stub_completion(AsyncMock(return_value={"folders": ["КОМПЛИМЕНТЫ"], "filename": "оставить_один.txt"}))
     started, release = asyncio.Event(), asyncio.Event()
 
     async def answer():
@@ -365,13 +369,14 @@ async def test_management_leaves_running_private_request_alone(rig, monkeypatch,
     try:
         await asyncio.wait_for(started.wait(), 1)
         state = request_runtime.load_state()
-        for mid, command in enumerate(("/admin", "/send"), 20):
+        for mid, command in enumerate(("/admin", "/send", "/waiting"), 20):
             await dp.feed_update(rig.bot, Update.model_validate({"update_id": mid, "message": {
                 "message_id": mid, "date": 1, "text": command, "chat": {"id": rig.uid, "type": "private"},
                 "from": {"id": rig.uid, "first_name": "Владелец", "is_bot": False},
             }}))
         assert not pending.done() and request_runtime.load_state() == state
-        assert sum(isinstance(m, SendMessage) for m in rig.calls) == 2
+        assert sum(isinstance(m, SendMessage) for m in rig.calls) == 3
+        assert rig.calls[-1].text == "C:\\ЛИЗА\\КОМПЛИМЕНТЫ\\\n> оставить_один.txt"
     finally:
         release.set()
         await pending

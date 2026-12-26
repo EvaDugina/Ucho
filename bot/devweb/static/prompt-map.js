@@ -8,8 +8,16 @@ const groups = [
   ]]
 ];
 
-const scenarios = {reaction:"Разговор", memory:"Память", liza:"/liza", poem:"/poem", question:"/ask", group:"Группа", send:"/send", service:"Без модели"};
+const scenarios = {reaction:"Разговор", memory:"Память", liza:"/liza", poem:"/poem", question:"/ask", group:"Группа", send:"/send", waiting:"/waiting", service:"Без модели"};
 function scenario(key, config, sources) {
+  if (key === "waiting") return {
+    intro:"В личке владельца Telegram Лиза сочиняет одну находку. Она остаётся в чате.",
+    steps:[{name:"Находка",when:"По команде /waiting",
+      system:[["Личность Лизы"],["Инструкция и три образца","diary/waiting.md"]],
+      data:[["Настроение","Бот выбирает наугад одно настроение и передаёт его название и подсказку. Переписка не передаётся."]],
+      result:"Папки и имя файла. Бот собирает две строки для «Терминала»."}],
+    foot:"Обычные находки во время ожидания берутся из каталога без вызова модели."
+  };
   if (key === "send") {
     const history = ["История одной беседы","За день с 05:00 МСК, за сегодня и шесть предыдущих дней или после визита. Переписка участников и реплики Лизы включаются отдельно. При рассылке без истории."];
     const data = [["Форма и обращение"],history,
@@ -275,7 +283,8 @@ export function promptMap(config, changed, saveButton, info) {
     }
     const steps = view.steps;
     if (selected == null || !steps[selected] || steps[selected].skip) selected = view.selected ?? steps.length-1;
-    summary.textContent = key==="send" ? "Новая реплика или правка — 2 вызова. Выбор адресата — ещё 1 для нового ответа участнику." :
+    summary.textContent = key==="waiting" ? "Один вызов на находку" :
+      key==="send" ? "Новая реплика или правка — 2 вызова. Выбор адресата — ещё 1 для нового ответа участнику." :
       key==="group" ? "Два вызова на реплику" : key==="memory" ? "Один вызов на порцию" :
       "Автовыбор 2 · вручную по снимку 1" + (values.has("memory") ? " · до автовыбора 1 на каждую новую порцию" : "");
     const focus = () => {

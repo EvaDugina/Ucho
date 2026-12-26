@@ -46,6 +46,16 @@ class LisaQuestion(LisaComposition):
     text: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"[^?\s][\s\S]*\?$")]
 
 
+class LisaWaiting(Reply):
+    model_config = ConfigDict(extra="forbid")
+    folders: list[Annotated[str, StringConstraints(
+        strip_whitespace=True, max_length=30, pattern=r"^[\p{L}\d][\p{L}\d ,!«»—()-]*$",
+    )]] = Field(min_length=1, max_length=2)
+    filename: Annotated[str, StringConstraints(
+        max_length=40, pattern=r"^[\p{L}\d][\p{L}\d_-]*\.(txt|doc|pdf|jpg|mp3)$",
+    )]
+
+
 class LisaEntry(LisaComposition):
     @field_validator("text")
     @classmethod
@@ -172,6 +182,7 @@ class Week(Reply):
 
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
+    "lisa_waiting": LisaWaiting,
     "lisa_dialogue": LisaComposition, "lisa_question": LisaQuestion, "lisa_memory": DialogueMemory,
     "lisa_entry": LisaEntry, "lisa_reaction": LisaEntry, "lisa_poem": LisaComposition,
     "ask": Question, "reaction": Reaction, "miniature": PublicText,

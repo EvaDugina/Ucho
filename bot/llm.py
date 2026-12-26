@@ -251,7 +251,8 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
     billing_models: set[str] = set()
     retryable = False
     route = {"diary-mirror": "mirror", "diary-week": "mirror", "miniature": "margins",
-             "lisa_entry": "margins", "lisa_poem": "margins", "lisa_reaction": "reaction",
+             "lisa_entry": "margins", "lisa_poem": "margins", "lisa_waiting": "margins",
+             "lisa_reaction": "reaction",
              "lisa_dialogue": "reaction", "lisa_question": "reaction",
              "lisa_memory": "about", "lisa_choose": "select_mask", "group_choice": "select_mask"}.get(task, task)
     models = _models_for(route)

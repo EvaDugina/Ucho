@@ -34,13 +34,16 @@ class Finding:
     kind: str
     text: str
 
+    def terminal_text(self) -> str:
+        return self.text.replace("\n", "\n> ", 1)
+
     def render(self, chat_id: int) -> tuple[str, list[MessageEntity]]:
-        title, caption = self.text.split("\n")
         if chat_id > 0 and model_context.experiment.get() is None:
-            text = f"{title}\n> {caption}"
+            text = self.terminal_text()
             return text, [pre_entity(text)]
 
         # В студии курсив отличает системную подпись от имени файла.
+        title, caption = self.text.split("\n")
         size = _length(title)
         return self.text, [
             MessageEntity(type="code", offset=0, length=size),
@@ -89,6 +92,22 @@ def catalog() -> dict[str, tuple[Finding, ...]]:
             raise ValueError(f"{mode}: нужно {size} находок")
         result[mode] = tuple(finds)
     return result
+
+
+async def generate_finding() -> Finding:
+    """Только для /waiting. Обычное ожидание не обращается к модели."""
+    from .. import llm
+    from . import apples
+
+    edition = apples.active_edition()
+    instruction = (PROMPTS_DIR / "diary" / "waiting.md").read_text("utf-8").strip()
+    name, hint, _ = random.choice(tuple(edition.moods.values()))
+    result = await llm.generate_json("lisa_waiting", [
+        {"role": "system", "content": edition.prompts["core/lisa.md"].strip() + "\n\n" + instruction},
+        {"role": "user", "content": json.dumps({"mood": f"{name}. {hint}"}, ensure_ascii=False)},
+    ], temperature=1.0)
+    path = "\\".join(result["folders"])
+    return Finding("files", f"C:\\ЛИЗА\\{path}\\\n{result['filename']}")
 
 
 def next_delay() -> float:

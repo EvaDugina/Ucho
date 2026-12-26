@@ -39,6 +39,7 @@ BOT_COMMANDS = [
     *LISA_COMMANDS,
     BotCommand(command="send", description="Подготовить публикацию в беседы"),
     BotCommand(command="admin", description="Управление беседами и состояние бота"),
+    BotCommand(command="waiting", description="Сочинить одну находку из личных файлов Лизы"),
 ]
 
 
