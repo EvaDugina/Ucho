@@ -155,7 +155,7 @@ class Simulation(Runtime):
 
     async def try_return(self):
         """Проба только на виртуальной группе, без заданий действующего бота."""
-        from ..owner.maintenance import compact
+        from ..owner.maintenance import group_history
 
         experiment = self.experiment("return")
         rows = [r for r in self.store.events(self.room, after=self.room.last_lisa or 0) if r["uid"]]
@@ -166,8 +166,8 @@ class Simulation(Runtime):
         token = model_context.experiment.set(experiment)
         try:
             async with ratelimit.public(chat=self.cid):
-                text = await compact(r["text"] for r in reversed(rows))
-                result = await apples.generate("reaction", text=text, context={}, returning="group")
+                history = await group_history(self.store, self.cid, reversed(rows))
+                result = await apples.generate("reaction", context={"history": history}, returning="group")
             self.info = "После перерыва · " + result["text"]
         except LLMError:
             self.info = "Не удалось подготовить возвращение. Повтори пробу позже."
@@ -186,7 +186,9 @@ class Simulation(Runtime):
         token = model_context.experiment.set(experiment)
         try:
             async with ratelimit.public(chat=self.cid):
-                row = await compose.choose_message(experiment.edition, mode, rows)
+                history = compose.numbered_history(self.store, self.cid, rows)
+                index = await compose.choose_message(experiment.edition, mode, history)
+                row = rows[index] if index is not None else None
             self.info = (f"Лиза выбрала · {PEOPLE[row['uid']]} · «{row['text']}»" if row
                          else "Лиза не нашла подходящей реплики.")
         except LLMFormatError:

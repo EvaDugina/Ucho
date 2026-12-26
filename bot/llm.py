@@ -261,8 +261,8 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
     if bound:
         bound[0].step.set(task)
     for model in models:
-        request_runtime.check()
         await ratelimit.before_call()
+        request_runtime.check()
         try:
             response = await _client.chat.completions.create(
                 model=model,
@@ -331,7 +331,9 @@ async def generate_json(task: str, messages: list[dict], temperature: float, *, 
             ledger.safe(economy.malformed)
         if attempt == 2:
             raise LLMFormatError(task)
-        if cause == "lisa_too_long":
+        if cause == "author_code":
+            instruction = "\nУбери из текста служебные коды авторов. Повтори ответ в том же формате JSON."
+        elif cause == "lisa_too_long":
             instruction = (
                 "\nПредыдущая запись длиннее трёх предложений. Напиши короче, оставь одну мысль. "
                 "Обычно достаточно одного предложения. Один абзац. Верни только JSON с полями text и mood."

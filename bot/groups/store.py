@@ -6,6 +6,7 @@ import json
 import os
 import re
 from dataclasses import asdict
+from functools import cached_property
 from pathlib import Path
 
 from cryptography.fernet import Fernet
@@ -97,6 +98,18 @@ class Store:
         self.keys = keys / str(int(bot_id))
         self.service = IdIndex(self.root / "service.sqlite3")
         self.service_key = self.keys / "service.key"
+
+    @cached_property
+    def author_key(self):
+        # Отдельный ключ бота позволяет удалить период согласия вместе с его
+        # текстами, сохранив способ обозначать участника при новом согласии.
+        path = self.keys / "authors.key"
+        if not path.exists():
+            _write(path, os.urandom(32))
+        key = path.read_bytes()
+        if len(key) != 32:
+            raise ValueError("Повреждён ключ обозначений участников")
+        return key
 
     @staticmethod
     def _service_id(key, uid, mid):

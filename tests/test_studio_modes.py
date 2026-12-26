@@ -129,10 +129,18 @@ async def test_studio_return_without_posting(tmp_path, model):
         for action in ("allow", "admin", "grant"):
             await act(client, url, action)
         before = await act(client, url, "say", text="Уехал поезд")
+        await act(client, url, "choose", mode="question")
+        author = json.loads(model.await_args.kwargs["messages"][1]["content"])["history"][0]["author"]
         result = await act(client, url, "return")
         assert "Я запомнила" in result["info"]
         assert result["messages"] == before["messages"]
         assert len(result["trace"]) == 2
+        for call in model.await_args_list[-2:]:
+            messages = call.kwargs["messages"]
+            assert "Поле author" in messages[0]["content"]
+            assert json.loads(messages[1]["content"])["history"] == [
+                {"role": "user", "author": author, "text": "Уехал поезд"}
+            ]
         assert "Уехал поезд" in str(result["trace"])
         assert "Уехал поезд" not in str(await act(client, url, "revoke"))
     assert not list(tmp_path.rglob("admin-*.sqlite3"))

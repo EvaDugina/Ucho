@@ -232,6 +232,28 @@ async def test_private_link_and_thread_only(rig):
 
 
 @pytest.mark.asyncio
+async def test_public_output_retries_if_model_echoes_author_code(rig):
+    first = await rig.active()
+    await rig.agree()
+    attempts = []
+
+    async def answer(task, messages, temperature):
+        code = json.loads(messages[1]["content"])["history"][-1]["author"]
+        attempts.append((task, code))
+        if task == apples.CHOOSE_TASK:
+            return Completion('{"mask":"plain"}', "stub")
+        text = f"Видела {code}." if len(attempts) == 2 else "Я видела."
+        return Completion(json.dumps(dict(text=text, mood="тихо")), "stub")
+
+    llm._completion.side_effect = answer
+    await rig.text("Видела?", parent=first)
+    assert [task for task, _ in attempts] == ["lisa_choose", "lisa_dialogue", "lisa_dialogue"]
+    assert len({code for _, code in attempts}) == 1
+    assert rig.rows()[-1]["text"] == "Я видела."
+    assert all(attempts[0][1] not in m.text for m, _ in rig.sent)
+
+
+@pytest.mark.asyncio
 async def test_silence_all_users_and_sunday_priority(rig):
     await rig.active()
     await rig.agree()

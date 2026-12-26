@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,10 +12,12 @@ from test_groups import CHAT, OWNER, channel, make_rig, user
 from test_owner import click, mount, private, saved
 
 from bot import apple_telegram, backup, config, llm, userctx, users
+from bot.groups import authors
 from bot.llm import _completion as request_model
+from bot.llm_schema import Completion
 from bot.owner import economy
 from bot.owner.ledger import Ledger, office, span, track
-from bot.owner.maintenance import compact
+from bot.owner.maintenance import compact, group_history
 from bot.owner.reports import Report
 from bot.services import apples
 
@@ -202,7 +205,11 @@ async def test_maintenance_single_response_per_person_and_chat(rig, monkeypatch)
     await rig.service.toggle("maintenance", False)
     await flush(rig)
     assert delivered() == before + 3
-    assert generate.await_count == 1 and "Ещё вопрос" in generate.await_args.kwargs["text"]
+    assert generate.await_count == 1
+    history = generate.await_args.kwargs["context"]["history"]
+    assert [item["text"] for item in history] == ["О платье"] * 3 + ["Ещё вопрос"]
+    a, b, c, d = [item["author"] for item in history]
+    assert a == b == d and a != c
     assert rig.sent[-1][0].text == "Я вернулась"
     await flush(rig)
     assert delivered() == before + 3
@@ -246,6 +253,50 @@ async def test_long_context(monkeypatch):
     assert stub.await_count == 3
 
 
+async def test_group_summary_restores_authors_by_message_number_and_keeps_last_correction(rig):
+    rows = [
+        {"uid": 2, "text": "А" * 4000}, {"uid": 3, "text": "Б" * 4000},
+        {"uid": 2, "text": "В" * 4000}, {"uid": 3, "text": "Уточнение"},
+    ]
+    llm._completion.side_effect = [
+        Completion('{"summary":[{"number":3,"text":"Нет такой реплики"}]}', "stub"),
+        Completion('{"summary":[{"number":2,"text":"Второй"},{"number":1,"text":"Первый"}]}', "stub"),
+        Completion('{"summary":[{"number":1,"text":"Третий"},{"number":2,"text":"Уточнение"}]}', "stub"),
+    ]
+    history = await group_history(rig.store, CHAT, rows)
+    assert llm._completion.await_count == 3
+    assert [item["text"] for item in history] == ["Первый", "Второй", "Третий", "Уточнение"]
+    for call in llm._completion.await_args_list:
+        assert call.args[0] == "lisa_memory"
+        batch = json.loads(call.args[1][1]["content"])
+        assert [item["number"] for item in batch] == [1, 2]
+        assert all(set(item) == {"number", "text", "role", "author"} for item in batch)
+        assert [item["author"] for item in batch] == [item["author"] for item in history[:2]]
+    assert [item["author"] for item in history] == [
+        authors.message(rig.store, CHAT, row)["author"] for row in rows
+    ]
+
+
+@pytest.mark.parametrize("response", ['{"mask":"plain"}', 'broken'])
+async def test_group_return_rechecks_grant_after_mask_choice(rig, response):
+    first = await rig.active()
+    await rig.agree()
+    await rig.service.toggle("maintenance", True)
+    await rig.text("Реплика перед отзывом", parent=first)
+    await flush(rig)
+
+    async def revoke(task, messages, temperature):
+        assert task == apples.CHOOSE_TASK
+        rig.store.revoke(rig.room, 2)
+        return Completion(response, "stub")
+
+    llm._completion.side_effect = revoke
+    await rig.service.toggle("maintenance", False)
+    await flush(rig)
+    llm._completion.assert_awaited_once()
+    assert not any(row["kind"] == "return" for row in rig.rows())
+
+
 async def test_weekly_digest_once(rig):
     rig.now += 2 * 86400
     await flush(rig)
@@ -269,7 +320,7 @@ async def test_regrant_keeps_limit_and_removes_content(rig, monkeypatch):
     monkeypatch.setattr(apples, "generate", generate)
     await rig.service.toggle("maintenance", False)
     await flush(rig)
-    assert generate.await_args.kwargs["text"] == "Новый вопрос"
+    assert [item["text"] for item in generate.await_args.kwargs["context"]["history"]] == ["Новый вопрос"]
 
 
 async def test_isolation_of_rooms_and_topics(rig, monkeypatch):
@@ -300,11 +351,15 @@ async def test_isolation_of_rooms_and_topics(rig, monkeypatch):
     monkeypatch.setattr(apples, "generate", generate)
     await rig.service.toggle("maintenance", False)
     await flush(rig)
-    assert {call.kwargs["text"] for call in generate.await_args_list} == {
-        "Сад 71\nСад 72\nСад 71",
-        "Поезд",
-        "Письмо",
-    }
+    calls = [call.kwargs for call in generate.await_args_list]
+    assert [c["text"] for c in calls if c["returning"] == "dm"] == ["Письмо"]
+    groups = {c["context"]["history"][0]["text"]: c["context"]["history"]
+              for c in calls if c["returning"] == "group"}
+    assert set(groups) == {"Сад 71", "Поезд"}
+    assert [item["text"] for item in groups["Сад 71"]] == ["Сад 71", "Сад 72", "Сад 71"]
+    assert len(groups["Поезд"]) == 1
+    a, b, c = [item["author"] for item in groups["Сад 71"]]
+    assert a == b and a != c and groups["Поезд"][0]["author"] != a
     assert sorted(m.chat.id for m, _ in rig.sent if m.text == "Я тут") == sorted([CHAT, -701, 2])
 
 
@@ -436,7 +491,6 @@ async def test_real_completion_retry_metering(rig, monkeypatch):
 
 async def test_group_return_limit_and_error_instead_of_truncation(rig):
     from bot.errors import LLMFormatError
-    from bot.llm_schema import Completion
 
     llm._completion.side_effect = None
     llm._completion.return_value = Completion('{"mood":"тихо","text":"' + "А" * 301 + '"}', "stub")

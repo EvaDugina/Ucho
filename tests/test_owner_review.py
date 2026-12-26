@@ -236,8 +236,14 @@ async def test_targets_use_all_topics_but_keep_number_and_reply_thread(rig, monk
     target = rig.rows()[-1]["ids"][0]
     choose_model(monkeypatch, iter([2]))
     await ask_one(rig)
+    await click(rig, "Ещё вариант")
+    await click(rig, "Трепет")
+    await private(rig, "Короче", await click(rig, "Сказать"))
+    original = json.loads(llm._completion.await_args_list[0].args[1][1]["content"])["history"]
+    assert original[1]["author"] != original[2]["author"]
     for call in llm._completion.await_args_list:
         data = json.loads(call.args[1][1]["content"])
+        assert data["history"] == original
         assert data["history"][0]["role"] == "assistant"
         assert [row.get("number") for row in data["history"]] == [None, 1, 2]
         if call.args[0] != "group_choice":

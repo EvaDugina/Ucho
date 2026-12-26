@@ -44,7 +44,10 @@ async def _panel(runtime, room, uid, prefix="", *, revoke_only=False):
                 "перед публикацией он может видеть в личке выбранную Лизой реплику и черновик ответа. Доступ можно отозвать здесь "
                 "и удалить свои тексты из архива. Не пересылай чужие данные.")
         actions = [("Разрешить", "grant"), ("Не сейчас", "later")]
-    text += ("\n\nС разрешением на сообщения Лиза учитывает и твои реакции на её реплики. "
+    text += ("\n\nМодель видит твои сообщения дословно. Вместо имени автора она получает "
+             "постоянный код для этой беседы. После повторного согласия код останется "
+             "прежним, а удалённые сообщения не вернутся.\n\n"
+             "С разрешением на сообщения Лиза учитывает и твои реакции на её реплики. "
              "Владелец видит статистику без имён. При отзыве твои реакции исключаются. "
              "Анонимные итоги Telegram останутся.")
     sent = await runtime.bot.send_message(
@@ -217,7 +220,7 @@ async def incoming(runtime, message, update_id=0):
             if direct:
                 runtime.store.bind_reply(room, parent, thread)
             row = runtime.store.append(
-                room, uid=uid, text=text, ids=[mid], at=at, thread=thread,
+                room, uid=uid, text=message.text, ids=[mid], at=at, thread=thread,
                 parent=parent.message_id if parent and parent.chat.id == chat else 0,
                 kind=("away_direct" if direct else "away_tag" if mentioned else "away_talk") if away
                 else ("direct" if direct else "message"), maintenance=away or None,

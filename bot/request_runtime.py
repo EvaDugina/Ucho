@@ -34,6 +34,7 @@ class Request:
 
 
 _current: ContextVar[Request | None] = ContextVar("manual_request", default=None)
+_context_valid: ContextVar[Callable[[], bool] | None] = ContextVar("context_valid", default=None)
 _deferred: ContextVar[asyncio.Event | None] = ContextVar("deferred_requests", default=None)
 _active: dict[tuple[int, int], Request] = {}
 _locks = WeakValueDictionary()
@@ -49,10 +50,27 @@ def current() -> Request | None:
     return _current.get()
 
 
+class ContextExpired(Exception):
+    """Данные больше нельзя использовать для генерации."""
+
+
+@contextmanager
+def require_context(valid: Callable[[], bool]):
+    # Одна проверка действует и для вложенных шагов, повторов и запасных моделей.
+    token = _context_valid.set(valid)
+    try:
+        yield
+    finally:
+        _context_valid.reset(token)
+
+
 def check() -> None:
     request = current()
     if request is not None and request.superseded:
         raise asyncio.CancelledError
+    valid = _context_valid.get()
+    if valid is not None and not valid():
+        raise ContextExpired
 
 
 def load_state() -> dict:

@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import ConfigDict, TypeAdapter, ValidationInfo, create_model, model_validator
 
+from ..groups import authors
 from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
 from . import garden_time
@@ -603,7 +604,8 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
                    exclude=None, chosen=None, on_choice=None, returning=None) -> dict:
     from .. import llm, model_context
 
-    if mode not in MODES or (mode == "reaction") != bool(text.strip()):
+    group_history = returning == "group" and context and context.get("history")
+    if mode not in MODES or (mode == "reaction") != bool(text.strip() or group_history):
         raise ValueError("Для реакции нужна одна запись")
     task = {"poem": "lisa_poem", "question": "lisa_question"}.get(mode, "lisa_entry")
     if context is not None:
@@ -613,7 +615,8 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
         if mode == "reaction":
             task = "lisa_dialogue"
             dialogue = data
-            data["message"] = text
+            if text:
+                data["message"] = text
     else:
         # Обычные сообщения, стихи и повторы записей из прежних редакций.
         if (mode == "weather") != (weather is not None):
@@ -637,6 +640,8 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
     edition = active_edition()
 
     async def call(step, sections, temperature, **kwargs):
+        if returning == "group":
+            sections["Авторы"] = authors.RULE
         if studio:
             studio.apple_mode, studio.apple_sections = mode, sections
         return await llm.generate_json(step, [
@@ -660,8 +665,8 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
     if returning:
         instruction = (PROMPTS / "apples/return.md").read_text("utf-8")
         if returning == "group":
-            from ..llm_schema import GroupReturn
-            constraints["schema"] = TypeAdapter(GroupReturn)
+            from ..llm_schema import GROUP_SCHEMAS
+            constraints["schema"] = GROUP_SCHEMAS["return"]
             instruction += " Обратись сразу ко всей компании без выбора адресата. До 300 знаков."
         sections = {**sections, "Возвращение": instruction}
     result = await call(task, sections, edition.temperature(mode, MASK, 0.85), **constraints)

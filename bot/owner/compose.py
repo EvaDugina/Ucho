@@ -9,9 +9,11 @@ from hashlib import sha256
 from pydantic import ConfigDict, Field, TypeAdapter, create_model
 
 from .. import config, llm, ratelimit
+from ..groups import authors
 from ..groups.delivery import member
 from ..groups.state import MOSCOW, day_start
 from ..groups.voice import group_edition
+from ..llm_schema import GROUP_SCHEMAS
 from ..services import apples, garden_time, garden_weather
 from .publications import LIMIT, eligible
 
@@ -31,8 +33,9 @@ COMMANDS = {
                     ("none", "company", "one")),
 }
 AUDIENCES = {"none": "Без адресата", "company": "Всей компании", "one": "Одному участнику"}
-HISTORY_FORMAT = (
-    "В history нумеруются только сообщения участников (number). Записи с role=assistant — "
+HISTORY_FORMAT = authors.RULE + (
+    " В history поле number обозначает конкретное сообщение участника. "
+    "У одного автора может быть несколько номеров сообщений. Записи с role=assistant — "
     "прежние слова Лизы. Учитывай их для связности, не выбирай их для ответа и не повторяй."
 )
 EDIT_CHOICE = (
@@ -83,18 +86,15 @@ def boundary(runtime, room):
     return 0
 
 
-def _data(rows):
-    names = {}
+def numbered_history(store, chat, rows):
     history = []
     number = 0
     for row in rows:
-        if uid := row["uid"]:
+        item = authors.message(store, chat, row)
+        if row["uid"]:
             number += 1
-            author = names.setdefault(uid, f"Участник {len(names) + 1}")
-            history.append(dict(number=number, author=author, text=row["text"]))
-        else:
-            # Номера принадлежат только возможным адресатам, даже в смешанной истории.
-            history.append(dict(role="assistant", text=row["text"]))
+            item["number"] = number
+        history.append(item)
     return history
 
 
@@ -108,7 +108,7 @@ def _budget(edition, mode):
                   for k in edition.choices()) + len(edition.prompts[apples.GROUP_PUBLICATION].encode())
     reserve = max(reserve, len(edition.prompts[apples.GROUP_CHOICE].encode()),
                   len("\n\n".join(edition.chooser(mode).values()).encode()))
-    return config.GROUP_CONTEXT_BYTES - reserve - 8192
+    return config.GROUP_CONTEXT_BYTES - reserve - len(HISTORY_FORMAT.encode()) - 8192
 
 
 def candidates(runtime, room, edition, mode):
@@ -116,20 +116,21 @@ def candidates(runtime, room, edition, mode):
     return recent(runtime, room, _budget(edition, mode))
 
 
-async def choose_message(edition, mode, rows):
-    people = [row for row in rows if row["uid"]]
-    if not people:
+async def choose_message(edition, mode, history):
+    """Индекс в общей истории. Номера для выбора есть только у реплик людей."""
+    positions = [i for i, item in enumerate(history) if "number" in item]
+    if not positions:
         return None
     command = COMMANDS[mode]
-    data = dict(behavior=command.behavior, form=command.form, history=_data(rows))
+    data = dict(behavior=command.behavior, form=command.form, history=history)
     schema = TypeAdapter(create_model(
-        "GroupChoice", choice=(int | None, Field(..., ge=1, le=len(people))),
+        "GroupChoice", choice=(int | None, Field(..., ge=1, le=len(positions))),
         __config__=ConfigDict(extra="forbid", strict=True)))
     result = await llm.generate_json("group_choice", [
         {"role": "system", "content": edition.prompts[apples.GROUP_CHOICE] + "\n\n" + HISTORY_FORMAT},
         {"role": "user", "content": _json(data)},
     ], 0.8, schema=schema)
-    return people[result["choice"] - 1] if result["choice"] is not None else None
+    return positions[result["choice"] - 1] if result["choice"] is not None else None
 
 
 def _after_visit(runtime, room):
@@ -319,19 +320,20 @@ async def generate(runtime, book, item, *, choose=False, mask=None):
     async with ratelimit.public(uid=item.owner, chat=None if item.everyone else item.recipients[0]["chat"]):
         rows = await snapshot(runtime, item)
         if rows:
-            data["history"] = _data(rows)
+            data["history"] = numbered_history(runtime.store, item.recipients[0]["chat"], rows)
         if not book.current(item):
             raise Unavailable("Черновик устарел.")
         if item.audience == "one":
             if not any(r["uid"] for r in rows):
                 raise Unavailable("Нет доступных реплик для выбора.")
             if choose or not item.parent:
-                row = await choose_message(edition, item.mode, rows)
-                if row is None:
+                index = await choose_message(edition, item.mode, data["history"])
+                if index is None:
                     item.text = item.mask = ""
                     item.declined = True
                     book.save(item)
                     return
+                row = rows[index]
                 item.parent, item.thread = row["ids"][0], row["thread"]
                 book.save(item)
                 await snapshot(runtime, item)
@@ -370,6 +372,6 @@ async def generate(runtime, book, item, *, choose=False, mask=None):
             f"Не более {LIMIT} знаков в text, включая пробелы и переносы строк. "
             "Одно короткое сообщение. Не добавляй подпись."
         )
-        result = await call(task, sections, temperature)
+        result = await call(task, sections, temperature, GROUP_SCHEMAS[task])
         item.text, item.mask, item.edit = result["text"], mask, ""
         book.save(item)

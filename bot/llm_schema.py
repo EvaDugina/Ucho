@@ -4,11 +4,20 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, TypeAdapter, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    field_validator,
+)
 from pydantic_core import PydanticCustomError
 
 from . import about, moods
 from .config import DOMAINS
+from .groups.authors import CODE
 from .lisa_text import MAX_SENTENCES, paragraph, sentence_count
 from .voice import MaskProposal
 
@@ -185,10 +194,26 @@ class Week(Reply):
     observations: list[Observation]
 
 
+def _without_author_code(answer):
+    # Зарезервированный формат запрещён в публичной реплике. Повторяется только шаг написания.
+    if CODE.search(answer.text):
+        raise PydanticCustomError("author_code", "В ответе присутствует служебный код автора")
+    return answer
+
+
+_COMPOSITIONS = {
+    "lisa_dialogue": LisaComposition, "lisa_question": LisaQuestion,
+    "lisa_entry": LisaEntry, "lisa_poem": LisaComposition,
+}
+GROUP_SCHEMAS = {
+    task: TypeAdapter(Annotated[model, AfterValidator(_without_author_code)])
+    for task, model in {**_COMPOSITIONS, "return": GroupReturn}.items()
+}
+
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
+    **_COMPOSITIONS,
     "lisa_waiting": LisaWaiting,
-    "lisa_dialogue": LisaComposition, "lisa_question": LisaQuestion, "lisa_memory": DialogueMemory,
-    "lisa_entry": LisaEntry, "lisa_reaction": LisaEntry, "lisa_poem": LisaComposition,
+    "lisa_memory": DialogueMemory, "lisa_reaction": LisaEntry,
     "ask": Question, "reaction": Reaction, "miniature": PublicText,
     "collector": CollectorReaction, "lisa-diary": PublicText, "collection-tour": PublicText,
     "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,

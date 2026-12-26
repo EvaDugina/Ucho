@@ -7,6 +7,8 @@ from test_owner import choose_model, click, mount, private
 from test_owner_review import buttons, card
 
 from bot import config, llm, userctx
+from bot.groups import authors, voice
+from bot.groups.store import Store
 from bot.owner import compose, preferences
 from bot.services import apples, garden_weather
 
@@ -57,10 +59,57 @@ async def test_quiet_after_visit_still_can_reply_to_morning_message(rig, monkeyp
     assert history() == [FIRST, "Утренний поезд", "Ответ Лизы"]
     for data in inputs():
         assert [r.get("number") for r in data["history"]] == [None, 1, None]
-        assert data["history"][1]["author"] == "Участник 1"
+        assert authors.CODE.fullmatch(data["history"][1]["author"])
+        assert data["history"][1]["author"] == inputs()[0]["history"][1]["author"]
     assert inputs()[-1]["reply_number"] == 1 and "Участник 1" in rig.sent[-2][0].text
     await click(rig, "Отправить")
     assert rig.rows()[-1]["parent"] == target
+
+
+async def test_same_speaker_across_history_order_restart_and_regrant(rig, tmp_path):
+    first = await rig.active()
+    panel = await rig.agree()
+    await rig.agree(3)
+    raw = "  Маша, позови @ivan.\nПора!  "
+    await rig.text(raw, parent=first)
+    direct = inputs()[-1]["history"][-1]
+    a = direct["author"]
+    assert authors.CODE.fullmatch(a) and a != rig.room.grants["2"]
+    assert direct == {"role": "user", "author": a, "text": raw}
+    assert all(authors.RULE in c.args[1][0]["content"] for c in llm._completion.await_args_list)
+    llm._completion.reset_mock()
+    await rig.text("Останусь", uid=3)
+    await rig.text("Я всё же поеду")
+    job = {"kind": "random", "seq": rig.room.seq}
+    await voice.generate(rig.store, rig.room, job, rig.now, lambda: True)
+    speakers = [r for r in inputs()[-1]["history"] if r["role"] == "user"]
+    b = speakers[1]["author"]
+    assert b != a and [r["author"] for r in speakers] == [a, b, a]
+    assert speakers[0] == direct
+    assert inputs()[0] == inputs()[1]
+    await menu(rig)
+    await click(rig, "После визита")
+    await click(rig, "Продолжить")
+    assert [r["author"] for r in inputs()[-1]["history"]] == [b, a]
+    await click(rig, "Отмена")
+
+    # Новый Store читает ключ с диска. Старое согласие и его записи удалены.
+    await rig.press(panel, uid=2)
+    await rig.text("Без согласия")
+    assert not any(r["uid"] == 2 for r in rig.rows())
+    rig.now += 86400
+    rig.store = Store(1, root=tmp_path / "vault", keys=tmp_path / "keys")
+    rig.start()
+    mount(rig)
+    await rig.agree()
+    await rig.text("Вернулся")
+    await menu(rig)
+    await click(rig, "За неделю")
+    await click(rig, "Продолжить")
+    assert history() == [FIRST, "Ответ Лизы", "Останусь", "Вернулся"]
+    assert [r["author"] for r in inputs()[-1]["history"] if "author" in r] == [b, a]
+    assert not list((tmp_path / "vault").rglob("authors.key"))
+    assert (tmp_path / "keys" / "1" / "authors.key").stat().st_mode & 0o077 == 0
 
 
 async def test_day_and_week_roll_at_five_and_draft_keeps_its_window(rig):
