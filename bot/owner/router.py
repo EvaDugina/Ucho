@@ -7,7 +7,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from .. import config, session_log, userctx, vault
+from .. import config, lisa_lines, session_log, userctx, vault
 from ..errors import LLMError, LLMFormatError
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
@@ -118,7 +118,7 @@ def make_router(bot, runtime):
             with track(bot, "/waiting", actor.chief):
                 finding = await waiting_messages.generate_finding()
         except LLMError as exc:
-            await ui.post(exc.user_message)
+            await ui.post(exc.lisa_reply)
             return
         if not ui.valid() or (not actor.chief and actor.service.book.epoch):
             return
@@ -140,11 +140,13 @@ def make_router(bot, runtime):
                 (not actor.chief and actor.service.book.epoch)):
             return
         if command.args:
-            await run(actor, panel.post, "Отправь команду без аргументов.")
+            hint = (lisa_lines.NO_ARGS.format(command="/waiting") if command.command == "waiting"
+                    else "Отправь команду без аргументов.")
+            await run(actor, panel.post, hint)
         elif command.command == "admin":
             await run(actor, actor.home)
         elif command.command == "waiting":
-            await run(actor, waiting, actor, message, failure="Не удалось завершить /waiting. Попробуй ещё раз.")
+            await run(actor, waiting, actor, message, failure=lisa_lines.WAITING_FAILED)
         elif not writer:
             await run(actor, panel.post, "Работа с беседами отключена.")
         else:

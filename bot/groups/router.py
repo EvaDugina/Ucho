@@ -7,6 +7,7 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
 
 from .. import config
+from .. import lisa_lines as lines
 from ..owner.ledger import safe
 from ..owner.reports import update_marks
 from . import delivery, voice
@@ -23,41 +24,48 @@ CONTENT = {
 }
 
 
-async def _panel(runtime, room, uid, prefix="", *, revoke_only=False):
-    allowed = str(uid) in room.grants
+# Новое сообщение заменяет прежнее только для одного участника и одной беседы.
+# По действию, пришедшему от клиента, нельзя определить, что было ему предложено.
+_CHOICES = {
+    "ask": (("Позволяю", "grant"), ("Не сейчас", "later")),
+    "allowed": (("Отозвать согласие", "revoke"),),
+    "revoke_only": (("Отозвать согласие", "revoke"),),
+    "details": (("Назад", "back"),),
+    "revoked": (("Я передумал", "reopen"),),
+}
+
+
+async def _panel(runtime, room, uid, *, view=None):
+    key = str(uid)
+    view = view or ("allowed" if key in room.grants else "ask")
     nonce = token()
-    if allowed:
-        text = ("Обработка сообщений разрешена. При отзыве Лиза удалит твои сообщения из "
-                "архива этой группы и перестанет их учитывать. В самом Telegram они останутся. "
-                "Все свои согласия можно открыть в личном чате через /start g_mine.")
-        actions = [("Отозвать согласие", "revoke")]
+    if view in {"details", "revoke_only"}:
+        text = lines.DETAILS.format(provider=config.LLM_PROVIDER_NAME)
+    elif view == "revoked":
+        text = lines.REVOKED
+    elif view == "allowed":
+        text = lines.ALLOWED
     else:
-        text = ("Ответь через «Ответить» на реплику Лизы. В обычном режиме Лиза видит эти обращения. "
-                "Когда она администратор, она также учитывает текст общей беседы и иногда пишет после паузы. "
-                "Любое сообщение отодвигает её на 20 минут.\n\n"
-                "Если разрешишь, Лиза сохранит в отдельном архиве этой группы твои новые тексты, "
-                "связи ответов, время и идентификаторы без очистки по сроку. "
-                f"Текст передаётся модели через {config.LLM_PROVIDER_NAME} для выбора настроения, "
-                "ответов и наблюдений, которые увидит вся группа. Доступ можно отозвать здесь "
-                "и удалить свои тексты из архива. Не пересылай чужие данные.")
-        actions = [("Разрешить", "grant"), ("Не сейчас", "later")]
-    text += ("\n\nПри подготовке публикации администратор бота, который состоит в группе, "
-             "может увидеть выбранную Лизой реплику и черновик. Если он выйдет из группы, "
-             "заявка с цитатой сохранится. При согласовании владелец увидит черновик и выбранную "
-             "реплику, даже если сам не состоит в группе. Отзыв согласия отменяет зависимые черновики."
-             "\n\nМодель видит твои сообщения дословно. Вместо имени автора она получает "
-             "постоянный код для этой беседы. После повторного согласия код останется "
-             "прежним, а удалённые сообщения не вернутся.\n\n"
-             "С разрешением на сообщения Лиза учитывает и твои реакции на её реплики. "
-             "Владелец и администраторы видят статистику без имён. При отзыве твои реакции исключаются. "
-             "Анонимные итоги Telegram останутся.")
-    sent = await runtime.bot.send_message(
-        uid, f"«{room.title}»\n{prefix}{text}", reply_markup=delivery.buttons(room, nonce, *actions),
-    )
+        text = lines.ASK
+
+    actions = _CHOICES[view]
+    markup = delivery.buttons(room, nonce, *actions)
+    if view in {"ask", "allowed"}:
+        label = "А что ты будешь помнить?" if view == "ask" else "А что ты помнишь?"
+        extra = (label, "details")
+        actions = (*actions, extra)
+        markup.inline_keyboard.extend(delivery.buttons(room, nonce, extra).inline_keyboard)
+    sent = await runtime.bot.send_message(uid, f"«{room.title}»\n\n{text}", reply_markup=markup)
     mid = delivery.remember(room, uid, sent)
-    room.panels[str(uid)] = {"mid": mid, "nonce": nonce}
-    if revoke_only:
-        room.panels[str(uid)]["revoke_only"] = True
+    room.panels[key] = {"mid": mid, "nonce": nonce, "actions": [action for _, action in actions]}
+    if view == "revoke_only":
+        room.panels[key]["revoke_only"] = True
+    runtime.store.save(room)
+
+
+async def _notice(runtime, room, uid, text):
+    sent = await runtime.bot.send_message(uid, f"«{room.title}»\n\n{text}")
+    delivery.remember(room, uid, sent)
     runtime.store.save(room)
 
 
@@ -107,19 +115,29 @@ async def _participate(runtime, room, uid, action, nonce, mid, update_id):
     panel = room.panels.get(key, {})
     if panel.get("mid") != mid or panel.get("nonce") != nonce:
         return False
+    # Сохранённые до обновления панели предлагали только выбор или отзыв.
+    legacy = ("revoke",) if key in room.grants else ("grant", "later")
+    if action not in panel.get("actions", legacy):
+        return False
+    current = not panel.get("revoke_only") and room.stage in {"active", "uncertain"}
     if action == "revoke" and key in room.grants:
         runtime.interrupt(room)
         runtime.store.revoke(room, uid)
-        text = "Согласие отозвано. Твои сообщения удалены из архива группы. Личные реакции исключены."
-        if panel.get("revoke_only") or room.stage not in {"active", "uncertain"}:
-            sent = await runtime.bot.send_message(uid, f"«{room.title}»\n{text}")
-            delivery.remember(room, uid, sent)
-            runtime.store.save(room)
+        if current:
+            await _panel(runtime, room, uid, view="revoked")
         else:
-            await _panel(runtime, room, uid, text + "\n\n")
+            await _notice(runtime, room, uid, lines.REVOKED)
         return True
-    if panel.get("revoke_only") or room.stage not in {"active", "uncertain"} or key in room.grants:
+    if not current:
         return False
+    if action in {"details", "back"}:
+        await _panel(runtime, room, uid, view="details" if action == "details" else None)
+        return True
+    if key in room.grants:
+        return False
+    if action == "reopen":
+        await _panel(runtime, room, uid)
+        return True
     if action == "grant":
         try:
             status = await runtime.bot.get_chat_member(room.chat, uid)
@@ -129,11 +147,7 @@ async def _participate(runtime, room, uid, action, nonce, mid, update_id):
             # При ограниченной видимости ссылку подтверждает только реальный Reply.
             room.panels[key] = {"await_reply": True}
             runtime.store.save(room)
-            sent = await runtime.bot.send_message(
-                uid, f"Для «{room.title}» подтверди участие ответом на реплику Лизы в группе.",
-            )
-            delivery.remember(room, uid, sent)
-            runtime.store.save(room)
+            await _notice(runtime, room, uid, lines.CONFIRM)
             return True
         if not delivery.member(status):
             return False
@@ -273,7 +287,14 @@ def make_router(runtime):
     async def manage(query: CallbackQuery, event_update: Update):
         ok = await callback(runtime, query, event_update.update_id)
         if not runtime.replaying:
-            await query.answer("Готово" if ok else "Кнопка недоступна или устарела.")
+            action = query.data.rsplit(":", 1)[-1]
+            if action in {"seen", "again", "skip"}:
+                await query.answer("Готово" if ok else "Кнопка недоступна или устарела.")
+            elif not ok:
+                await query.answer(lines.STALE)
+            else:
+                await query.answer(lines.LATER if action == "later" else None)
+        return ok
 
     @router.message(F.chat.type == "private", F.text.regexp(LINK))
     async def open_panel(message: Message):
@@ -290,7 +311,7 @@ def make_router(runtime):
                     continue
                 revoke_only = not room or current.stage not in {"active", "uncertain"}
                 if not revoke_only or str(uid) in current.grants:
-                    await _panel(runtime, current, uid, revoke_only=revoke_only)
+                    await _panel(runtime, current, uid, view="revoke_only" if revoke_only else None)
 
     def service_reply(message: Message):
         original = message.reply_to_message

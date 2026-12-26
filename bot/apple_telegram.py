@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import secrets
 
 from aiogram import Bot, F, Router
@@ -9,6 +10,7 @@ from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from . import (
+    lisa_lines,
     model_context,
     ratelimit,
     request_runtime,
@@ -26,7 +28,7 @@ from .commands import (
     delegate_commands,
     update_delegate,
 )
-from .errors import LLMError
+from .errors import LLMError, VaultError
 from .handlers import cmd_pebble, cmd_start
 from .middleware import AccessMiddleware
 from .owner.access import profile
@@ -36,6 +38,7 @@ from .services.conversation_service import prepare_probe_answer
 from .services.telegram_voices import remove_buttons
 from .validation import safe_user_text
 
+log = logging.getLogger(__name__)
 router = Router()
 router.message.outer_middleware(AccessMiddleware(public_dialogue=True))
 router.callback_query.outer_middleware(AccessMiddleware(public_dialogue=True))
@@ -146,9 +149,7 @@ async def _menu(message, mode, old_button, reply):
         return
     editor = dict(mode=mode, command_version=version, sources=answer_context.current(message.bot.id, mode), initial=True,
                   order=message.message_id, reply=reply)
-    prompt = {"free": "Что дать Лизе для записи?", "poem": "Что дать Лизе для стихотворения?",
-              "question": "Что дать Лизе для вопроса?"}[mode]
-    sent = await message.answer(prompt, reply_markup=_keyboard(editor))
+    sent = await message.answer(lisa_lines.CONTEXT[mode], reply_markup=_keyboard(editor))
     request_runtime.check()
     editor["id"] = sent.message_id
     state = request_runtime.load_state()
@@ -289,7 +290,7 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
         if active:
             active.failed()
         await request_runtime.finish_waiting()
-        await bot.send_message(uid, exc.user_message)
+        await bot.send_message(uid, exc.lisa_reply)
         return
     await request_runtime.finish_waiting()
     metadata = {"mode": mode, "lisa_mask": result["mask"], "sources": sources}
@@ -325,6 +326,9 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
             reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event) if event else None,
         )
     except (Exception, asyncio.CancelledError):
+        # Telegram мог принять часть ответа до обрыва связи.
+        if request := request_runtime.current():
+            request.failure_message = lisa_lines.DELIVERY_UNCERTAIN
         if returning:
             safe(service.away.state, returning[0], "sending", "unknown")
         raise
@@ -409,7 +413,7 @@ async def command(message: Message, command: CommandObject):
     if command.command != "pebble" and not _can_write(message.bot, apples.COMMAND_MODES[command.command]):
         return
     if command.args:
-        await message.answer("Отправь команду отдельно, без дополнительного текста.")
+        await message.answer(lisa_lines.NO_ARGS.format(command=f"/{command.command}"))
         return
 
     async def work():
@@ -503,7 +507,7 @@ async def unknown(message: Message):
     commands = menu if _can_manage() else PUBLIC_COMMANDS
     if not model_context.experiment.get() and not _can_manage():
         commands = delegate_commands(profile(message.bot, message.chat.id))
-    await message.answer("Доступны " + ", ".join(f"/{item.command}" for item in commands) + ".")
+    await message.answer(lisa_lines.UNKNOWN.format(commands=", ".join(f"/{item.command}" for item in commands)))
 
 
 @router.message(F.text)
@@ -513,7 +517,7 @@ async def react(message: Message):
         await unknown(message)
         return
     if not text or truncated:
-        await message.answer("Пришли непустой текст до 10 000 знаков.")
+        await message.answer(lisa_lines.TOO_LONG if truncated else lisa_lines.EMPTY)
         return
 
     async def prepare():
@@ -573,8 +577,13 @@ async def react(message: Message):
                 await _write(message.bot, **kwargs)
 
     active = model_context.experiment.get()
-    await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work, prepare=prepare,
-                              resume=bool(active and active.is_retry))
+    try:
+        await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work,
+                                  prepare=prepare, resume=bool(active and active.is_retry))
+    except VaultError:
+        # Ошибка обязательной записи возникает до запуска задачи с генерацией.
+        log.exception("failed to save incoming letter uid=%s", message.chat.id)
+        await message.answer(lisa_lines.SAVE_UNCERTAIN)
 
 
 @router.callback_query(F.data.in_(apples.VARIANTS))
@@ -611,4 +620,4 @@ async def _variant(callback, *, redo=False):
 
 @router.callback_query()
 async def stale(callback: CallbackQuery):
-    await callback.answer("Эта кнопка уже недоступна.")
+    await callback.answer(lisa_lines.STALE)

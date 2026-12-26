@@ -10,7 +10,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.methods import SendMessage
 from aiogram.types import Update
 
-from bot import commands, handlers, userctx, users, vault
+from bot import commands, handlers, lisa_lines, userctx, users, vault
 from bot.config import OWNER_TELEGRAM_ID
 from bot.errors import LLMError
 from bot.services import start_caption
@@ -180,9 +180,9 @@ async def test_retired_telo_never_sends_miniatures(dispatcher, as_user, monkeypa
 @pytest.mark.parametrize(("content", "expected"), [
     ({"text": "/miniature"}, "Не знаю такой команды."),
     *[({"text": "/" + name + " текст"}, "Не знаю такой команды.") for name in ("ucho", "upload", "sea")],
-    ({"document": {"file_id": "f", "file_unique_id": "u"}}, "Я принимаю только текст."),
-    ({"document": {"file_id": "f", "file_unique_id": "u"}, "caption": "/upload"}, "Я принимаю только текст."),
-    ({"document": {"file_id": "f", "file_unique_id": "u"}, "caption": "/ask"}, "Я принимаю только текст."),
+    ({"document": {"file_id": "f", "file_unique_id": "u"}}, lisa_lines.ATTACHMENT),
+    ({"document": {"file_id": "f", "file_unique_id": "u"}, "caption": "/upload"}, lisa_lines.ATTACHMENT),
+    ({"document": {"file_id": "f", "file_unique_id": "u"}, "caption": "/ask"}, lisa_lines.ATTACHMENT),
     ({"data": "sea:b:old"}, "Действие недоступно"),
 ])
 async def test_retired_inputs_only_reply(dispatcher, as_user, monkeypatch, content, expected):
@@ -279,4 +279,4 @@ def test_ask_button_billing_failure_sends_chat_reply(as_user, monkeypatch):
 
     asyncio.run(handlers.cb_ask_domain(callback))
 
-    send_message.assert_awaited_once_with(as_user, "Я без денег.")
+    send_message.assert_awaited_once_with(as_user, lisa_lines.BILLING)

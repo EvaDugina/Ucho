@@ -236,7 +236,6 @@ def _raise_models_unavailable(
         log.exception("failed to write LLM warning")
     raise LLMError(
         "LLM request failed for all models: " + detail,
-        user_message=f"Модели {LLM_PROVIDER_NAME} сейчас недоступны: {route}. Попробуй позже.",
         billing=billing,
         retryable=retryable,
     )

@@ -341,7 +341,7 @@ async def test_location_is_rejected_even_with_previous_selection_window(rig, cap
     for n, item in enumerate([{"location": point}, {"location": {**point, "live_period": 600}},
                               {"location": point, "venue": {"location": point, "title": "Дом", "address": "Сад"}}], 2):
         await rig.feed(item, n)
-        assert rig.calls[-1].text == "Я принимаю только текст."
+        assert rig.calls[-1].text == "А напиши мне это словами. Я здесь могу только читать."
     assert path.read_text() == "старый файл" and not session_log.iter_events()
     assert all(str(value) not in caplog.text + str(request_runtime.load_state()) for value in point.values())
     weather_http.get.assert_not_called()

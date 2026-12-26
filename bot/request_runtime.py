@@ -10,12 +10,12 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from weakref import WeakValueDictionary
 
-from . import model_context, userctx
+from . import lisa_lines, model_context, userctx
 from .atomic import atomic_write_json
 from .id_index import IdIndex
 
 log = logging.getLogger(__name__)
-FAILURE_MESSAGE = "Не получилось подготовить ответ. Попробуй позже."
+FAILURE_MESSAGE = lisa_lines.FAILED
 
 
 @dataclass
@@ -29,6 +29,7 @@ class Request:
     prepared: dict = field(default_factory=dict)
     superseded: bool = False
     failed: bool = False
+    failure_message: str = FAILURE_MESSAGE
     task: asyncio.Task | None = None
     waiting: object | None = None
 
@@ -195,7 +196,7 @@ async def _execute(request: Request, work: Callable[[], Awaitable], gate: asynci
             with suppress(Exception):
                 await finish_waiting()
                 check()
-                await request.bot.send_message(request.uid, FAILURE_MESSAGE)
+                await request.bot.send_message(request.uid, request.failure_message)
     finally:
         try:
             if request.waiting is not None:

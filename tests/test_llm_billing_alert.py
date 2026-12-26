@@ -5,7 +5,7 @@ import httpx
 import pytest
 from openai import APIStatusError
 
-from bot import llm, main, recovery, userctx
+from bot import lisa_lines, llm, main, recovery, userctx
 from bot.errors import LLMError
 
 
@@ -49,6 +49,8 @@ async def test_group_retry_decision_after_provider_failure(monkeypatch, status, 
         with pytest.raises(LLMError) as failed:
             await llm._completion("lisa_dialogue", [], 0.5)
     assert failed.value.retryable is retryable
+    assert failed.value.lisa_reply == (lisa_lines.BILLING if status == 402 else lisa_lines.BUSY)
+    assert "primary" not in failed.value.user_message and "fallback" not in failed.value.user_message
     assert len(ratelimit._budget.calls) == api.await_count == 2
 
 
@@ -68,7 +70,8 @@ async def test_billing_alert_once_until_api_recovers(monkeypatch):
         with pytest.raises(LLMError) as caught:
             await llm._completion("ask", [], .2)
         assert caught.value.billing is True
-        assert caught.value.user_message == "Я без денег."
+        assert caught.value.user_message == lisa_lines.BILLING
+        assert caught.value.user_message != main.BILLING_ALERT
     assert sent == ["alert"]
 
     assert (await llm._completion("ask", [], .2)).raw == '{"ok": true}'
@@ -98,7 +101,7 @@ async def test_guest_billing_error_alerts_owner_once_even_after_restart(monkeypa
     llm.set_billing_notifier(lambda: main._send_billing_alert(bot))
     with pytest.raises(LLMError):
         await llm._completion("ask", [], .2)
-    assert sent == [(main.OWNER_TELEGRAM_ID, "Я без денег.")]
+    assert sent == [(main.OWNER_TELEGRAM_ID, "Ошибка оплаты у поставщика модели. Проверь баланс и лимиты.")]
 
 
 @pytest.mark.asyncio
@@ -186,7 +189,7 @@ async def test_alert_goes_to_owner_with_exact_text():
         sent.append((chat_id, text))
 
     await main._send_billing_alert(SimpleNamespace(send_message=send_message))
-    assert sent == [(main.OWNER_TELEGRAM_ID, "Я без денег.")]
+    assert sent == [(main.OWNER_TELEGRAM_ID, "Ошибка оплаты у поставщика модели. Проверь баланс и лимиты.")]
 
 
 @pytest.mark.asyncio
@@ -196,4 +199,4 @@ async def test_recovery_replies_to_requester_on_billing_error():
 
     await recovery._reply_billing_failure(bot, 42, error)
 
-    bot.send_message.assert_awaited_once_with(42, "Я без денег.")
+    bot.send_message.assert_awaited_once_with(42, lisa_lines.BILLING)

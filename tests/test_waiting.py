@@ -32,7 +32,7 @@ async def test_waiting_owner_only_and_no_arguments(owner, stub_completion):
         await owner.text("/waiting", uid=uid, chat=chat)
     assert not owner.sent
     await owner.text("/waiting текст", uid=OWNER, chat=OWNER)
-    assert owner.sent[-1][0].text == "Отправь команду без аргументов."
+    assert owner.sent[-1][0].text == "Пришли мне /waiting отдельно, без приписки. Я за неё сразу и ухвачусь."
     model.assert_not_awaited()
 
 
@@ -45,7 +45,7 @@ async def test_waiting_requires_raw_before_generation(owner, stub_completion, mo
     stub_completion(model)
     await owner.text("/waiting", uid=OWNER, chat=OWNER)
     model.assert_not_awaited()
-    assert owner.sent[-1][0].text == "Не удалось завершить /waiting. Попробуй ещё раз."
+    assert owner.sent[-1][0].text == "Я перерыла весь секретер. Нашла ключ от него же. Загляни попозже."
 
 
 async def test_waiting_generates_one_persistent_terminal_per_command(owner, stub_completion):

@@ -11,7 +11,9 @@
 """
 from __future__ import annotations
 
-BILLING_MESSAGE = "Я без денег."
+from . import lisa_lines
+
+BILLING_ALERT = "Ошибка оплаты у поставщика модели. Проверь баланс и лимиты."
 
 
 class UchoError(Exception):
@@ -27,10 +29,13 @@ class LLMError(UchoError):
         super().__init__(message)
         self.billing = billing
         self.retryable = retryable and not billing
-        self.user_message = (
-            BILLING_MESSAGE if billing
-            else user_message or "LLM-провайдер сейчас недоступен. Попробуй позже."
-        )
+        # В студии у ошибки может быть диагностическое пояснение. В беседу
+        # попадает только заранее написанная реплика, даже при своём user_message.
+        self.user_message = user_message or self.lisa_reply
+
+    @property
+    def lisa_reply(self) -> str:
+        return lisa_lines.BILLING if self.billing else lisa_lines.BUSY
 
 
 class LLMUnavailable(LLMError):
@@ -39,9 +44,11 @@ class LLMUnavailable(LLMError):
 
 class LLMFormatError(LLMError):
     def __init__(self, task: str):
-        super().__init__(f"invalid LLM format: {task}",
-                         retryable=False,
-                         user_message="Модель дважды вернула ответ в неверном формате. Попробуй ещё раз.")
+        super().__init__(f"invalid LLM format: {task}", retryable=False)
+
+    @property
+    def lisa_reply(self) -> str:
+        return lisa_lines.FORMAT
 
 
 class VaultError(UchoError):

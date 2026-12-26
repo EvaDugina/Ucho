@@ -29,9 +29,9 @@ STUDIO_COMMANDS = [
 
 
 LISA_COMMANDS = [
-    BotCommand(command="liza", description="Выбрать контекст записи Лизы"),
+    BotCommand(command="liza", description="Выбрать, о чём мне написать в дневнике"),
     BotCommand(command="poem", description="Визуальная поэзия"),
-    BotCommand(command="ask", description="Попросить Лизу задать вопрос"),
+    BotCommand(command="ask", description="Хочешь, я задам тебе вопрос?"),
     PEBBLE,
 ]
 
@@ -39,7 +39,7 @@ BOT_COMMANDS = [
     *LISA_COMMANDS,
     BotCommand(command="send", description="Подготовить публикацию в беседы"),
     BotCommand(command="admin", description="Управление беседами и состояние бота"),
-    BotCommand(command="waiting", description="Сочинить одну находку из личных файлов Лизы"),
+    BotCommand(command="waiting", description="Заглянуть в мои личные файлы"),
 ]
 
 

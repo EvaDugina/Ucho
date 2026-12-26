@@ -21,7 +21,7 @@ from .config import (
     TELEGRAM_PROXY_URL,
     VAULT_PATH,
 )
-from .errors import BILLING_MESSAGE
+from .errors import BILLING_ALERT
 from .groups.router import make_router
 from .groups.runtime import Runtime
 from .logging_setup import configure_logging
@@ -37,9 +37,9 @@ log = logging.getLogger("ucho.main")
 
 async def _send_billing_alert(bot: Bot) -> None:
     if office(bot):
-        await office(bot).ui.post(BILLING_MESSAGE)
+        await office(bot).ui.post(BILLING_ALERT)
     else:
-        await bot.send_message(OWNER_TELEGRAM_ID, BILLING_MESSAGE)
+        await bot.send_message(OWNER_TELEGRAM_ID, BILLING_ALERT)
 
 
 def create_bot() -> Bot:

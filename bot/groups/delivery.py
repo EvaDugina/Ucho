@@ -5,6 +5,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from .. import config
+from .. import lisa_lines as lines
 from ..services.session_messages import send_group_part, split_for_telegram
 from . import voice
 from .state import token
@@ -19,7 +20,7 @@ def buttons(room, nonce, *choices):
 
 def help_button(room, username):
     return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(
-        text="Как общаться с Лизой", url=f"https://t.me/{username}?start=g_{room.invite}",
+        text="Как со мной заговорить?", url=f"https://t.me/{username}?start=g_{room.invite}",
     )]])
 
 
@@ -34,9 +35,8 @@ def remember(room, uid, sent):
 
 async def notify(bot, store, room):
     if room.stage == "pending" and not room.request_id:
-        text = (f"Лизу добавили в группу «{room.title}». Приглашение от {room.invited_by}. "
-                "Разрешить Лизе работать в этой группе?")
-        markup = buttons(room, room.attempt, ("Разрешить", "allow"), ("Отклонить", "deny"))
+        text = lines.INVITATION.format(title=room.title)
+        markup = buttons(room, room.attempt, ("Ступай", "allow"), ("Не ходи", "deny"))
         sent = await bot.send_message(config.OWNER_TELEGRAM_ID, text, reply_markup=markup)
         room.request_id = remember(room, config.OWNER_TELEGRAM_ID, sent)
         store.save(room)

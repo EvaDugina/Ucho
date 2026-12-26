@@ -34,7 +34,7 @@ async def _reply_billing_failure(bot: Bot, uid: int, exc: LLMError) -> None:
     if not exc.billing:
         return
     try:
-        await bot.send_message(uid, exc.user_message)
+        await bot.send_message(uid, exc.lisa_reply)
     except Exception:
         log.exception("failed to send billing failure to uid=%s", uid)
 
@@ -129,7 +129,7 @@ async def process_pending_on_startup(bot: Bot, uid: int) -> None:
         log.warning("pending recovery LLM unavailable uid=%s event=%s", uid, raw_event_id)
         await request_runtime.finish_waiting()
         if request_runtime.current() is not None:
-            await bot.send_message(uid, exc.user_message)
+            await bot.send_message(uid, exc.lisa_reply)
         else:
             await _reply_billing_failure(bot, uid, exc)
         return

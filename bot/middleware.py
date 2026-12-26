@@ -7,7 +7,7 @@ from aiogram import BaseMiddleware
 from aiogram.enums import ChatType
 from aiogram.types import CallbackQuery, Message, TelegramObject
 
-from . import model_context, userctx, users, vault
+from . import lisa_lines, model_context, userctx, users, vault
 
 log = logging.getLogger(__name__)
 
@@ -60,7 +60,7 @@ class AccessMiddleware(BaseMiddleware):
                     event.message_id,
                 )
                 try:
-                    await event.answer("Я принимаю только текст.")
+                    await event.answer(lisa_lines.ATTACHMENT)
                 except Exception:
                     log.exception("failed to send non-text reply to %s", uid)
                 return

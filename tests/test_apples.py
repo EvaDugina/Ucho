@@ -20,7 +20,7 @@ from bot import apple_telegram, llm, request_runtime, session, session_log, user
 from bot.devweb.apples import AppleDrafts, create_app
 from bot.devweb.generation import preview
 from bot.devweb.settings import DEFAULT_MODEL
-from bot.errors import LLMFormatError
+from bot.errors import LLMError, LLMFormatError, VaultError
 from bot.lisa_text import sentence_count
 from bot.llm_schema import LisaEntry
 from bot.services import (
@@ -735,7 +735,7 @@ async def test_private_start_dialogue_and_unauthorized_buttons(tg, stub_completi
         events = session_log.iter_events()
     for command in ("/liza", "/poem", "/liza Тайна", "/mylouvre", "/telo", "/ask", "/unknown"):
         await tg.feed(command, uid=guest)
-    assert tg.calls[-1].text == "Доступны /pebble."
+    assert tg.calls[-1].text == "Такого я ещё не умею. Вот о чём меня можно попросить — /pebble."
     for value in ["ctx:open", "ctx:redo", *PRESETS, *apples.VARIANTS]:
         await tg.feed(value, tap=mid, uid=guest)
     with userctx.user_scope(guest):
@@ -960,6 +960,39 @@ async def test_guest_memory_only_before_next_response(tg, stub_completion):
 
 
 @pytest.mark.asyncio
+async def test_voice_when_storage_is_uncertain(tg, stub_completion, monkeypatch):
+    model = AsyncMock()
+    stub_completion(model)
+    monkeypatch.setattr(session_log, "append_required", Mock(side_effect=VaultError("disk failure")))
+    await tg.feed("Письмо")
+    model.assert_not_awaited()
+    assert tg.calls[-1].text == "Я не уверена, что сумела сохранить твоё письмо. Побереги его у себя, пожалуйста."
+
+
+@pytest.mark.asyncio
+async def test_voice_when_delivery_is_uncertain(tg, stub_completion, monkeypatch):
+    stub_completion(AsyncMock(side_effect=[CHOSEN, REACTION]))
+    send = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(apple_telegram.session_messages, "send_question", send)
+    await tg.feed("Письмо")
+    send.assert_awaited_once()
+    assert tg.calls[-1].text == "Я не знаю, дошёл ли до тебя мой ответ целиком. Подожди немного, пожалуйста."
+
+
+@pytest.mark.asyncio
+async def test_dialogue_error_stays_in_character_with_diagnostic_text(tg, stub_completion):
+    model = AsyncMock(side_effect=LLMError("HTTP 503", user_message="SecretProvider → model-42"))
+    stub_completion(model)
+    await tg.feed("Как там платье?")
+    assert tg.calls[-1].text == (
+        "Я сейчас ужасно занята. Распорола платье, чтобы посмотреть, как оно было сшито. "
+        "Теперь вот смотрю. Напиши мне попозже."
+    )
+    assert [e["text"] for e in session_log.iter_events()] == ["Как там платье?"]
+    assert model.await_count == 1
+
+
+@pytest.mark.asyncio
 async def test_poem_preserves_layout_and_offers_context_without_manual_mood(tg, stub_completion, weather_http):
     second = {"text": "Одна. Две. Три.\n\n    Четыре.", "mood": "радость"}
     model = AsyncMock(side_effect=[CHOSEN, {"text": "Нет настроения"}, POEM, {"mask": "faith"}, second])
@@ -967,7 +1000,7 @@ async def test_poem_preserves_layout_and_offers_context_without_manual_mood(tg, 
     await tg.feed("/poem", uid=tg.uid + 1)
     assert not tg.calls
     await tg.feed("/poem жемчуг")
-    assert "без дополнительного текста" in tg.calls[-1].text
+    assert "Пришли мне /poem отдельно" in tg.calls[-1].text
     model.assert_not_awaited()
     await tg.feed("/poem")
     model.assert_not_awaited()
@@ -1311,9 +1344,9 @@ async def test_stale_menu_removed_commands_and_location(tg, stub_completion, wea
     await tg.feed("liza:all", tap=current)
     for command in ("/mylouvre", "/telo", "/whereismylouvre"):
         await tg.feed(command)
-        assert tg.calls[-1].text == "Доступны /liza, /poem, /ask, /pebble, /send, /admin, /waiting."
+        assert tg.calls[-1].text.endswith("— /liza, /poem, /ask, /pebble, /send, /admin, /waiting.")
     await tg.feed({"location": {"latitude": -33.44567, "longitude": 42.123456}})
-    assert tg.calls[-1].text == "Я принимаю только текст."
+    assert tg.calls[-1].text == "А напиши мне это словами. Я здесь могу только читать."
     model.assert_not_called()
     weather_http.get.assert_not_called()
     assert not session_log.iter_events()

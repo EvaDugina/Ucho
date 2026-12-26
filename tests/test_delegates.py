@@ -289,7 +289,14 @@ async def test_consent_cancels_edited_review(rig, monkeypatch):
     pending = await private(r, "Другой текст", prompt)
     await r.press(panel, uid=2)
     assert not r.service.publisher.book.items
+    receipt = last(r, 2)
+    assert buttons(receipt) == ["Я передумал"]
+    await r.press(receipt, uid=2)
+    assert not r.room.grants
+    await r.press(last(r, 2), uid=2)
+    assert "2" in r.room.grants
     await click(r, "✅", pending)
+    assert not r.service.publisher.book.items
     assert len(r.rows()) == 1
 
 
@@ -486,6 +493,7 @@ async def test_personal_commands_and_revoked_callbacks(
     model = AsyncMock(side_effect=[CHOSEN, answer, CHOSEN, REACTION])
     stub_completion(model)
     await tg.feed("/" + command, uid=uid)
+    assert "мне" in tg.calls[-1].text and "Лизе" not in tg.calls[-1].text
     mid = 1000 + len(tg.calls)
     await tg.feed(tg.button("write"), tap=mid, uid=uid)
     assert tg.calls[-1].text == answer["text"]

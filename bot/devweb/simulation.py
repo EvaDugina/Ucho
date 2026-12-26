@@ -78,8 +78,6 @@ class GroupTransport(LocalTransport):
         if name == "getChatMember":
             return SimpleNamespace(status=sim.status if method.user_id == BOT else "member")
         if name == "answerCallbackQuery":
-            if method.text != "Готово":
-                raise ValueError("Кнопка устарела. Обнови группу.")
             return True
         if name == "leaveChat":
             sim.status = "left"
@@ -204,7 +202,10 @@ class Simulation(Runtime):
 
     async def feed(self, **event):
         update = Update.model_validate({"update_id": self.chat.allocate(), **event})
-        await self.dispatcher.feed_update(self.bot, update)
+        handled = await self.dispatcher.feed_update(self.bot, update)
+        # Успех нажатия определяет обработчик. Подсказка Лизы может быть любой или отсутствовать.
+        if update.callback_query and handled is not True:
+            raise ValueError("Кнопка устарела. Обнови группу.")
         await self.drain()
 
     async def drain(self):

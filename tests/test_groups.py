@@ -113,8 +113,8 @@ class Rig:
         await self.feed({kind: {"chat": channel(chat), "from": user(2), "date": self.now,
                                 "old_chat_member": membership(old), "new_chat_member": membership(status)}})
 
-    async def press(self, panel, index=0, uid=OWNER):
-        button = panel.reply_markup.inline_keyboard[0][index]
+    async def press(self, panel, index=0, uid=OWNER, *, row=0):
+        button = panel.reply_markup.inline_keyboard[row][index]
         await self.feed({"callback_query": {"id": str(self.n), "from": user(uid), "chat_instance": "g",
                                             "message": panel, "data": button.callback_data}})
 
@@ -163,6 +163,8 @@ async def test_invitations_buttons_and_independent_chats(rig):
     await rig.join("member")
     panel = rig.sent[-1][0]
     assert panel.chat.id == OWNER
+    assert panel.text == "Меня позвали в «Группа -700». Я уже два раза переоделась, а тебя спросить забыла. Можно мне пойти?"
+    assert [b.text for b in panel.reply_markup.inline_keyboard[0]] == ["Ступай", "Не ходи"]
     await rig.join("administrator")
     await rig.join(chat=-701)
     assert len(rig.sent) == 2
@@ -203,6 +205,92 @@ async def test_lost_first_confirmation_restart(rig, repeat):
     await rig.agree()
     await rig.text("Как ложечка?", parent=rig.sent[1][0] if not repeat else rig.sent[3][0])
     assert FIRST in llm._completion.await_args.args[1][1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_short_invite_and_details_before_and_after_grant(rig):
+    await rig.active()
+    await rig.text("/start g_" + rig.room.invite, chat=2)
+    ask = rig.sent[-1][0]
+    assert ask.text == (
+        "«Группа -700»\n\n"
+        "От той серебряной ложечки, боюсь, скоро ничего не останется. Я её в четвёртый раз чищу.\n"
+        "Давай лучше поболтаем? Позволишь мне читать, запоминать твои слова в беседе и отвечать тебе?"
+    )
+    assert [[b.text for b in row] for row in ask.reply_markup.inline_keyboard] == [
+        ["Позволяю", "Не сейчас"], ["А что ты будешь помнить?"]
+    ]
+    await rig.press(ask, uid=2, row=1)
+    details = rig.sent[-1][0]
+    for fact in ("Срока у этих записей нет", "дословно", config.LLM_PROVIDER_NAME, "постоянный код",
+                 "даже если его нет в группе", "заявка с цитатой", "без имён", "Отозвать согласие"):
+        assert fact in details.text
+    assert rig.store.is_service(2, details.message_id)
+    await rig.press(ask, uid=2)
+    assert not rig.room.grants
+    await rig.press(details, uid=2)
+    assert rig.sent[-1][0].text == ask.text
+    await rig.press(rig.sent[-1][0], uid=2)
+    grants = rig.room.grants.copy()
+    assert set(grants) == {"2"}
+    await rig.press(rig.sent[-1][0], uid=2, row=1)
+    assert rig.sent[-1][0].text == details.text
+    await rig.press(rig.sent[-1][0], uid=2)
+    assert rig.sent[-1][0].reply_markup.inline_keyboard[0][0].text == "Отозвать согласие"
+    assert rig.room.grants == grants
+    llm._completion.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("consent", [False, True])
+async def test_reopen_is_not_consent_even_after_restart(rig, consent):
+    first = await rig.active()
+    allowed = await rig.agree()
+    await rig.text("Стереть из архива")
+    await rig.press(allowed, uid=2)
+    receipt = rig.sent[-1][0]
+    assert "стёрла" in receipt.text and "ложечки" not in receipt.text
+    assert rig.store.is_service(2, receipt.message_id)
+    [row] = receipt.reply_markup.inline_keyboard
+    [button] = row
+    assert button.text == "Я передумал"
+    rig.start()
+    count = len(rig.sent)
+    await rig.press(receipt, uid=3)
+    await rig.feed({"callback_query": {
+        "id": str(rig.n), "from": user(2), "chat_instance": "g", "message": receipt,
+        "data": button.callback_data.rsplit(":", 1)[0] + ":grant",
+    }})
+    assert len(rig.sent) == count and not rig.room.grants
+    await rig.press(receipt, uid=2)
+    request = rig.sent[-1][0]
+    assert "серебряной ложечки" in request.text
+    rig.start()
+    await rig.press(receipt, uid=2)
+    await rig.text("Ещё не разрешаю", parent=first)
+    assert not rig.room.grants and len(rig.sent) == count + 1
+    await rig.press(request, index=0 if consent else 1, uid=2)
+    await rig.press(request, uid=2)
+    assert bool(rig.room.grants) is consent
+    await rig.text("После выбора")
+    assert [r["text"] for r in rig.rows()] == [FIRST] + (["После выбора"] if consent else [])
+    llm._completion.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_reopen_button_expires_with_invite_and_mine_only_revokes(rig):
+    await rig.active()
+    await rig.press(await rig.agree(), uid=2)
+    old = rig.sent[-1][0]
+    await rig.join("left")
+    await rig.active()
+    count = len(rig.sent)
+    await rig.press(old, uid=2)
+    assert len(rig.sent) == count and not rig.room.grants
+    await rig.agree()
+    await rig.text("/start g_mine", chat=2)
+    await rig.press(rig.sent[-1][0], uid=2)
+    assert not rig.room.grants and rig.sent[-1][0].reply_markup is None
 
 
 @pytest.mark.asyncio
@@ -508,7 +596,10 @@ async def test_quiet_sunday_known_members_only(rig):
     await rig.press(panel, uid=2)
     rig.now = at("2026-04-19 07:00")
     await rig.tick()
-    assert rig.sent[-1][0].reply_markup.inline_keyboard[0][0].text == "Как общаться с Лизой"
+    button = rig.sent[-1][0].reply_markup.inline_keyboard[0][0]
+    assert button.text == "Как со мной заговорить?"
+    await rig.text("/start " + button.url.split("start=")[1], chat=2)
+    assert "От той серебряной ложечки" in rig.sent[-1][0].text
 
 
 @pytest.mark.asyncio

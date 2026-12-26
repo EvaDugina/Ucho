@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bot import about, moods, recovery, session, session_log, userctx, vault
+from bot import about, lisa_lines, moods, recovery, session, session_log, userctx, vault
 from bot.errors import LLMError, VaultError
 from bot.services import conversation_service
 
@@ -142,7 +142,7 @@ async def test_billing_failure_replies_to_requester_and_keeps_raw(as_user, monke
     )
     await handlers._process_current_text(message, "Я устал.")
 
-    assert replies == ["Я без денег."]
+    assert replies == [lisa_lines.BILLING]
     assert session.get().pending_answer == "Я устал."
     assert session_log.find_event(session.get().pending_answer_event_id)["text"] == "Я устал."
     assert session.get().id == current.id
