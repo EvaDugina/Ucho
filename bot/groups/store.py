@@ -286,6 +286,7 @@ class Store:
             row["publication"] = publication
             row["mode"] = mode
             row["manual_mask"] = manual_mask
+            row["own"] = own
         if own:
             row["own"] = True
         if maintenance:

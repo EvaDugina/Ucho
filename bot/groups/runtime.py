@@ -272,6 +272,8 @@ class Runtime:
                     room.grants = previous.grants
                     room.last_service_mid = previous.last_service_mid
                 self.rooms[chat] = room
+                if self.admin:
+                    safe(self.admin.directory.joined, chat)
             room.member_update = update_id
             room.member_at = at
             room.rename(change.chat.title)

@@ -39,7 +39,9 @@ class AccessMiddleware(BaseMiddleware):
             if not experiment.owner and (not self.public_dialogue or isinstance(event, CallbackQuery)):
                 return
         elif not users.is_allowed(uid) and (not self.public_dialogue or isinstance(event, CallbackQuery)):
-            return
+            from .owner.access import profile
+            if not isinstance(event, CallbackQuery) or not self.public_dialogue or not profile(event.bot, uid):
+                return
         with userctx.user_scope(uid):
             if userctx.user_root().is_symlink():
                 log.error("ignored symlinked user directory uid=%s", uid)

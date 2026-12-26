@@ -47,6 +47,22 @@ async def set_owner_commands(bot: Bot) -> None:
     await bot.set_my_commands(commands=BOT_COMMANDS, scope=BotCommandScopeChat(chat_id=OWNER_TELEGRAM_ID))
 
 
+def delegate_commands(grant):
+    if not grant:
+        return PUBLIC_COMMANDS
+    return [item for item in BOT_COMMANDS if item.command in {"pebble", "admin"}
+            or (item.command == "send" and grant.can_send()) or grant.allows(item.command)]
+
+
+async def update_delegate(bot, uid, grant):
+    scope = BotCommandScopeChat(chat_id=uid)
+    if grant:
+        await _update_menu("delegate", lambda: bot.set_my_commands(
+            commands=delegate_commands(grant), scope=scope))
+    else:
+        await _update_menu("delegate", lambda: bot.delete_my_commands(scope=scope))
+
+
 async def setup_commands(bot: Bot) -> None:
     # Области Telegram независимы. Сбой одной не должен оставлять другую без обновления.
     await _update_menu("default", bot.delete_my_commands)
@@ -54,6 +70,11 @@ async def setup_commands(bot: Bot) -> None:
         commands=PUBLIC_COMMANDS, scope=BotCommandScopeAllPrivateChats(),
     ))
     await _update_menu("owner", lambda: set_owner_commands(bot))
+    service = getattr(bot, "__dict__", {}).get("_apple_admin")
+    if service:
+        for grant in service.directory.all():
+            if grant.uid != OWNER_TELEGRAM_ID:
+                await update_delegate(bot, grant.uid, grant)
 
 
 async def _update_menu(scope: str, update: Callable[[], Awaitable]) -> None:

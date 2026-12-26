@@ -4,14 +4,17 @@ from __future__ import annotations
 import logging
 import sqlite3
 
+from .. import config
 from ..groups import delivery
 from ..groups.state import token
 from . import compose, health
+from .access import allowed, profile
 from .compose import Unavailable
 from .dashboard import Dashboard
 from .ledger import span
 from .reports import Report
 from .service import Service
+from .team import Team
 
 MODES = {"active": "Активна", "quiet": "Без инициативы", "paused": "На паузе"}
 STAGES = {"pending": "Приглашение", "approved": "Знакомство", "uncertain": "Проверить знакомство",
@@ -19,22 +22,40 @@ STAGES = {"pending": "Приглашение", "approved": "Знакомство
 
 
 class Admin(Dashboard):
-    def __init__(self, ui, runtime, publisher):
+    def __init__(self, ui, runtime, publisher, shared=None):
         self.ui = ui
         self.runtime = runtime
         self.publisher = publisher
+        self.inputs = {}
+        self.team = None
+        if shared:
+            self.service = shared
+            return
         try:
             self.service = Service(ui, runtime)
             self.service.publisher = publisher
+            self.team = Team(self)
         except (OSError, ValueError, sqlite3.Error) as exc:
             logging.getLogger(__name__).error("Учёт недоступен: %s", type(exc).__name__)
             self.service = None
             if runtime:
                 runtime.admin_unavailable = True
-        self.inputs = {}
+
+    @property
+    def chief(self):
+        return self.ui.owner == config.OWNER_TELEGRAM_ID
+
+    def can(self, key, chat=None):
+        return allowed(self.ui.bot, self.ui.owner, key, chat)
+
+    def visible(self, room):
+        if self.chief:
+            return True
+        grant = self.service.directory.get(self.ui.owner)
+        return bool(grant and room.stage == "active" and grant.role_at(room.chat))
 
     def rooms(self):
-        return [r for r in self.runtime.rooms.values() if r.stage != "left"]
+        return [r for r in self.runtime.rooms.values() if r.stage != "left" and self.visible(r)]
 
     async def status(self):
         book = self.publisher.book if self.publisher else None
@@ -42,14 +63,14 @@ class Admin(Dashboard):
 
     def lookup(self, invite):
         room = self.runtime.room_for(invite)
-        if not room or room.stage == "left":
+        if not room or room.stage == "left" or not self.visible(room):
             raise Unavailable("Приглашение больше не действует.")
         return room
 
     async def list_rooms(self, modes=False):
         entries = []
         for room in self.rooms():
-            if modes and room.stage != "active":
+            if modes and (room.stage != "active" or not self.can("mode", room.chat)):
                 continue
             stage = STAGES.get(room.stage, MODES[room.presence])
             entries.append((f"{room.title[:30]} · {room.chat} · {stage}", self.card, room.invite))
@@ -66,23 +87,30 @@ class Admin(Dashboard):
         text = [f"«{room.title}» · {room.chat} · {MODES[room.presence]}",
                 "Лиза · " + ("администратор" if room.admin else "участник"),
                 "Твоё участие " + ("подтверждено" if member else "не подтверждено · без истории и Reply")]
-        if self.service:
-            text.append(Report(self.service.book, *span(self.service.book.now())).card(room))
+        if self.service and self.can("stats"):
+            grant = profile(self.ui.bot, self.ui.owner)
+            if self.chief or grant:
+                text.append(Report(self.service.book, *span(self.service.book.now()), grant=grant).card(room))
         if room.last_failure:
             text.append("Последний сбой · " + room.last_failure["reason"])
         actions = []
         if room.available:
-            actions.append(("Отправить сообщение", self.publisher.begin, invite))
+            if (self.can("generate", room.chat)
+                    and (self.can("publish", room.chat) or self.can("submit", room.chat))):
+                actions.append(("Отправить сообщение", self.publisher.begin, invite))
         else:
             text.append("Приём сообщений и публикации остановлены.")
         actions.extend((title, self.mode, invite, room.revision, mode)
-                       for mode, title in MODES.items() if mode != room.presence)
-        await self.panel("\n".join(text), *actions, ("Покинуть беседу", self.confirm_leave, invite, room.revision),
-                           ("Назад", self.home))
+                       for mode, title in MODES.items() if mode != room.presence and self.can("mode", room.chat))
+        if self.chief:
+            actions.append(("Покинуть беседу", self.confirm_leave, invite, room.revision))
+        await self.panel("\n".join(text), *actions, ("Назад", self.home))
 
     async def mode(self, invite, revision, mode):
         room = self.lookup(invite)
         async with self.runtime.locks[room.chat]:
+            if not self.can("mode", room.chat):
+                raise Unavailable("Нет права менять режим.")
             if self.lookup(invite).stage == "active" and room.revision == revision:
                 self.runtime.interrupt(room, automatic_only=mode != "paused")
                 room.change_presence(mode, self.runtime.now())
@@ -94,6 +122,7 @@ class Admin(Dashboard):
         await self.card(invite)
 
     async def confirm_leave(self, invite, revision):
+        self.require_owner()
         room = self.lookup(invite)
         if room.stage != "active" or room.revision != revision:
             return await self.card(invite)
@@ -101,6 +130,7 @@ class Admin(Dashboard):
                            ("Выйти", self.leave, invite, revision), ("Отмена", self.card, invite))
 
     async def leave(self, invite, revision):
+        self.require_owner()
         room = self.lookup(invite)
         async with self.runtime.locks[room.chat]:
             if self.lookup(invite).stage != "active" or room.revision != revision:
@@ -117,10 +147,16 @@ class Admin(Dashboard):
         await self.ui.post("Запрошен выход из беседы.", ("Беседы", self.list_rooms))
 
     async def queue(self):
-        entries = self.publisher.pending()
+        entries = self.publisher.pending() if self.publisher else []
+        if not self.chief:
+            return await self.ui.listing("Требуют решения" if entries else "Ожидающих решений нет.", entries,
+                                         footer=[("Назад", self.home)])
+        if self.team:
+            entries += [(f"Назначение · {g.name}", self.team.pending, key)
+                        for key, g in self.team.directory.pending().items() if g.uid]
         if self.service and self.service.uncertain():
             entries.append(("⚠️ Служебные доставки", self.inspect))
-        for room in self.rooms():
+        for room in self.rooms() if self.runtime else []:
             if room.stage in {"pending", "uncertain"}:
                 label = STAGES[room.stage]
                 entries.append((f"{label} · {room.title[:32]} · {room.chat}", self.remind, room.invite, room.attempt))
@@ -130,6 +166,7 @@ class Admin(Dashboard):
                               footer=[("Назад", self.home)])
 
     async def remind(self, invite, nonce):
+        self.require_owner()
         room = self.lookup(invite)
         async with self.runtime.locks[room.chat]:
             self.lookup(invite)

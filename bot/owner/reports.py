@@ -92,7 +92,9 @@ def update_marks(book, room, event, seq):
 
 
 class Report:
-    def __init__(self, book, start, end, scope=0):
+    def __init__(self, book, start, end, scope=0, *, grant=None):
+        self.show_dm = not grant or grant.allows("dm")
+        self.show_behavior = not grant or grant.allows("behavior")
         self.scope = scope
         self.start = start
         self.end = end
@@ -116,6 +118,8 @@ class Report:
                 (start, end),
             ):
                 kind, chat, stamp = row["kind"], row["chat"], row["at"]
+                if grant and ((not chat and not self.show_dm) or (row["own"] == 1 and not grant.allows("own"))):
+                    continue
                 if kind == "visibility":
                     if stamp >= start and not json.loads(row["data"])["available"]:
                         self.gaps[chat].append((stamp, row["rowid"]))
@@ -168,24 +172,26 @@ class Report:
         limited = sum(not r.admin or not r.available for r in self.rooms)
         lines = [
             f"🌍 Уникальных собеседников · {len(self.reached)}",
-            f"👤 В личке · {len(self.dm)}   👥 В группах · {len(self.group)}",
+            (f"👤 В личке · {len(self.dm)}   " if self.show_dm else "") + f"👥 В группах · {len(self.group)}",
             f"💬 Писали участники · {len(self.active)} из {total} бесед",
             f"🍎 Ответили Лизе · {len(self.addressed)} из {total} бесед",
         ]
         if limited:
             lines.append(f"🔒 Общая переписка недоступна · {limited}")
-        lines += [
-            f"🌱 Новых собеседников · {len(self.new)}   Вернулись · {len(self.reached - self.new)}",
-            f"✉️ Впервые в личке · {len(self.fresh)}   Из групп · {self.moved}",
-        ]
+        lines.append(f"🌱 Новых собеседников · {len(self.new)}   Вернулись · {len(self.reached - self.new)}")
+        if self.show_dm:
+            lines.append(f"✉️ Впервые в личке · {len(self.fresh)}   Из групп · {self.moved}")
+            if not short:
+                lines += [
+                    f"↩️ Вернулись в личку · {len(self.dm - self.fresh)}",
+                    f"👋 Первых /start · {self.events['start']}",
+                    f"📝 Личных сообщений · {self.events['message']}",
+                    f"🪨 /pebble · {self.events['pebble']}   Вариантов · {self.events['variant']}",
+                    "📋 Личные команды · " + counts(self.commands),
+                ]
         if not short:
             lines += [
-                f"↩️ Вернулись в личку · {len(self.dm - self.fresh)}",
-                f"👋 Первых /start · {self.events['start']}",
-                f"📝 Личных сообщений · {self.events['message']}",
                 f"💬 В группах · {self.events['talk'] + self.events['direct']}   Ответов Лизе · {self.events['direct']}",
-                f"🪨 /pebble · {self.events['pebble']}   Вариантов · {self.events['variant']}",
-                "📋 Личные команды · " + counts(self.commands),
                 f"📮 Черновиков /send · {self.events['draft']}   Согласованных публикаций · "
                 f"{len({s['publication'] for s in self.sent if s.get('publication')})}",
             ]
@@ -199,10 +205,13 @@ class Report:
         share = (
             ratio(direct, users) if available else f"{direct} · общая переписка видна не полностью"
         )
-        return (
+        summary = (
             f"💬 Сегодня · без владельца\nПисали · {users}   Сообщений · {len(rows)}\n"
-            f"Ответили Лизе · {share}\n🍎 Реплик Лизы · {sum(s['chat'] == room.chat for s in self.sent)}"
+            f"Ответили Лизе · {share}"
         )
+        if self.show_behavior:
+            summary += f"\n🍎 Реплик Лизы · {sum(s['chat'] == room.chat for s in self.sent)}"
+        return summary
 
     def behavior(self, short=False):
         auto = sum(s["command"] in ("sunday", "random", "burst") for s in self.sent)

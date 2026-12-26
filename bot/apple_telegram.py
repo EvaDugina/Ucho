@@ -19,10 +19,17 @@ from . import (
     users,
     vault,
 )
-from .commands import BOT_COMMANDS, LISA_COMMANDS, PUBLIC_COMMANDS
+from .commands import (
+    BOT_COMMANDS,
+    LISA_COMMANDS,
+    PUBLIC_COMMANDS,
+    delegate_commands,
+    update_delegate,
+)
 from .errors import LLMError
 from .handlers import cmd_pebble, cmd_start
 from .middleware import AccessMiddleware
+from .owner.access import profile
 from .owner.ledger import office, safe, track
 from .services import answer_context, apples, dialogue_memory, session_messages
 from .services.conversation_service import prepare_probe_answer
@@ -31,7 +38,7 @@ from .validation import safe_user_text
 
 router = Router()
 router.message.outer_middleware(AccessMiddleware(public_dialogue=True))
-router.callback_query.outer_middleware(AccessMiddleware())
+router.callback_query.outer_middleware(AccessMiddleware(public_dialogue=True))
 
 
 def _can_manage():
@@ -40,6 +47,23 @@ def _can_manage():
     if active:
         return uid == active.uid and active.owner
     return users.is_allowed(uid)
+
+
+def _command_version(bot, mode):
+    if _can_manage():
+        return "owner"
+    if model_context.experiment.get() or mode == "reaction":
+        return None
+    grant = profile(bot, userctx.current_uid())
+    command = {"free": "liza", "weather": "liza", "poem": "poem", "question": "ask"}.get(mode)
+    if grant and command and grant.allows(command) and not office(bot).book.epoch:
+        return grant.command_versions.get(command, grant.identity)
+    return None
+
+
+def _can_write(bot, mode, saved=None):
+    version = _command_version(bot, mode)
+    return bool(version and (saved is None or version == saved.get("command_version", "owner")))
 
 
 def _button(label, value):
@@ -117,7 +141,10 @@ def _checkpoint(**fields):
 async def _menu(message, mode, old_button, reply):
     if old_button:
         await remove_buttons(message.bot, message.chat.id, old_button)
-    editor = dict(mode=mode, sources=answer_context.current(message.bot.id, mode), initial=True,
+    version = _command_version(message.bot, mode)
+    if not version:
+        return
+    editor = dict(mode=mode, command_version=version, sources=answer_context.current(message.bot.id, mode), initial=True,
                   order=message.message_id, reply=reply)
     prompt = {"free": "Что дать Лизе для записи?", "poem": "Что дать Лизе для стихотворения?",
               "question": "Что дать Лизе для вопроса?"}[mode]
@@ -141,12 +168,14 @@ async def _edit(callback, record):
     editor = record.get("context_editor")
     last = _last_entry()
     if value == "ctx:open":
-        if editor or not last or mid != last[0]:
+        if (editor or not last or mid != last[0]
+                or not _can_write(callback.bot, last[1]["metadata"]["mode"], last[1]["metadata"])):
             return False
         mode = answer_context.group(last[1]["metadata"]["mode"])
-        editor = dict(id=mid, mode=mode, sources=answer_context.selected(record, mode), initial=False)
+        editor = dict(id=mid, mode=mode, sources=answer_context.selected(record, mode), initial=False,
+                      command_version=last[1]["metadata"].get("command_version", "owner"))
         record["context_editor"] = editor
-    elif not _matches(editor, mid, value):
+    elif not _matches(editor, mid, value) or not _can_write(callback.bot, editor["mode"], editor):
         return False
     elif editor["initial"]:
         if record["latest"].get("context_menu") != mid:
@@ -178,6 +207,13 @@ async def _write(bot: Bot, **kwargs):
     if kwargs.get("returning"):
         label = "Возвращение в личку"
     with track(bot, label, _can_manage()):
+        if not _can_manage() and mode != "reaction":
+            if not _can_write(bot, mode):
+                return
+            async with ratelimit.public(uid=userctx.current_uid()):
+                if _can_write(bot, mode):
+                    return await _compose(bot, **kwargs)
+                return
         return await _compose(bot, **kwargs)
 
 
@@ -185,6 +221,7 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
                  snapshot=None, redo=False, reply=None, order=None, recover=False, returning=None):
     uid = userctx.current_uid()
     service = office(bot)
+    version = _command_version(bot, mode)
     manual = bool(chosen)
     current = session.get()
     active = model_context.experiment.get()
@@ -272,13 +309,18 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
     kind = "reaction" if event else "question" if mode == "question" else "miniature"
     if service and service.book.epoch and not _can_manage():
         return
+    if mode != "reaction":
+        if not version or version != _command_version(bot, mode):
+            return
+        if version != "owner":
+            metadata["command_version"] = version
     if returning and not service.away.state(returning[0], "merging", "sending"):
         return
     try:
         sent = await session_messages.send_question(
             bot, uid, q_num=previous["q_num"] if previous else vault.next_q_num(),
             plain=True, text=result["text"], metadata=metadata,
-            reply_markup=variant_buttons(result["mask"], mode) if _can_manage() else None,
+            reply_markup=variant_buttons(result["mask"], mode) if _can_write(bot, mode) else None,
             event_kind=kind, standalone=True,
             reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event) if event else None,
         )
@@ -337,6 +379,8 @@ async def start(message: Message):
         return
 
     async def work():
+        if not model_context.experiment.get() and (grant := profile(message.bot, message.chat.id)):
+            await update_delegate(message.bot, message.chat.id, grant)
         await cmd_start(message, owner=_can_manage())
         request_runtime.check()
         if service := office(message.bot):
@@ -362,7 +406,7 @@ async def start(message: Message):
 
 @router.message(Command(*apples.COMMAND_MODES, "pebble"))
 async def command(message: Message, command: CommandObject):
-    if command.command != "pebble" and not _can_manage():
+    if command.command != "pebble" and not _can_write(message.bot, apples.COMMAND_MODES[command.command]):
         return
     if command.args:
         await message.answer("Отправь команду отдельно, без дополнительного текста.")
@@ -392,7 +436,7 @@ async def command(message: Message, command: CommandObject):
 
 @router.callback_query(F.data.startswith("ctx:"))
 async def select_context(callback: CallbackQuery):
-    if not _can_manage() or not isinstance(callback.message, Message):
+    if not isinstance(callback.message, Message):
         return
     active = model_context.experiment.get()
     retry = bool(active and active.is_retry)
@@ -415,7 +459,7 @@ async def select_context(callback: CallbackQuery):
             target.update(mode=active.turn["answerContext"]["mode"], order=record["latest"]["entry"]["order"])
             return True
         editor = record.get("context_editor")
-        if (not _matches(editor, mid, callback.data) or not editor["initial"]
+        if (not _matches(editor, mid, callback.data) or not _can_write(callback.bot, editor["mode"], editor) or not editor["initial"]
                 or record["latest"].get("context_menu") != mid):
             return False
         record.setdefault("sources", {})[editor["mode"]] = editor["sources"]
@@ -457,6 +501,8 @@ async def restore_entry(bot: Bot):
 async def unknown(message: Message):
     menu = LISA_COMMANDS if model_context.experiment.get() else BOT_COMMANDS
     commands = menu if _can_manage() else PUBLIC_COMMANDS
+    if not model_context.experiment.get() and not _can_manage():
+        commands = delegate_commands(profile(message.bot, message.chat.id))
     await message.answer("Доступны " + ", ".join(f"/{item.command}" for item in commands) + ".")
 
 
@@ -488,7 +534,7 @@ async def react(message: Message):
             )
             service.away.collect_private(message)
             return {"maintenance": True}
-        if _can_manage():
+        if _can_write(message.bot, "question"):
             # Сохраняем связь в том же событии, что и ответ. Даже при отмене
             # генерации следующий текст уже не займёт место этого ответа.
             original = message.reply_to_message
@@ -533,8 +579,6 @@ async def react(message: Message):
 
 @router.callback_query(F.data.in_(apples.VARIANTS))
 async def another(callback: CallbackQuery):
-    if not _can_manage():
-        return
     await callback.answer()
     await _variant(callback)
 
@@ -548,7 +592,8 @@ async def _variant(callback, *, redo=False):
         if record.get("context_editor") and not (active and active.is_retry):
             return False
         last = _last_entry()
-        return (last and isinstance(callback.message, Message) and last[0] == callback.message.message_id
+        return (last and _can_write(callback.bot, last[1]["metadata"]["mode"], last[1]["metadata"])
+                and isinstance(callback.message, Message) and last[0] == callback.message.message_id
                 and ((redo and record.get("context_offer") == last[0])
                      or (not redo and callback.data in apples.active_edition().variants))
                 and (last[1]["metadata"]["mode"] != "poem" or redo or callback.data == apples.ANOTHER

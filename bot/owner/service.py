@@ -12,7 +12,9 @@ from datetime import timedelta
 
 from .. import userctx
 from ..groups.state import sunday
+from .access import Directory, profiles
 from .ledger import Ledger, encode, enqueue, get, local, notice, put, safe, span
+from .ui import Panels
 
 log = logging.getLogger(__name__)
 ALERTS = {
@@ -34,6 +36,7 @@ class Service:
         self.bot = ui.bot
         self.publisher = None
         self.book = Ledger(ui.bot.id, runtime, runtime.clock if runtime else time.time)
+        self.directory = Directory(self.book)
         self.step = ContextVar("model_step", default="generation")
         self.attempt = ContextVar("model_attempt", default=None)
         self.copying = False
@@ -50,6 +53,11 @@ class Service:
         self.away = Maintenance(self)
         safe(self.book.recover_groups)
         safe(self.away.recover)
+
+    def changed(self, uid):
+        if self.publisher:
+            self.publisher.restrict(uid)
+        self.invalidate_session(uid)
 
     def uncertain(self):
         with self.book.db() as db:
@@ -117,46 +125,50 @@ class Service:
         now = self.book.now()
         stamp = local(now)
         with self.book.db() as db:
-            hour, minute = map(int, get(db, "time", "09:00").split(":"))
-            due = stamp.replace(hour=hour, minute=minute, second=0, microsecond=0)
-            if due > stamp:
-                due -= timedelta(days=1)
-            for weekly, topic in [(False, "daily"), (True, "weekly")]:
-                delivery = due - timedelta(days=due.weekday() if weekly else 0)
-                day = delivery.date()
-                if self.book.start >= span(now, (day, day))[0]:
-                    continue
-                if not get(db, "alert:" + topic, True):
-                    continue
-                period = (day - timedelta(days=7 if weekly else 1), day - timedelta(days=1))
-                key = f"{topic}:{day}"
-                if not get(db, key):
-                    put(db, key, True)
-                    pack = f"digest:{due.date()}"
-                    enqueue(db, pack, "digest")
-                    db.execute(
-                        "UPDATE queue SET data=json_set(data,?,json(?)) WHERE key=? AND state='waiting'",
-                        ("$." + topic, encode(span(now, period)), pack),
-                    )
+            for grant in [None, *profiles(db)]:
+                clock = grant.time if grant else get(db, "time", "09:00")
+                hour, minute = map(int, clock.split(":"))
+                due = stamp.replace(hour=hour, minute=minute, second=0, microsecond=0)
+                if due > stamp:
+                    due -= timedelta(days=1)
+                for weekly, topic in [(False, "daily"), (True, "weekly")]:
+                    delivery = due - timedelta(days=due.weekday() if weekly else 0)
+                    day = delivery.date()
+                    if self.book.start >= span(now, (day, day))[0]:
+                        continue
+                    if not (grant.subscribed(topic) if grant else get(db, "alert:" + topic, True)):
+                        continue
+                    prefix = f"to:{grant.identity}:" if grant else ""
+                    key = f"{prefix}{topic}:{day}"
+                    if not get(db, key):
+                        put(db, key, True)
+                        period = (day - timedelta(days=7 if weekly else 1), day - timedelta(days=1))
+                        pack = f"{prefix}digest:{due.date()}"
+                        extra = dict(recipient=grant.uid, identity=grant.identity) if grant else {}
+                        enqueue(db, pack, "digest", **extra)
+                        db.execute(
+                            "UPDATE queue SET data=json_set(data,?,json(?)) WHERE key=? AND state='waiting'",
+                            ("$." + topic, encode(span(now, period)), pack),
+                        )
 
-    def digest(self, data):
+    def digest(self, data, grant=None):
         from .economy import amounts, costs
         from .reports import Report
 
         lines = []
         for topic, (start, end) in data.items():
-            report = Report(self.book, start, end)
-            rows = costs(self.book, start, end)
-            lines.extend(
-                [
-                    f"📊 {ALERTS[topic]} · {local(start):%d.%m} — {local(end - 1):%d.%m}",
-                    report.audience(True),
-                    report.behavior(True),
-                    report.feedback(),
-                    "💰 Все расходы · " + amounts(rows),
-                    f"⚠️ Неудачных попыток модели · {sum(r['status'] in ('failed', 'malformed') for r in rows)}",
-                ]
-            )
+            report = Report(self.book, start, end, grant=grant)
+            lines.append(f"📊 {ALERTS[topic]} · {local(start):%d.%m} — {local(end - 1):%d.%m}")
+            if not grant or grant.allows("stats"):
+                lines.append(report.audience(True))
+            if not grant or grant.allows("behavior"):
+                lines.extend([report.behavior(True), report.feedback()])
+            if not grant or grant.allows("money"):
+                rows = costs(self.book, start, end)
+                lines.extend(["💰 Все расходы · " + amounts(rows),
+                              f"⚠️ Неудачных попыток модели · {sum(r['status'] in ('failed', 'malformed') for r in rows)}"])
+        if grant:
+            return "\n\n".join(lines)
         count = len(self.uncertain())
         if self.publisher:
             count += len(self.publisher.pending())
@@ -220,11 +232,27 @@ class Service:
         data = json.loads(row["data"])
         try:
             if kind in {"alert", "digest"}:
-                with userctx.user_scope(self.ui.owner):
-                    text = self.alert(data) if kind == "alert" else self.digest(data)
+                recipient = data.pop("recipient", self.ui.owner)
+                identity = data.pop("identity", None)
+                grant = None
+                ui = self.ui
+                if recipient != self.ui.owner:
+                    grant = self.directory.get(recipient)
+                    if not grant or grant.identity != identity:
+                        return self.book.status(key, "skipped")
+                    if kind == "alert":
+                        if not grant.subscribed(data["topic"], data.get("chat")):
+                            return self.book.status(key, "skipped")
+                    else:
+                        data = {k: v for k, v in data.items() if grant.subscribed(k)}
+                        if not data:
+                            return self.book.status(key, "skipped")
+                    ui = Panels(self.bot, self.ui.store, recipient)
+                with userctx.user_scope(recipient):
+                    text = self.alert(data) if kind == "alert" else self.digest(data, grant)
                     if not self.away.state(key, "preparing", "sending"):
                         return
-                    mid = await self.ui.post(text, formatted=True)
+                    mid = await ui.post(text, formatted=True)
                     self.book.status(key, "done", mid)
             elif kind == "stub":
                 await self.away.send_stub(key, data)

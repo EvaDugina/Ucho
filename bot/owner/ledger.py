@@ -14,11 +14,12 @@ from datetime import datetime, timedelta
 from .. import config, userctx
 from ..atomic import atomic_write_text
 from ..groups.state import MOSCOW
+from . import access
 
 log = logging.getLogger(__name__)
 operation = ContextVar("admin_operation", default=None)
 
-SCHEMA = """
+SCHEMA = access.SCHEMA + """
 CREATE TABLE IF NOT EXISTS settings(name TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS events(
  key TEXT PRIMARY KEY, at INTEGER, kind TEXT, actor TEXT, chat INTEGER, own INTEGER, data TEXT);
@@ -67,6 +68,13 @@ def enqueue(db, key, kind, **data):
 def notice(db, key, topic, **data):
     if get(db, "alert:" + topic, True):
         enqueue(db, key, "alert", topic=topic, **data)
+    for grant in access.profiles(db):
+        name = topic
+        if topic == "new" and data.get("private") and not grant.subscribed("new"):
+            name = "private"
+        if grant.subscribed(name, data.get("chat")):
+            enqueue(db, f"to:{grant.uid}:{key}", "alert", topic=name, recipient=grant.uid,
+                    identity=grant.identity, **data)
 
 
 def local(stamp):
@@ -239,10 +247,9 @@ class Ledger:
                     (*refs, key),
                 ).fetchone()
                 if not prior[2]:
-                    if not chat and not get(db, "alert:new", True):
-                        notice(db, "dm:" + key, "private", first=True)
-                    else:
-                        notice(db, "new:" + key, "new", private=not chat)
+                    if not chat and not get(db, "alert:new", True) and get(db, "alert:private", True):
+                        enqueue(db, "dm:" + key, "alert", topic="private", first=True)
+                    notice(db, "new:" + key, "new", private=not chat, first=True)
                 elif not chat and not prior[1]:
                     notice(db, "dm:" + key, "private", first=prior[0] > at)
             return True
@@ -273,7 +280,7 @@ class Ledger:
                 int(row["uid"] == config.OWNER_TELEGRAM_ID)
                 if incoming
                 else 1
-                if row.get("own") or kind == "publication"
+                if row.get("own", kind == "publication")
                 else 2
             ),
             ids=row["ids"],
@@ -333,6 +340,10 @@ def forget(db, chat, tag):
         "OR key IN (SELECT 'dm:'||key FROM events WHERE actor=?)",
         (tag, tag),
     )
+    db.execute("""DELETE FROM queue WHERE kind='alert' AND EXISTS
+               (SELECT 1 FROM events WHERE actor=? AND
+                (queue.key='to:'||json_extract(queue.data,'$.recipient')||':new:'||events.key OR
+                 queue.key='to:'||json_extract(queue.data,'$.recipient')||':dm:'||events.key))""", (tag,))
     db.execute("DELETE FROM events WHERE actor=? AND chat=?", (tag, chat))
     db.execute("DELETE FROM marks WHERE actor=? AND chat=?", (tag, chat))
     db.execute("DELETE FROM queue WHERE json_extract(data,'$.actor')=?", (tag,))

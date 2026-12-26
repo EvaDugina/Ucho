@@ -24,17 +24,27 @@ def headings(text):
 
 
 class Panels:
-    def __init__(self, bot, store):
+    def __init__(self, bot, store, uid=None):
         self.bot = bot
         self.store = store
         self.screens = OrderedDict()
-        self.owner = config.OWNER_TELEGRAM_ID
+        self.owner = uid or config.OWNER_TELEGRAM_ID
+        self.version = None
+
+    def valid(self):
+        if self.version is None:
+            return True
+        from .access import profile
+        grant = profile(self.bot, self.owner)
+        return bool(grant and grant.version == self.version)
 
     async def post(self, text, *actions, poem=False, reply=False, widths=(1,), parent=None, replace=None,
-                   formatted=False):
+                   formatted=False, markup=None):
+        if not self.valid():
+            return None
         key = token()
         # В личке у запроса правки нет ни упоминания, ни исходного сообщения владельца для selective.
-        keyboard = ForceReply() if reply else None
+        keyboard = ForceReply() if reply else markup
         if actions:
             builder = InlineKeyboardBuilder()
             for i, action in enumerate(actions):
@@ -53,6 +63,8 @@ class Panels:
                 self._remember(key, replace, actions)
                 return replace
         for i, part in enumerate(parts):
+            if not self.valid():
+                return None
             sent = await self.bot.send_message(self.owner, part, parse_mode=None,
                                                reply_parameters=ReplyParameters(
                                                    message_id=parent, allow_sending_without_reply=True

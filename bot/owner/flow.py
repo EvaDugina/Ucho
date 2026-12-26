@@ -8,18 +8,21 @@ from .. import session_log, telegram_ids
 from ..groups.state import MOSCOW
 from ..services import apples
 from . import compose, delivery, health, preferences
+from .access import profile
 from .compose import AUDIENCES, COMMANDS, Unavailable
 from .ledger import safe, track
 from .preferences import PERIODS, SURROUNDINGS, SWITCHES
 from .publications import (
     LIMIT,
     PUBLISHING,
+    REVIEW,
     Publications,
     destination,
     eligible,
     publishable,
     recipient,
 )
+from .review import Review
 
 
 def original(bot_id, mid):
@@ -37,13 +40,12 @@ def original(bot_id, mid):
     raise Unavailable("Выбери полностью доставленную реплику Лизы из этой личной переписки.")
 
 
-class Publisher:
-    def __init__(self, ui, runtime):
+class Publisher(Review):
+    def __init__(self, ui, runtime, shared=None):
         self.ui = ui
         self.runtime = runtime
-        self.book = Publications(runtime.store)
-        delivery.recover(runtime, self.book)
-        self.busy = set()
+        self.book = shared or Publications(runtime.store)
+        self.busy = self.book.busy
         self.edits = {}
 
     def button(self, item, title, action, arg=None):
@@ -52,30 +54,63 @@ class Publisher:
     def pending(self):
         entries = []
         for item in list(self.book.items.values()):
-            if item.id in self.busy or not self.book.current(item):
+            if item.id in self.busy or not self.book.current(item) or not self.visible(item):
                 continue
             title = "Проверить доставку" if item.stage == PUBLISHING else "Вернуться к черновику"
+            if item.stage == REVIEW:
+                title = "📩 На согласовании"
             where = f"{len(item.recipients)} бесед" if item.everyone else destination(item.recipients[0])
-            entries.append(self.button(item, f"{title} · {delivery.identity(item)} · {where}", "open"))
+            label = f"{title} · {delivery.identity(item)} · {where}"
+            entries.append(self.button(item, label, "open"))
         return entries
 
+    def targets(self, mid, *, invite=None, review=False, listing=False):
+        grant = profile(self.ui.bot, self.ui.owner)
+        result = []
+        for r in self.runtime.rooms.values():
+            if not r.available or (invite and r.invite != invite):
+                continue
+            if self.chief:
+                result.append(r)
+                continue
+            if not grant or (mid is None and not grant.allows("generate", r.chat)):
+                continue
+            if listing or invite:
+                ok = grant.allows("publish", r.chat) or grant.allows("submit", r.chat)
+            else:
+                ok = grant.allows("submit" if review else "broadcast", r.chat)
+            if ok:
+                result.append(r)
+        return result
+
     async def start(self, mid=None):
+        if not self.chief and self.runtime.paused():
+            raise Unavailable("Идёт обслуживание. Открой /send после возвращения Лизы.")
         if mid is not None:
             original(self.ui.bot.id, mid)
-        rooms = [r for r in self.runtime.rooms.values() if r.available]
-        if not rooms:
-            raise Unavailable("Нет доступных бесед. Проверь приглашения и режимы в /admin.")
-        entries = [("Во все беседы", self.begin, None, mid)]
+        rooms = self.targets(mid, listing=True)
+        entries = []
+        if self.targets(mid):
+            entries.append(("Во все беседы" if self.chief else "Рассылка самостоятельно", self.begin, None, mid))
+        if not self.chief and self.targets(mid, review=True):
+            entries.append(("Рассылка на согласование", self.begin, None, mid, True))
         entries.extend((destination(recipient(room)), self.begin, room.invite, mid) for room in rooms)
+        if not entries:
+            raise Unavailable("Нет доступных бесед. Проверь приглашения и режимы в /admin.")
         await self.ui.listing("Куда отправить готовый ответ?" if mid else "Где опубликовать новую реплику?",
                               entries, footer=[("Отмена", self.ui.post, "Публикация отменена.")])
 
-    async def begin(self, invite, mid=None):
-        rooms = [r for r in self.runtime.rooms.values() if r.available and (not invite or r.invite == invite)]
+    async def begin(self, invite, mid=None, review=False):
+        if not self.chief and self.runtime.paused():
+            raise Unavailable("Идёт обслуживание. Открой /send после возвращения Лизы.")
+        rooms = self.targets(mid, invite=invite, review=review)
         if not rooms:
             raise Unavailable("Беседа недоступна. Начни заново через /send.")
         event = original(self.ui.bot.id, mid) if mid is not None else None
-        item = self.book.create(rooms, everyone=invite is None)
+        grant = profile(self.ui.bot, self.ui.owner)
+        if not self.chief and not grant:
+            raise Unavailable("Не удалось проверить права.")
+        item = self.book.create(rooms, everyone=invite is None, grant=grant, via_review=review)
         if event:
             item.source = event["event_id"]
             item.text = event["text"]
@@ -93,6 +128,8 @@ class Publisher:
             return "Во все беседы · один текст без истории групп."
         room = compose.group(self.runtime, item)
         # Восстановление членства не должно молча добавлять скрытые источники.
+        if not self.has(item, "generate"):
+            raise Unavailable("Нет права на работу с перепиской.")
         if not refresh and not item.history_allowed:
             return "Публикация без истории. Чтобы проверить доступ, обнови выбор."
         if not await compose.participates(self.runtime, room, item.owner):
@@ -107,7 +144,7 @@ class Publisher:
             item.period = "day"
         was_allowed = item.history_allowed
         hint = await self.history_access(item, refresh=not update)
-        if not self.book.current(item):
+        if not self.book.current(item) or not self.has(item, "generate"):
             raise Unavailable("Черновик недоступен.")
         item.history_allowed = not hint
         room = compose.group(self.runtime, item) if item.history_allowed else None
@@ -170,7 +207,7 @@ class Publisher:
     async def freeze(self, item):
         if item.frozen:
             return
-        rooms = list(self.runtime.rooms.values()) if item.everyone else [compose.group(self.runtime, item)]
+        rooms = self.targets(item.source or None, review=item.via_review) if item.everyone else [compose.group(self.runtime, item)]
         targets = []
         for room in rooms:
             async with self.runtime.locks[room.chat]:
@@ -190,6 +227,8 @@ class Publisher:
         self.book.save(item)
 
     async def view(self, item):
+        if item.stage == REVIEW:
+            return await self.review_card(item)
         if item.stage == PUBLISHING:
             await self.report(item)
             return
@@ -216,11 +255,15 @@ class Publisher:
             await self.ui.post("Лиза не нашла подходящей реплики." if item.declined
                                else "Черновик ещё не готов.", *actions, self.button(item, "Отмена", "cancel"))
             return
+        if item.identity and item.refs:
+            item.captured = True
         header = [f"Предпросмотр · {delivery.identity(item)} · версия {item.version}"]
+        if item.comment:
+            header.append("↩️ Замечания владельца · " + item.comment)
         active = 0
         for target in item.recipients:
             room = self.runtime.rooms.get(target["chat"])
-            available = eligible(self.runtime.store, room, target)
+            available = not target.get("revoked") and eligible(self.runtime.store, room, target)
             active += int(bool(available))
             header.append("• " + destination(target) + ("" if available else " · пропуск"))
         if not active:
@@ -247,16 +290,23 @@ class Publisher:
             header.append("Настроение · " + (name[0] if name else item.mask))
         label = f"Отправить во все ({active})" if item.everyone else "Отправить · " + destination(item.recipients[0])
         label += f" · №{item.id[:6]} v{item.version}"
-        actions = [self.button(item, label, "send")]
-        if item.edit:
+        actions = []
+        if not item.via_review and self.has(item, item.permission):
+            actions.append(self.button(item, label, "send"))
+        if not self.chief and (not item.everyone or item.via_review) and self.has(item, "submit"):
+            actions.append(self.button(item, "📩 На согласование", "submit"))
+        if item.edit and self.has(item, "edit") and self.has(item, "generate"):
             header.append("Последняя правка не применена. Показана предыдущая версия.")
             actions.append(self.button(item, "Повторить правку", "repeat_edit"))
-        if not item.source:
+        if not item.source and self.has(item, "generate"):
             actions.append(self.button(item, apples.ANOTHER_LABEL, "masks"))
             if item.parent:
                 actions.append(self.button(item, "Выбрать заново", "choose"))
-        actions.extend([self.button(item, "Сказать, что изменить", "ask_edit"),
-                        self.button(item, "Править текст", "ask_replace"), self.button(item, "Отмена", "cancel")])
+        if self.has(item, "edit"):
+            if self.has(item, "generate"):
+                actions.append(self.button(item, "Сказать, что изменить", "ask_edit"))
+            actions.append(self.button(item, "Править текст", "ask_replace"))
+        actions.append(self.button(item, "Отмена", "cancel"))
         mid = await self.ui.post("\n".join(header))
         if self.book.current(item):
             # Даже при двух одновременных генерациях текст связан со своим заголовком.
@@ -277,8 +327,10 @@ class Publisher:
                            parent=item.preview_mid if publishable(item.text) else None)
 
     async def too_long(self, item, size):
-        actions = [self.button(item, "Править текст", "ask_replace")]
-        if not item.source:
+        actions = []
+        if self.has(item, "edit"):
+            actions.append(self.button(item, "Править текст", "ask_replace"))
+        if not item.source and self.has(item, "generate"):
             actions.append(self.button(item, apples.ANOTHER_LABEL, "masks"))
         if publishable(item.text):
             actions.append(self.button(item, "Вернуться к предпросмотру", "open"))
@@ -299,7 +351,9 @@ class Publisher:
                 actions.append(self.button(item, "Проверить · " + destination(target), "resolve", i))
         if actions and "unknown" not in statuses:
             actions.append(self.button(item, "Закрыть без повтора", "cancel"))
-        await self.ui.listing(delivery.report(item), actions, parent=item.preview_mid or None)
+        await self.ui.listing(delivery.report(item), actions, parent=item.reviewer_mid or item.preview_mid or None)
+        if item.via_review and self.chief:
+            await self.inform(item, "✅ Согласовано. " + delivery.report(item))
         if not actions:
             health.record(None, publication=item)
             self.book.discard(item)
@@ -308,13 +362,19 @@ class Publisher:
         item = self.book.items.get(pid)
         if not item or item.version != version or not self.book.current(item) or pid in self.busy:
             raise Unavailable("Эта кнопка устарела. Открой «Требуют решения» в /admin.")
+        if item.stage == REVIEW and action == "open" and not self.chief:
+            if item.owner == self.ui.owner and self.visible(item):
+                return await self.status_card(item)
+            raise Unavailable("Заявка недоступна.")
+        self.check_action(item, action)
         self.busy.add(pid)
         try:
             self.edits = {key: value for key, value in self.edits.items() if value[0] != pid}
-            item.version += 1
-            self.book.save(item)
+            if item.stage != REVIEW or action != "open":
+                item.version += 1
+                self.book.save(item)
             title = COMMANDS[item.mode].title if item.mode else "Готовая реплика"
-            with track(self.runtime.bot, "/send · " + title, True):
+            with track(self.runtime.bot, "/send · " + title, self.chief):
                 await self.perform(item, action, arg)
         except Unavailable as exc:
             if not self.book.current(item) or item.stage != "draft":
@@ -328,6 +388,10 @@ class Publisher:
             self.busy.discard(pid)
 
     async def perform(self, item, action, arg=None):
+        if action == "submit":
+            return await self.submit(item)
+        if action in {"return", "reject"}:
+            return await self.decide(item, action, arg)
         if action == "cancel":
             if item.stage == PUBLISHING:
                 delivery.reconcile(self.runtime, self.book, item)
@@ -362,27 +426,34 @@ class Publisher:
             await self.ui.post(f"{destination(target)} · {delivery.identity(item)}. Доставка не подтверждена. "
                                "Повтор может создать дубликат.",
                                *actions, self.button(item, "Пропустить", "skip", arg),
-                               parent=item.preview_mid or None)
+                               parent=item.reviewer_mid or item.preview_mid or None)
             return
         if action in {"send", "retry", "resume", "again", "seen", "skip"}:
             if self.runtime.paused() and action not in {"seen", "skip"}:
                 raise Unavailable("Идёт обслуживание. Публикацию можно продолжить позже.")
             if action == "send":
-                if not publishable(item.text) or not item.frozen or item.stage != "draft":
+                if not publishable(item.text) or not item.frozen or item.stage not in {"draft", REVIEW}:
                     raise Unavailable("Подтверди текущий предпросмотр.")
                 await compose.snapshot(self.runtime, item)
+                if not self.book.current(item) or not self.visible(item):
+                    raise Unavailable("Заявка отозвана.")
+                if item.stage == REVIEW:
+                    item.submitted.clear()
                 item.stage = PUBLISHING
                 self.book.save(item)
             await delivery.deliver(self.runtime, self.book, item, action, arg)
             await self.report(item)
             return
-        if action in {"ask_edit", "ask_replace"}:
+        if action in {"ask_edit", "ask_replace", "ask_return"}:
             prompt = ("Ответь на это сообщение и опиши, что изменить." if action == "ask_edit" else
                       f"Пришли весь новый текст одним ответом до {LIMIT} знаков с пробелами и переносами.")
+            if action == "ask_return":
+                prompt = "Ответь на это сообщение замечаниями для автора."
             mid = await self.ui.post(prompt, reply=True)
             self.edits[mid] = (item.id, item.version, action.removeprefix("ask_"))
             return
         if action == "refresh":
+            item.captured = False
             item.audience = ""
             item.context.clear()
             item.context_ready = False
@@ -398,18 +469,24 @@ class Publisher:
             item.audience = arg
         if action == "replace":
             if not publishable(arg):
+                if item.stage == REVIEW:
+                    await self.ui.post("Замена должна содержать от 1 до 300 знаков.")
+                    return await self.review_card(item)
                 return await self.too_long(item, len(arg))
             item.text = arg
             item.edit = ""
             item.manual_mask = False
             self.book.save(item)
         else:
+            if not self.chief and self.runtime.paused():
+                raise Unavailable("Идёт обслуживание. Продолжи работу после возвращения Лизы.")
             if action != "repeat_edit":
                 item.edit = arg if action == "edit" else ""
             self.book.save(item)
             task = asyncio.create_task(compose.generate(
                 self.runtime, self.book, item, choose=action == "choose",
                 mask=arg if action == "another" else None,
+                **({"reviewer": self.ui.owner} if item.stage == REVIEW else {}),
             ))
             self.book.generations[item.id] = task
             try:
@@ -420,6 +497,8 @@ class Publisher:
                 raise Unavailable("Доступ к переписке изменился. Черновик отменён.") from None
             finally:
                 self.book.generations.pop(item.id, None)
+            if not self.book.current(item):
+                raise Unavailable("Черновик недоступен.")
             item.manual_mask = bool(action == "another" and arg)
             self.book.save(item)
         if self.runtime.admin:
@@ -427,9 +506,9 @@ class Publisher:
             key = f"draft:{item.id}:{item.version}"
             kind = {"another": "variant", "repeat_edit": "edit"}.get(action, action)
             if item.declined:
-                safe(record, key, "decline", own=1)
+                safe(record, key, "decline", own=int(self.chief))
             else:
-                safe(record, key, "draft", own=1)
+                safe(record, key, "draft", own=int(self.chief))
                 if kind in {"variant", "edit", "replace"}:
-                    safe(record, key + ":change", kind, own=1)
+                    safe(record, key + ":change", kind, own=int(self.chief))
         await self.view(item)

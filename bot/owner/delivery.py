@@ -6,10 +6,12 @@ from datetime import datetime
 
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 
+from .. import config
 from ..groups.delivery import tracked_part
 from ..groups.state import MOSCOW
 from ..services.session_messages import split_for_telegram
 from . import compose
+from .access import profile
 from .publications import PUBLISHING, destination, eligible, publishable
 
 log = logging.getLogger(__name__)
@@ -47,7 +49,8 @@ def _record(runtime, item, target, room):
         store.append(room, uid=0, at=target["at"], text=item.text, ids=target["ids"],
                      kind="publication", mask=item.mask, parent=item.parent, thread=item.thread,
                      missing=target["manual"], boundary=target["attempt_seq"], publication=item.id,
-                     mode=item.mode if not item.source else "ready", manual_mask=item.manual_mask)
+                     mode=item.mode if not item.source else "ready", manual_mask=item.manual_mask,
+                     own=item.owner == config.OWNER_TELEGRAM_ID or item.via_review)
         if room.last_mid == target["attempt_mid"] and target["at"] >= room.last_at:
             runtime.interrupt(room, automatic_only=True)
             room.appearance(target["at"])
@@ -55,9 +58,18 @@ def _record(runtime, item, target, room):
     target["status"] = "done"
 
 
+def permitted(runtime, item, target):
+    if target.get("revoked"):
+        return False
+    if not item.identity:
+        return item.owner == config.OWNER_TELEGRAM_ID
+    grant = profile(runtime.bot, item.owner)
+    return bool(grant and grant.identity == item.identity and grant.allows(item.permission, target["chat"]))
+
+
 def can_retry(runtime, item, target):
     room = runtime.rooms.get(target["chat"])
-    return (publishable(item.text) and not position(target) and eligible(runtime.store, room, target)
+    return (permitted(runtime, item, target) and publishable(item.text) and not position(target) and eligible(runtime.store, room, target)
             and room.title == target["title"])
 
 
@@ -78,6 +90,8 @@ def reconcile(runtime, book, item):
             continue
         if position(target):
             _complete(runtime, item, target)
+        elif not permitted(runtime, item, target):
+            target.update(status="skipped", reason="права автора отозваны")
         elif not publishable(item.text):
             target.update(status="skipped", reason="текст не соответствует ограничению длины")
         elif not eligible(runtime.store, runtime.rooms.get(target["chat"]), target):
@@ -120,6 +134,9 @@ async def _one(runtime, book, item, target, action):
         if position(target):
             _complete(runtime, item, target)
             return
+        if not permitted(runtime, item, target):
+            _failure(target, "skipped", "права автора отозваны")
+            return
         if not room or room.invite != target["invite"] or room.stage != "active":
             _failure(target, "skipped", "приглашение больше не действует")
             return
@@ -149,6 +166,9 @@ async def _one(runtime, book, item, target, action):
         if not book.current(item):
             return
 
+        if not permitted(runtime, item, target):
+            _failure(target, "skipped", "права автора отозваны")
+            return
         if runtime.paused():
             return
 

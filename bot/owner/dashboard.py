@@ -11,6 +11,7 @@ from .. import backup, config
 from ..services import apples
 from ..services.session_messages import split_for_telegram
 from . import economy, health
+from .compose import Unavailable
 from .ledger import local, span
 from .reports import SCOPES, Report
 from .service import ALERTS
@@ -33,17 +34,57 @@ def summary(book, period="today"):
 
 
 class Dashboard:
+    def require_owner(self):
+        if not self.chief:
+            raise Unavailable("Только для владельца.")
+
+    def pref(self, name, default):
+        if self.chief:
+            return self.service.book.setting(name, default)
+        g = self.service.directory.get(self.ui.owner)
+        if not g:
+            raise Unavailable("Доступ закрыт.")
+        return g.time if name == "time" else name.removeprefix("alert:") not in g.muted
+
+    async def delegate_home(self):
+        book = self.service.book
+        grant = self.service.directory.get(self.ui.owner)
+        if not grant:
+            return
+        now = local(book.now())
+        lines = [f"🍎 Яблонная · Сегодня, {now:%d.%m.%Y} МСК", f"👤 {grant.name}"]
+        report = Report(book, *span(book.now()), grant=grant)
+        if grant.allows("stats"):
+            lines.append(report.audience(True))
+        if grant.allows("behavior"):
+            lines.append(report.behavior(True))
+        if grant.allows("money"):
+            lines.append(economy.budget(book, book.now()))
+        actions = [(title, self.screen, key) for key, title in TITLES.items() if grant.allows(key)]
+        actions.append(("🔔 Уведомления", self.alerts))
+        if self.runtime:
+            actions.append(("Беседы 💬", self.list_rooms))
+            if any(grant.allows("mode", r.chat) for r in self.rooms()):
+                actions.append(("Режимы присутствия 🎛", self.list_rooms, True))
+            actions.append((f"Требуют решения · {len(self.publisher.pending())}", self.queue))
+        await self.panel("\n\n".join(lines), *actions, ("🔄 Обновить", self.home))
+
     async def panel(self, text, *actions, widths=(2,)):
         return await self.ui.post(text, *actions, formatted=True, widths=widths)
 
     async def home(self):
+        if not self.chief:
+            return await self.delegate_home()
+        if self.team:
+            self.team.screen = self.team.request = None
         if not self.service:
             return await self.panel(
                 "⚠️ Хранилище статистики недоступно. Отправки в беседы приостановлены.",
                 ("🩺 Диагностика", self.status),
             )
         book = self.service.book
-        trouble = len(self.service.uncertain())
+        trouble = len(self.service.uncertain()) + sum(
+            bool(g.uid) for g in self.team.directory.pending().values())
         if self.runtime:
             trouble += len(self.publisher.pending()) + sum(
                 (r.stage in {"pending", "uncertain"}) + len(r.unconfirmed) for r in self.rooms()
@@ -58,7 +99,7 @@ class Dashboard:
             f"👥 Аудитория · без владельца\n{summary(book)}"
         )
         actions = [(title, self.screen, key) for key, title in TITLES.items()]
-        actions.append(("🔔 Уведомления", self.alerts))
+        actions += [("🔔 Уведомления", self.alerts), ("👥 Администраторы", self.team.home)]
         if self.runtime:
             actions += [
                 ("Беседы 💬", self.list_rooms),
@@ -68,7 +109,7 @@ class Dashboard:
         else:
             text += "\n\nРабота с беседами отключена в настройках."
             if trouble:
-                actions.append((f"Требуют решения · {trouble}", self.inspect))
+                actions.append((f"Требуют решения · {trouble}", self.queue))
         await self.panel(
             text,
             *actions,
@@ -79,6 +120,9 @@ class Dashboard:
 
     async def screen(self, section, period="today", scope=0, page=0):
         book = self.service.book
+        if not self.can(section) or (scope != 0 and not self.can("own")):
+            raise Unavailable("Отчёт недоступен.")
+        grant = None if self.chief else self.service.directory.get(self.ui.owner)
         start, end = span(book.now(), period)
         start = max(book.start, start)
         suffix = f"{local(start):%d.%m.%Y} — {local(end - 1):%d.%m.%Y} МСК"
@@ -93,14 +137,14 @@ class Dashboard:
             if section == "money":
                 lines.append(economy.report(book, start, end, scope))
             else:
-                report = Report(book, start, end, scope)
+                report = Report(book, start, end, scope, grant=grant)
                 if section == "stats":
                     lines.append(report.audience())
                 else:
                     lines.extend([report.behavior(), "💬 Отклик в беседах\n" + report.feedback()])
         actions = [
             (("✓ " if k == scope else "") + v, self.screen, section, period, k)
-            for k, v in SCOPES.items()
+            for k, v in SCOPES.items() if k == 0 or self.can("own")
         ]
         actions += [
             ("📅 Период", self.periods, section, period, scope),
@@ -109,9 +153,9 @@ class Dashboard:
         actions += [
             (title, self.screen, key, period, scope)
             for key, title in TITLES.items()
-            if key != section
+            if key != section and self.can(key)
         ]
-        if section == "money":
+        if section == "money" and self.chief:
             actions.append(("⚙️ Тарифы и лимиты", self.finance))
         pages = split_for_telegram("\n\n".join(lines), limit=3200)
         page = min(page, len(pages) - 1)
@@ -168,6 +212,7 @@ class Dashboard:
         )
 
     async def finance(self):
+        self.require_owner()
         book = self.service.book
         unit, day, month = book.setting("limits", ["—", "0", "0"])
         with book.db() as db:
@@ -192,10 +237,13 @@ class Dashboard:
         )
 
     async def levels(self, old):
+        self.require_owner()
         self.service.book.set("levels", [80, 100] if 50 in old else [50, 80, 100])
         await self.finance()
 
     async def prompt(self, kind):
+        if kind != "time":
+            self.require_owner()
         example = {
             "rate": "Модель, единица и цены за миллион входных и выходных токенов через пробел.\n"
             "В начале можно уточнить провайдера AITunnel или OpenRouter, в конце — дату ДД.ММ.ГГГГ. "
@@ -210,10 +258,13 @@ class Dashboard:
     async def save_input(self, kind, value):
         try:
             if kind == "time":
-                self.service.book.set(
-                    "time", datetime.strptime(value.strip(), "%H:%M").strftime("%H:%M")
-                )
+                clock = datetime.strptime(value.strip(), "%H:%M").strftime("%H:%M")
+                if self.chief:
+                    self.service.book.set("time", clock)
+                else:
+                    self.service.directory.preferences(self.ui.owner, clock=clock)
                 return await self.alerts()
+            self.require_owner()
             economy.configure(self.service.book, kind, value)
         except ValueError:
             return await self.prompt(kind)
@@ -221,21 +272,33 @@ class Dashboard:
 
     async def alerts(self, key=None):
         book = self.service.book
-        if key:
-            book.set("alert:" + key, not book.setting("alert:" + key, True))
+        labels = ALERTS
+        if not self.chief:
+            grant = self.service.directory.get(self.ui.owner)
+            if not grant:
+                return
+            grant.muted = []
+            labels = {k: name for k, name in ALERTS.items()
+                      if (k == "rights" and any(grant.allows("rights", c) for c in grant.rooms))
+                      or grant.subscribed(k)}
+        if key and key in labels:
+            if self.chief:
+                book.set("alert:" + key, not book.setting("alert:" + key, True))
+            else:
+                self.service.directory.preferences(self.ui.owner, topic=key)
         actions = [
-            (("✅ " if book.setting("alert:" + k, True) else "▫️ ") + name, self.alerts, k)
-            for k, name in ALERTS.items()
+            (("✅ " if self.pref("alert:" + k, True) else "▫️ ") + name, self.alerts, k)
+            for k, name in labels.items()
         ]
         await self.panel(
             "🔔 Уведомления\nСобытия приходят сразу. Сводки за вчера и по понедельникам за неделю."
-            "\n👥 Новые беседы приходят сразу вместе с заявкой на одобрение.",
-            *actions,
-            ("🕘 " + book.setting("time", "09:00") + " МСК", self.prompt, "time"),
+            + ("\n👥 Новые беседы приходят сразу вместе с заявкой на одобрение." if self.chief else ""),
+            *actions, ("🕘 " + self.pref("time", "09:00") + " МСК", self.prompt, "time"),
             ("Назад", self.home),
         )
 
     async def system(self, info=""):
+        self.require_owner()
         book = self.service.book
         edition = hashlib.sha256(apples.active_edition().model_dump_json().encode()).hexdigest()[
             :12
@@ -278,6 +341,7 @@ class Dashboard:
         )
 
     async def inspect(self):
+        self.require_owner()
         items = self.service.uncertain()
         kinds = {
             "group": "Возвращение в беседу",
@@ -300,6 +364,7 @@ class Dashboard:
         )
 
     async def resolve(self, key):
+        self.require_owner()
         row = next((r for r in self.service.uncertain() if r["key"] == key), None)
         if not row:
             return await self.inspect()
@@ -317,11 +382,13 @@ class Dashboard:
         )
 
     async def retry(self, key):
+        self.require_owner()
         if not self.service.book.epoch:
             self.service.away.state(key, "failed", "waiting")
         await self.inspect()
 
     async def dismiss(self, key):
+        self.require_owner()
         with self.service.book.db() as db:
             db.execute(
                 "UPDATE queue SET state='skipped' WHERE state IN ('unknown','failed') AND key=?",
@@ -330,10 +397,12 @@ class Dashboard:
         await self.inspect()
 
     async def toggle(self, name, enabled):
+        self.require_owner()
         await self.service.toggle(name, enabled)
         await self.system("✅ Режим изменён")
 
     async def copy(self):
+        self.require_owner()
         if self.service.copying:
             return await self.system("Копирование уже запущено.")
         self.service.copying = True

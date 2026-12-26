@@ -15,6 +15,7 @@ from ..groups.state import token
 from ..groups.store import _seal, _write
 
 PUBLISHING = "delivery"
+REVIEW = "review"
 LIMIT = 300
 
 
@@ -59,6 +60,18 @@ class Publication:
     history_count: int = 0
     context_ready: bool = False
     context_mid: int = 0
+    # Ключи всех заявок принадлежат боту владельца, автор у каждой свой.
+    identity: str = ""
+    via_review: bool = False
+    review_id: str = ""
+    submitted: dict = field(default_factory=dict)
+    captured: bool = False
+    reviewer_mid: int = 0
+    comment: str = ""
+
+    @property
+    def permission(self):
+        return "submit" if self.via_review else "broadcast" if self.everyone else "publish"
 
     @property
     def poem(self):
@@ -109,6 +122,7 @@ class Publications:
         self.keys = store.keys / "_publications" / str(self.owner)
         self.items = {}
         self.generations = {}
+        self.busy = set()
         self.unavailable = 0
         self._check_paths()
         for path in self.root.glob("*.bin"):
@@ -123,7 +137,7 @@ class Publications:
                     data.update(context_ready=bool(data.get("context")), period="visit",
                                 history_count=len(data.get("refs", [])))
                 item = Publication(**data)
-                if item.owner != self.owner or item.id != path.stem:
+                if (item.owner != self.owner and not item.identity) or item.id != path.stem:
                     continue
                 # Снимок мог быть сделан ДО реально состоявшейся доставки.
                 pending = key_path.with_suffix(".pending")
@@ -174,8 +188,9 @@ class Publications:
         return (self.items.get(item.id) is item and self.owner == config.OWNER_TELEGRAM_ID
                 and self._key(item.id).is_file())
 
-    def create(self, rooms, everyone=False):
-        item = Publication(self.owner, [recipient(room) for room in rooms], everyone=everyone)
+    def create(self, rooms, everyone=False, grant=None, via_review=False):
+        item = Publication(grant.uid if grant else self.owner, [recipient(room) for room in rooms],
+                           everyone=everyone, identity=grant.identity if grant else "", via_review=via_review)
         self._check_paths()
         _write(self._key(item.id), Fernet.generate_key())
         self.items[item.id] = item

@@ -15,6 +15,7 @@ from ..groups.state import MOSCOW, day_start
 from ..groups.voice import group_edition
 from ..llm_schema import GROUP_SCHEMAS
 from ..services import apples, garden_time, garden_weather
+from .access import profile
 from .publications import LIMIT, eligible
 
 
@@ -240,7 +241,7 @@ async def snapshot(runtime, item):
         return []
     room = group(runtime, item)
     check(runtime, item, room)
-    if not await participates(runtime, room, item.owner):
+    if not item.captured and not await participates(runtime, room, item.owner):
         raise Unavailable("Участие в беседе не подтверждено. Публикация с перепиской недоступна.")
     check(runtime, item, room)
     chosen = {seq for seq, _ in item.refs}
@@ -278,7 +279,22 @@ async def prepare(runtime, item, edition):
     item.context_ready = True
 
 
-async def generate(runtime, book, item, *, choose=False, mask=None):
+async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=None):
+    def require_access():
+        if not book.current(item):
+            raise Unavailable("Черновик устарел.")
+        if not item.identity or reviewer:
+            return
+        if runtime.paused():
+            raise Unavailable("Идёт обслуживание. Продолжи работу после возвращения Лизы.")
+        grant = profile(runtime.bot, item.owner)
+        chats = [t["chat"] for t in item.recipients if not t.get("revoked")]
+        if (not grant or grant.identity != item.identity or not chats
+                or not all(grant.allows("generate", c) and (not item.edit or grant.allows("edit", c))
+                           for c in chats)):
+            raise Unavailable("Права на подготовку текста изменились.")
+
+    require_access()
     edition = group_edition()
     if mask is not None and mask not in edition.moods:
         raise Unavailable("Эта маска больше недоступна. Выбери другую.")
@@ -302,12 +318,15 @@ async def generate(runtime, book, item, *, choose=False, mask=None):
     task = {"question": "lisa_question", "poem": "lisa_poem", "reaction": "lisa_dialogue"}.get(mode, "lisa_entry")
 
     async def call(name, parts, temperature, schema=None):
-        if not book.current(item):
-            raise Unavailable("Черновик устарел.")
+        require_access()
         if item.boundary is not None:
             check(runtime, item, group(runtime, item))
         system = "\n\n".join(parts.values())
-        if rows:
+        if reviewer and "history" in data and not await participates(runtime, group(runtime, item), reviewer):
+            raise Unavailable("Участие изменилось. Повтори правку по карточке.")
+        if not book.current(item):
+            raise Unavailable("Черновик устарел.")
+        if "history" in data:
             system += "\n\n" + HISTORY_FORMAT
         payload = _json(data)
         if len(system.encode()) + len(payload.encode()) > config.GROUP_CONTEXT_BYTES:
@@ -317,17 +336,20 @@ async def generate(runtime, book, item, *, choose=False, mask=None):
             {"role": "user", "content": payload},
         ], temperature, schema=schema)
 
-    async with ratelimit.public(uid=item.owner, chat=None if item.everyone else item.recipients[0]["chat"]):
+    async with ratelimit.public(uid=reviewer or item.owner, chat=None if item.everyone else item.recipients[0]["chat"]):
         rows = await snapshot(runtime, item)
-        if rows:
+        if reviewer and not item.everyone and not await participates(runtime, group(runtime, item), reviewer):
+            for key in item.context:
+                data.pop(key, None)
+        elif rows:
             data["history"] = numbered_history(runtime.store, item.recipients[0]["chat"], rows)
-        if not book.current(item):
-            raise Unavailable("Черновик устарел.")
+        require_access()
         if item.audience == "one":
             if not any(r["uid"] for r in rows):
                 raise Unavailable("Нет доступных реплик для выбора.")
             if choose or not item.parent:
                 index = await choose_message(edition, item.mode, data["history"])
+                require_access()
                 if index is None:
                     item.text = item.mask = ""
                     item.declined = True
@@ -339,7 +361,8 @@ async def generate(runtime, book, item, *, choose=False, mask=None):
                 await snapshot(runtime, item)
             row = selected(item, rows)
             data["reply"] = row["text"]
-            data["reply_number"] = data["history"][rows.index(row)]["number"]
+            if "history" in data:
+                data["reply_number"] = data["history"][rows.index(row)]["number"]
         if mask is None:
             # При правке можно сохранить тон. Для автоматического варианта нужна другая маска.
             exclude = None if item.edit else item.mask
@@ -373,5 +396,8 @@ async def generate(runtime, book, item, *, choose=False, mask=None):
             "Одно короткое сообщение. Не добавляй подпись."
         )
         result = await call(task, sections, temperature, GROUP_SCHEMAS[task])
+        if reviewer and "history" in data and not await participates(runtime, group(runtime, item), reviewer):
+            raise Unavailable("Участие изменилось. Повтори правку по карточке.")
+        require_access()
         item.text, item.mask, item.edit = result["text"], mask, ""
         book.save(item)

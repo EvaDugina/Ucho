@@ -7,15 +7,18 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from .. import config, session_log, userctx
+from .. import config, session_log, userctx, vault
 from ..errors import LLMError, LLMFormatError
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
 from ..services import waiting_messages
+from . import delivery
+from .access import profile
 from .admin import Admin
 from .compose import Unavailable
 from .flow import Publisher
 from .ledger import safe, track
+from .team import person
 from .ui import Panels
 
 log = logging.getLogger(__name__)
@@ -28,31 +31,82 @@ def make_router(bot, runtime):
     ui = Panels(bot, store)
     publisher = Publisher(ui, runtime) if runtime else None
     admin = Admin(ui, runtime, publisher)
+    # Сверять оставшихся получателей можно только после загрузки назначений.
+    if publisher and admin.service:
+        delivery.recover(runtime, publisher.book)
+
+    sessions = {}
+    if admin.service:
+        admin.service.invalidate_session = lambda uid: sessions.pop(uid, None)
+
+    def private(event):
+        user = event.from_user
+        return bool(user and not user.is_bot and is_private_user_chat(event, user.id)
+                    and event.bot.id == bot.id and not (runtime and runtime.replaying))
 
     def authorized(event):
-        user = event.from_user
-        return bool(user and not user.is_bot and user.id == ui.owner == config.OWNER_TELEGRAM_ID
-                    and is_private_user_chat(event, user.id) and event.bot.id == bot.id
-                    and not (runtime and runtime.replaying))
+        if not private(event):
+            return None
+        uid = event.from_user.id
+        if uid == ui.owner == config.OWNER_TELEGRAM_ID:
+            return admin
+        if not admin.service:
+            return None
+        grant = profile(bot, uid)
+        if not grant:
+            return None
+        if uid not in sessions or sessions[uid][0] != grant.version:
+            panel = Panels(bot, store, uid)
+            panel.version = grant.version
+            writer = Publisher(panel, runtime, publisher.book) if publisher else None
+            sessions[uid] = grant.version, Admin(panel, runtime, writer, shared=admin.service)
+        return sessions[uid][1]
 
-    async def run(function, *args, failure="Действие не завершено. Проверь «Требуют решения» в /admin."):
-        with userctx.user_scope(ui.owner):
+    async def run(actor, function, *args, failure="Действие не завершено. Проверь «Требуют решения» в /admin."):
+        panel = actor.ui
+        with userctx.user_scope(panel.owner):
             if userctx.user_root().is_symlink():
                 return
             try:
-                await function(*args)
+                if not userctx.user_root().exists():
+                    vault.ensure_layout()
+                if panel.valid():
+                    await function(*args)
             except Unavailable as exc:
-                await ui.post(str(exc), ("Требуют решения", admin.queue) if runtime else ("Назад", admin.home))
+                await panel.post(str(exc), ("Требуют решения", actor.queue) if runtime else ("Назад", actor.home))
             except LLMError as exc:
                 reason = ("Модель дважды вернула ответ неверного формата." if isinstance(exc, LLMFormatError)
                           else "Не удалось получить ответ модели.")
-                await ui.post(reason + " Черновик можно открыть в /admin.", ("Требуют решения", admin.queue))
+                await panel.post(reason + " Черновик можно открыть в /admin.", ("Требуют решения", actor.queue))
             except Exception as exc:
-                # В исключении транспорта может находиться отправляемый текст.
-                log.warning("owner action failed: %s", type(exc).__name__)
-                await ui.post(failure)
+                log.warning("admin action failed: %s", type(exc).__name__)
+                await panel.post(failure)
 
-    async def waiting(message):
+    @router.message(F.chat.type == "private", F.users_shared)
+    async def selected(message):
+        if private(message) and message.from_user.id == ui.owner and admin.team:
+            store.remember_service(ui.owner, message.message_id)
+            await run(admin, admin.team.shared, message.users_shared)
+
+    @router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@\w+)?\s+adm_"))
+    async def invitation(message):
+        if not admin.team or not message.from_user or message.from_user.is_bot:
+            return
+        uid = message.from_user.id
+        if not is_private_user_chat(message, uid) or uid == ui.owner:
+            return
+        key = message.text.split("adm_", 1)[1].strip()
+        store.remember_service(uid, message.message_id)
+        ok = admin.team.directory.claim(key, uid, person(message.from_user))
+        if runtime and runtime.replaying:
+            return
+        if ok:
+            await run(admin, admin.team.pending, key)
+        await Panels(bot, store, uid).post("Заявка ждёт подтверждения владельца." if ok
+                                           else "Приглашение недоступно или уже использовано.")
+
+    async def waiting(actor, message):
+        ui = actor.ui
         # Отдельная служебная сессия не меняет активный диалог и не отвечает на /ask.
         if store.is_service(ui.owner, message.message_id):
             return
@@ -61,10 +115,12 @@ def make_router(bot, runtime):
                                     text=message.text, message_id=message.message_id)
         store.remember_service(ui.owner, message.message_id)
         try:
-            with track(bot, "/waiting", True):
+            with track(bot, "/waiting", actor.chief):
                 finding = await waiting_messages.generate_finding()
         except LLMError as exc:
             await ui.post(exc.user_message)
+            return
+        if not ui.valid() or (not actor.chief and actor.service.book.epoch):
             return
         text = finding.terminal_text()
         mid = await ui.post(text, poem=True)
@@ -76,57 +132,65 @@ def make_router(bot, runtime):
 
     @router.message(F.chat.type == "private", F.content_type == "text", Command("send", "admin", "waiting"))
     async def command(message: Message, command):
-        if not authorized(message):
+        actor = authorized(message)
+        if not actor:
+            return
+        panel, writer = actor.ui, actor.publisher
+        if command.command == "waiting" and (not actor.can("waiting") or
+                (not actor.chief and actor.service.book.epoch)):
             return
         if command.args:
-            await run(ui.post, "Отправь команду без аргументов.")
+            await run(actor, panel.post, "Отправь команду без аргументов.")
         elif command.command == "admin":
-            await run(admin.home)
+            await run(actor, actor.home)
         elif command.command == "waiting":
-            await run(waiting, message, failure="Не удалось завершить /waiting. Попробуй ещё раз.")
-        elif not publisher:
-            await run(ui.post, "Работа с беседами отключена.")
+            await run(actor, waiting, actor, message, failure="Не удалось завершить /waiting. Попробуй ещё раз.")
+        elif not writer:
+            await run(actor, panel.post, "Работа с беседами отключена.")
         else:
             parent = message.reply_to_message
-            if parent and (parent.chat.id != ui.owner or not parent.from_user or parent.from_user.id != bot.id):
-                await run(ui.post, "Ответь командой /send на сообщение Лизы.")
+            if parent and (parent.chat.id != panel.owner or not parent.from_user or parent.from_user.id != bot.id):
+                await run(actor, panel.post, "Ответь командой /send на сообщение Лизы.")
                 return
-            await run(publisher.start, parent.message_id if parent else None)
+            await run(actor, writer.start, parent.message_id if parent else None)
 
     @router.callback_query(F.data.startswith("own:"))
     async def callback(query: CallbackQuery):
-        if not authorized(query) or not isinstance(query.message, Message):
+        actor = authorized(query)
+        if not actor or not isinstance(query.message, Message):
             if not runtime or not runtime.replaying:
                 await query.answer("Действие недоступно.")
             return
-        action = ui.consume(query)
+        action = actor.ui.consume(query)
         if not action:
             await query.answer("Кнопка устарела. Открой /admin.")
             return
         await query.answer()
-        await run(action[1], *action[2:])
+        await run(actor, action[1], *action[2:])
 
-    def is_edit(message: Message):
+    def expects_input(message: Message):
         parent = message.reply_to_message
-        return bool(publisher and parent and parent.chat.id == ui.owner
-                    and parent.message_id in publisher.edits and authorized(message))
+        if not parent or parent.chat.id != message.chat.id:
+            return False
+        actor = authorized(message)
+        return bool(actor and (parent.message_id in actor.inputs or
+                    (actor.publisher and parent.message_id in actor.publisher.edits)))
 
-    @router.message(is_edit)
+    @router.message(expects_input)
     async def correction(message: Message):
-        store.remember_service(ui.owner, message.message_id)
+        actor = authorized(message)
+        if not actor:
+            return
+        mid = message.reply_to_message.message_id
+        store.remember_service(actor.ui.owner, message.message_id)
+        if mid in actor.inputs:
+            return await run(actor, actor.save_input, actor.inputs.pop(mid), message.text or "")
         if (message.content_type != "text" or not message.text.strip()
                 or message.text.strip().startswith("/")):
-            await run(ui.post, "Пришли непустой текст ответом на запрос правки.")
+            await run(actor, actor.ui.post, "Пришли непустой текст ответом на запрос правки.")
             return
-        edit = publisher.edits.pop(message.reply_to_message.message_id)
-        await run(publisher.act, *edit, message.text)
-
-    @router.message(lambda m: bool(m.reply_to_message and authorized(m)
-                                   and m.reply_to_message.message_id in admin.inputs))
-    async def setting(message: Message):
-        store.remember_service(ui.owner, message.message_id)
-        kind = admin.inputs.pop(message.reply_to_message.message_id)
-        await run(admin.save_input, kind, message.text or "")
+        edit = actor.publisher.edits.pop(mid)
+        await run(actor, actor.publisher.act, *edit, message.text)
 
     def service_reply(message: Message):
         parent = message.reply_to_message
