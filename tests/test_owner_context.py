@@ -93,6 +93,7 @@ async def test_day_and_week_roll_at_five_and_draft_keeps_its_window(rig):
     await click(rig, "Вернуться")
     assert "За неделю" in rig.sent[-2][0].text
     await click(rig, "Ещё вариант")
+    await click(rig, "Тоска")
     assert inputs()[-1] == original
     assert "За весь день  ●" in buttons(await menu(rig))
 
@@ -172,8 +173,11 @@ async def test_deselected_sources_stay_empty_for_repeats_and_corrections(rig):
     await click(rig, "Продолжить")
     await rig.text("Поздняя реплика")
     await click(rig, "Ещё вариант")
+    await click(rig, "Прихоть")
     await private(rig, "Короче", await click(rig, "Сказать"))
-    assert [call.args[0] for call in llm._completion.await_args_list] == ["lisa_choose", "lisa_entry"] * 3
+    assert [call.args[0] for call in llm._completion.await_args_list] == [
+        "lisa_choose", "lisa_entry", "lisa_entry", "lisa_choose", "lisa_entry",
+    ]
     for data in inputs():
         assert not {"history", "time", "day_part", "weather", "place", "reply"} & data.keys()
     garden_weather.current.assert_not_awaited()
@@ -193,6 +197,8 @@ async def test_weather_without_time_or_place_does_not_refresh(rig, available):
     await click(rig, "Без адресата")
     await rig.text("Новый текст")
     await click(rig, "Ещё вариант")
+    await click(rig, "Зависть")
+    assert "Настроение · Зависть" in rig.sent[-2][0].text
     garden_weather.current.assert_awaited_once()
     assert history() == [FIRST, "Ветер"]
     for data in inputs():

@@ -78,7 +78,8 @@ async def test_limit_for_generation_and_verbal_correction(rig, monkeypatch):
     await click(rig, "Продолжить")
     blocked = await click(rig, "Без адресата")
     assert "301" in blocked.text and not any(b.startswith("Отправить") for b in buttons(blocked))
-    good = await click(rig, "Ещё вариант")
+    await click(rig, "Ещё вариант")
+    good = await click(rig, "Щедрость")
     assert good.text == "Коротко"
     prompt = await click(rig, "Сказать")
     blocked = await private(rig, "Расширь", prompt)

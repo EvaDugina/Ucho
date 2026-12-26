@@ -587,8 +587,8 @@ def _choice_schema(choices):
     return TypeAdapter(create_model("LisaChoice", mask=(Literal[choices], ...), __config__=ConfigDict(extra="forbid")))
 
 
-def choice_schema(edition):
-    return _choice_schema(tuple(edition.choices()))
+def choice_schema(edition, exclude=None):
+    return _choice_schema(tuple(edition.choices(exclude)))
 
 
 def active_edition():
@@ -648,9 +648,8 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
     if studio and studio.prepare_only:
         chosen = "plain"
     if not chosen:
-        choices = tuple(edition.choices(exclude))
         choice = await call(CHOOSE_TASK, edition.chooser(mode, exclude, dialogue=dialogue is not None),
-                            1.0, schema=_choice_schema(choices))
+                            1.0, schema=choice_schema(edition, exclude))
         chosen = choice["mask"]
         if on_choice:
             on_choice(chosen)

@@ -142,6 +142,7 @@ async def test_ready_text_and_correction_do_not_consume_question(bot):
     await private(bot, "/send", poem)
     preview = await click(bot, "Группа")
     assert preview.text == "  дождь\n    ещё"
+    assert not any(b.text == "Ещё вариант" for row in preview.reply_markup.inline_keyboard for b in row)
     assert bot.sent[-1][1]["entities"][0].type == "pre"
     prompt = await click(bot, "Править текст")
     new = await private(bot, "  Море\n         спит", prompt)
@@ -226,6 +227,7 @@ async def test_choice_decline_repeat_same_input_and_edit(bot, monkeypatch):
     assert "Купил билет" in bot.sent[-2][0].text
     await bot.text("Не в первой пробе")
     await click(bot, "Ещё вариант")
+    await click(bot, "Озорство")
     prompt = await click(bot, "Сказать")
     await private(bot, "Сделай короче", prompt)
     assert "Сделай короче" in llm._completion.await_args.args[1][1]["content"]
@@ -237,6 +239,68 @@ async def test_choice_decline_repeat_same_input_and_edit(bot, monkeypatch):
     await click(bot, "Отправить")
     assert bot.rows()[-1]["parent"] != first_id and bot.rows()[-1]["parent"] == bot.rows()[2]["ids"][0]
     assert compose.recent(bot.runtime, bot.room, 10000) == []
+
+
+async def test_send_mask_menu_keeps_question_and_reply_until_confirmation(bot, monkeypatch):
+    await bot.active()
+    await bot.agree()
+    await bot.text("Купил билет", is_topic_message=True, message_thread_id=77)
+    target = bot.rows()[-1]["ids"][0]
+    choose_model(monkeypatch, iter([1]))
+    first = await ask_one(bot)
+    original = llm._completion.await_args.args[1][1]
+    llm._completion.reset_mock()
+    menu = await click(bot, "Ещё вариант")
+    rows = menu.reply_markup.inline_keyboard
+    assert [len(row) for row in rows] == [1, 3, 3, 3, 3, 3, 1]
+    assert [b.text for row in rows[1:-1] for b in row] == [
+        ("✓ " if key == "plain" else "") + name for key, (name, _, _) in apples.MOODS.items()
+    ]
+    assert bot.sent[-1][1]["reply_parameters"].message_id == first.message_id
+    assert (await click(bot, "Назад")).text == first.text
+    await click(bot, "Озорство", menu)
+    llm._completion.assert_not_awaited()
+
+    await bot.text("А теперь ещё один")
+    menu = await click(bot, "Ещё вариант")
+    await click(bot, "Озорство", menu, uid=2)
+    llm._completion.assert_not_awaited()
+    preview = await click(bot, "Озорство", menu)
+    llm._completion.assert_awaited_once()
+    task, messages, _ = llm._completion.await_args.args
+    assert task == "lisa_question" and messages[1] == original
+    assert "## Озорство" in messages[0]["content"]
+    assert "Настроение · Озорство" in bot.sent[-2][0].text
+    await click(bot, "Отправить", first)
+    assert not any(r.get("publication") for r in bot.rows())
+    await click(bot, "Отправить", preview)
+    row = bot.rows()[-1]
+    assert (row["mask"], row["parent"], row["thread"]) == ("mischief", target, 77)
+
+
+async def test_send_auto_variant_excludes_last_manual_mask_from_prompt_and_schema(bot):
+    await bot.active()
+    await private(bot, "/send")
+    await click(bot, "Во все")
+    await click(bot, "Дневник")
+    await click(bot, "Продолжить")
+    original = llm._completion.await_args.args[1][1]
+    await click(bot, "Ещё вариант")
+    await click(bot, "Трепет")
+    await click(bot, "Ещё вариант")
+    llm._completion.reset_mock()
+    llm._completion.side_effect = [
+        Completion('{"mask":"memory"}', "stub"),
+        Completion('{"mask":"plain"}', "stub"),
+        Completion('{"text":"Шумит дождь.","mood":"тихо"}', "stub"),
+    ]
+    preview = await click(bot, "Пусть Лиза выберет другую")
+    assert [c.args[0] for c in llm._completion.await_args_list] == ["lisa_choose", "lisa_choose", "lisa_entry"]
+    for call in llm._completion.await_args_list[:2]:
+        system = call.args[1][0]["content"]
+        assert "memory — Трепет" not in system and "plain — Будничность" in system
+    assert preview.text == "Шумит дождь." and "Настроение · Будничность" in bot.sent[-2][0].text
+    assert llm._completion.await_args.args[1][1] == original
 
 
 async def test_revoke_invalidates_even_other_participants_selection(bot, monkeypatch):
@@ -333,6 +397,8 @@ async def test_send_diary_edit_is_separate_from_another_variant(bot):
     data = json.loads(messages[1]["content"])
     assert data["draft"] == draft.text and data["behavior"] != compose.COMMANDS["free"].behavior
     await click(bot, "Ещё вариант")
+    await click(bot, "✓ Будничность")
+    assert llm._completion.await_count == 5
     assert llm._completion.await_args.args[1] == original
 
 

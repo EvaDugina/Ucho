@@ -251,7 +251,7 @@ class Publisher:
             header.append("Последняя правка не применена. Показана предыдущая версия.")
             actions.append(self.button(item, "Повторить правку", "repeat_edit"))
         if not item.source:
-            actions.append(self.button(item, "Ещё вариант", "another"))
+            actions.append(self.button(item, apples.ANOTHER_LABEL, "masks"))
             if item.parent:
                 actions.append(self.button(item, "Выбрать заново", "choose"))
         actions.extend([self.button(item, "Сказать, что изменить", "ask_edit"),
@@ -262,10 +262,23 @@ class Publisher:
             item.preview_mid = await self.ui.post(item.text, *actions, poem=item.poem, parent=mid)
             self.book.save(item)
 
+    async def masks(self, item):
+        await compose.snapshot(self.runtime, item)
+        if not self.book.current(item):
+            raise Unavailable("Черновик недоступен.")
+        options = [
+            self.button(item, ("✓ " if key == item.mask else "") + name, "another", key)
+            for key, (name, _, _) in compose.group_edition().moods.items()
+        ]
+        await self.ui.post("Выбери маску для нового варианта. Можно оставить ту, что отмечена галочкой.",
+                           self.button(item, "Пусть Лиза выберет другую", "another"),
+                           *options, self.button(item, "Назад", "open"), widths=(1, 3),
+                           parent=item.preview_mid if publishable(item.text) else None)
+
     async def too_long(self, item, size):
         actions = [self.button(item, "Править текст", "ask_replace")]
         if not item.source:
-            actions.append(self.button(item, "Ещё вариант", "another"))
+            actions.append(self.button(item, apples.ANOTHER_LABEL, "masks"))
         if publishable(item.text):
             actions.append(self.button(item, "Вернуться к предпросмотру", "open"))
         await self.ui.post(f"В тексте {size} знаков. Допустимо до {LIMIT}, включая пробелы и переносы. "
@@ -323,6 +336,9 @@ class Publisher:
             return
         if action == "open":
             await self.view(item)
+            return
+        if action == "masks":
+            await self.masks(item)
             return
         if action == "mode":
             item.mode = arg
@@ -385,7 +401,10 @@ class Publisher:
             if action != "repeat_edit":
                 item.edit = arg if action == "edit" else ""
             self.book.save(item)
-            task = asyncio.create_task(compose.generate(self.runtime, self.book, item, choose=action == "choose"))
+            task = asyncio.create_task(compose.generate(
+                self.runtime, self.book, item, choose=action == "choose",
+                mask=arg if action == "another" else None,
+            ))
             self.book.generations[item.id] = task
             try:
                 await task

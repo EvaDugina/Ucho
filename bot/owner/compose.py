@@ -277,8 +277,10 @@ async def prepare(runtime, item, edition):
     item.context_ready = True
 
 
-async def generate(runtime, book, item, *, choose=False):
+async def generate(runtime, book, item, *, choose=False, mask=None):
     edition = group_edition()
+    if mask is not None and mask not in edition.moods:
+        raise Unavailable("Эта маска больше недоступна. Выбери другую.")
     revision = sha256(edition.model_dump_json().encode()).hexdigest()
     if item.edition and item.edition != revision:
         raise Unavailable("Инструкции изменились. Начни новый предпросмотр через /send.")
@@ -336,16 +338,18 @@ async def generate(runtime, book, item, *, choose=False):
             row = selected(item, rows)
             data["reply"] = row["text"]
             data["reply_number"] = data["history"][rows.index(row)]["number"]
-        chooser = edition.chooser(mode, dialogue=mode == "reaction")
-        if item.edit:
-            # Обычный выбор считает все входные команды частью разговора. Здесь владелец задаёт тон.
-            chooser["Выбор настроения"] = EDIT_CHOICE
-            if item.mask:
-                data["current_mask"] = item.mask
-            data.update(behavior="Отредактировать черновик по указаниям владельца",
-                        draft=item.text, correction=item.edit)
-        mood = await call(apples.CHOOSE_TASK, chooser, 1.0, apples.choice_schema(edition))
-        mask = mood["mask"]
+        if mask is None:
+            # При правке можно сохранить тон. Для автоматического варианта нужна другая маска.
+            exclude = None if item.edit else item.mask
+            chooser = edition.chooser(mode, exclude, dialogue=mode == "reaction")
+            if item.edit:
+                chooser["Выбор настроения"] = EDIT_CHOICE
+                if item.mask:
+                    data["current_mask"] = item.mask
+                data.update(behavior="Отредактировать черновик по указаниям владельца",
+                            draft=item.text, correction=item.edit)
+            mood = await call(apples.CHOOSE_TASK, chooser, 1.0, apples.choice_schema(edition, exclude))
+            mask = mood["mask"]
         sections = edition.sections(mode, disposition=mask, dialogue=mode == "reaction")
         if item.edit:
             # Предыдущая маска нужна лишь для выбора. Эталоны и задание сочинить текст отвлекают от правки.
