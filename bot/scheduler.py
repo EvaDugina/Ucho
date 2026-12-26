@@ -18,6 +18,7 @@ from .config import (
     VAULT_PATH,
 )
 from .diary import MOSCOW
+from .owner.ledger import office, safe
 from .services.diary_delivery import backfill, dispatch
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,11 @@ log = logging.getLogger(__name__)
 
 def start_scheduler(bot: Bot, *, groups=None) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=MOSCOW)
+    service = office(bot)
+    if service:
+        async def admin_tick():
+            service.start_tasks()
+        scheduler.add_job(admin_tick, "interval", seconds=1, id="admin", coalesce=True)
     if groups is not None:
         # Запускать в основном цикле aiogram. Сетевые вызовы идут в задачах бесед.
         async def service_groups():
@@ -40,18 +46,24 @@ def start_scheduler(bot: Bot, *, groups=None) -> AsyncIOScheduler:
     if BACKUP_ENABLED:
         scheduler.add_job(
             _make_backup, CronTrigger(day_of_week=BACKUP_WEEKDAY, hour=BACKUP_HOUR, minute=0, timezone=DAILY_TZ),
-            id="weekly_backup",
+            id="weekly_backup", kwargs={"service": service},
         )
     scheduler.start()
     return scheduler
 
 
-async def _make_backup() -> None:
+async def _make_backup(*, manual=False, service=None) -> bool:
+    if not manual and service and service.copying:
+        return False
     try:
-        if backup.has_backup_this_week(BACKUP_PATH, tz_name=DAILY_TZ):
-            return
+        if not manual and backup.has_backup_this_week(BACKUP_PATH, tz_name=DAILY_TZ):
+            return True
         result = backup.create_backup(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP)
         log.info("backup complete path=%s files=%s bytes=%s", result.path, result.files, result.bytes)
+        return True
     except Exception:
         backup.last_failed[BACKUP_PATH.resolve()] = datetime.now().timestamp()
         log.exception("weekly backup failed")
+        if service:
+            safe(service.issue, "backup")
+        return False

@@ -1,6 +1,7 @@
 """Личный разговор с Лизой и отдельные инструменты владельца."""
 from __future__ import annotations
 
+import asyncio
 import secrets
 
 from aiogram import Bot, F, Router
@@ -22,6 +23,7 @@ from .commands import BOT_COMMANDS, LISA_COMMANDS, PUBLIC_COMMANDS
 from .errors import LLMError
 from .handlers import cmd_pebble, cmd_start
 from .middleware import AccessMiddleware
+from .owner.ledger import office, safe, track
 from .services import answer_context, apples, dialogue_memory, session_messages
 from .services.conversation_service import prepare_probe_answer
 from .services.telegram_voices import remove_buttons
@@ -170,9 +172,20 @@ async def _edit(callback, record):
     return True
 
 
-async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None, chosen=None,
-                 snapshot=None, redo=False, reply=None, order=None, recover=False):
+async def _write(bot: Bot, **kwargs):
+    mode = kwargs.get("mode", "reaction")
+    label = {"free": "/liza", "weather": "/liza", "poem": "/poem", "question": "/ask"}.get(mode, "Разговор")
+    if kwargs.get("returning"):
+        label = "Возвращение в личку"
+    with track(bot, label, _can_manage()):
+        return await _compose(bot, **kwargs)
+
+
+async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None, chosen=None,
+                 snapshot=None, redo=False, reply=None, order=None, recover=False, returning=None):
     uid = userctx.current_uid()
+    service = office(bot)
+    manual = bool(chosen)
     current = session.get()
     active = model_context.experiment.get()
     details = previous["metadata"] if previous else {}
@@ -191,9 +204,11 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
     await request_runtime.start_waiting("weather" if mode == "free" and "weather" in sources else waiting)
     if old_button:
         await remove_buttons(bot, uid, old_button)
+    series = service.away.series(returning[1]) if returning else []
     if snapshot is None:
         snapshot = await answer_context.capture(
-            bot.id, mode, sources, event, before=root, reply=details.get("reply", reply), recover=recover,
+            bot.id, mode, sources, series[0] if series else event, before=root,
+            reply=details.get("reply", reply), recover=recover or bool(series),
         )
     context = snapshot["data"]
     if mode == "free" and "weather" in context:
@@ -220,11 +235,18 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
         else:
             _checkpoint(entry={**attempt, "chosen": mask})
 
+    text = event["text"] if event else ""
     try:
-        result = await apples.generate(mode, text=event["text"] if event else "", context=context,
+        if series:
+            from .owner.maintenance import compact, messages
+            text = await compact(messages(series + [event]))
+        result = await apples.generate(mode, text=text, context=context,
                                        exclude=None if chosen or redo else details.get("lisa_mask"),
-                                       chosen=chosen, on_choice=save_choice)
+                                       chosen=chosen, on_choice=save_choice,
+                                       **({"returning": "dm"} if series else {}))
     except LLMError as exc:
+        if returning:
+            safe(service.away.state, returning[0], "merging", "failed")
         if request_runtime.current():
             request_runtime.current().failed = True
         if active:
@@ -248,13 +270,31 @@ async def _write(bot: Bot, *, event=None, mode="reaction", previous=None, old_bu
     if not event:
         metadata["context"] = {k: v for k, v in context.items() if k in {"day_part", "time", "weather", "place"}}
     kind = "reaction" if event else "question" if mode == "question" else "miniature"
-    await session_messages.send_question(
-        bot, uid, q_num=previous["q_num"] if previous else vault.next_q_num(),
-        plain=True, text=result["text"], metadata=metadata,
-        reply_markup=variant_buttons(result["mask"], mode) if _can_manage() else None,
-        event_kind=kind, standalone=True,
-        reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event) if event else None,
-    )
+    if service and service.book.epoch and not _can_manage():
+        return
+    if returning and not service.away.state(returning[0], "merging", "sending"):
+        return
+    try:
+        sent = await session_messages.send_question(
+            bot, uid, q_num=previous["q_num"] if previous else vault.next_q_num(),
+            plain=True, text=result["text"], metadata=metadata,
+            reply_markup=variant_buttons(result["mask"], mode) if _can_manage() else None,
+            event_kind=kind, standalone=True,
+            reply_to_message_id=telegram_ids.ChatMessages.current().message_id(event) if event else None,
+        )
+    except (Exception, asyncio.CancelledError):
+        if returning:
+            safe(service.away.state, returning[0], "sending", "unknown")
+        raise
+    if service:
+        if returning:
+            safe(service.book.status, returning[0], "done", sent.message_id)
+        safe(service.book.private, uid, sent.message_id, "sent", command="return" if returning else mode,
+             size=len(result["text"]), mask=result["mask"], manual_mask=manual)
+        if previous:
+            safe(service.book.private, uid, sent.message_id, "variant")
+        elif not event:
+            safe(service.book.private, uid, order or sent.message_id, "command", command=mode)
     current.dialogue_input = snapshot
     if event and current.pending_answer_event_id == event["event_id"]:
         current.pending_answer = current.pending_answer_event_id = current.pending_voice = None
@@ -299,15 +339,23 @@ async def start(message: Message):
     async def work():
         await cmd_start(message, owner=_can_manage())
         request_runtime.check()
+        if service := office(message.bot):
+            safe(service.book.private, message.chat.id, 0, "start", at=message.date.timestamp())
+            if service.book.epoch and not _can_manage():
+                service.away.collect_private(message, start=True)
+                return
         old = _new_entry()
         if old:
             await remove_buttons(message.bot, message.chat.id, old)
         question = dialogue_memory.greeting(message.bot.id, apples.active_edition())
-        await session_messages.send_question(
+        sent = await session_messages.send_question(
             message.bot, message.chat.id, q_num=vault.next_q_num(), text=question,
             plain=True, standalone=True, event_kind="greeting",
             metadata={"dialogue": True, "order": message.message_id},
         )
+        if service:
+            safe(service.book.private, message.chat.id, sent.message_id, "sent", command="first",
+                 size=len(question))
 
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work)
 
@@ -323,6 +371,9 @@ async def command(message: Message, command: CommandObject):
     async def work():
         if command.command == "pebble":
             await cmd_pebble(message)
+            if service := office(message.bot):
+                safe(service.book.private, message.chat.id, message.message_id, "pebble",
+                     at=message.date.timestamp())
             return
         retry = active and active.is_retry
         old = None if retry else _new_entry()
@@ -425,6 +476,18 @@ async def react(message: Message):
         old = _new_entry()
         reply = answer_context.quote(message)
         metadata = {"dialogue": True, "reply": reply}
+        service = office(message.bot)
+        guest = service and not _can_manage()
+        if guest and service.book.epoch:
+            metadata["maintenance"] = service.book.epoch
+            service.away.mark_private(message.chat.id)
+            session_log.append_required(
+                session_id=session.get().id, role="user", kind="note", text=text,
+                message_id=message.message_id, at=message.date, metadata=metadata,
+                reply_to_message_id=message.reply_to_message.message_id if message.reply_to_message else None,
+            )
+            service.away.collect_private(message)
+            return {"maintenance": True}
         if _can_manage():
             # Сохраняем связь в том же событии, что и ответ. Даже при отмене
             # генерации следующий текст уже не займёт место этого ответа.
@@ -439,12 +502,21 @@ async def react(message: Message):
             metadata=metadata,
             reply_to_message_id=message.reply_to_message.message_id if message.reply_to_message else None,
         )
+        if service:
+            safe(service.book.private, message.chat.id, message.message_id, "message", at=message.date.timestamp())
+            if guest and (pending := safe(service.away.pending, message.chat.id)):
+                service.book.status(pending[0], "merging")
+                prepared["returning"] = pending
         prepared["old_button"] = old
         return prepared
 
     async def work():
         prepared = request_runtime.current().prepared
+        if prepared.get("maintenance"):
+            return
         kwargs = dict(event=prepared["event"], old_button=prepared.pop("old_button", None))
+        if prepared.get("returning"):
+            kwargs["returning"] = prepared["returning"]
         if _can_manage() or (active and not getattr(active.chat, "phone", False)):
             await _write(message.bot, **kwargs)
         else:

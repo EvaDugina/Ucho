@@ -116,6 +116,9 @@ export function groupChat(chat, thread, scrollEnd) {
     panel.append(clock, group("sim-section",el("h3","","Выбор адресата"),
       note("Лиза выберет реплику для ответа. В группе ничего не появится."),
       line(control("Вопрос","choose",{mode:"question"}),control("Стихи","choose",{mode:"poem"}))));
+    panel.append(group("sim-section",el("h3","","После обслуживания"),
+      note("Пример общего ответа на доступные сообщения с последней реплики Лизы. Лента останется без изменений."),
+      control("Проверить возвращение","return")));
     if (state.edition_note) panel.append(note("Последняя проба. " + state.edition_note));
     if (state.trace.length) panel.append(button("Инспектор · последний запрос",()=>{
       modal("Групповой запрос", note("Только для разработчика. Трасса исчезнет после перезапуска или отзыва согласия."),

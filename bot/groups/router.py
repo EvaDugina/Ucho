@@ -7,6 +7,8 @@ from aiogram import F, Router
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
 
 from .. import config
+from ..owner.ledger import safe
+from ..owner.reports import update_marks
 from . import delivery, voice
 from .state import token
 
@@ -42,6 +44,9 @@ async def _panel(runtime, room, uid, prefix="", *, revoke_only=False):
                 "перед публикацией он может видеть в личке выбранную Лизой реплику и черновик ответа. Доступ можно отозвать здесь "
                 "и удалить свои тексты из архива. Не пересылай чужие данные.")
         actions = [("Разрешить", "grant"), ("Не сейчас", "later")]
+    text += ("\n\nС разрешением на сообщения Лиза учитывает и твои реакции на её реплики. "
+             "Владелец видит статистику без имён. При отзыве твои реакции исключаются. "
+             "Анонимные итоги Telegram останутся.")
     sent = await runtime.bot.send_message(
         uid, f"«{room.title}»\n{prefix}{text}", reply_markup=delivery.buttons(room, nonce, *actions),
     )
@@ -61,6 +66,9 @@ async def _owner(runtime, room, action, nonce, mid):
             del room.unconfirmed[nonce]
             runtime.store.save(room)
             return True
+        if action == "again" and (runtime.paused() or
+                (job["kind"] != "reply" and runtime.admin and runtime.admin.book.stop)):
+            return False
         if not room.available and action == "again":
             return False
         if not runtime.replaying and not await runtime.check(room):
@@ -90,7 +98,7 @@ async def _owner(runtime, room, action, nonce, mid):
     return True
 
 
-async def _participate(runtime, room, uid, action, nonce, mid):
+async def _participate(runtime, room, uid, action, nonce, mid, update_id):
     key = str(uid)
     panel = room.panels.get(key, {})
     if panel.get("mid") != mid or panel.get("nonce") != nonce:
@@ -98,7 +106,7 @@ async def _participate(runtime, room, uid, action, nonce, mid):
     if action == "revoke" and key in room.grants:
         runtime.interrupt(room)
         runtime.store.revoke(room, uid)
-        text = "Согласие отозвано. Твои сообщения удалены из архива группы."
+        text = "Согласие отозвано. Твои сообщения удалены из архива группы. Личные реакции исключены."
         if panel.get("revoke_only") or room.stage not in {"active", "uncertain"}:
             sent = await runtime.bot.send_message(uid, f"«{room.title}»\n{text}")
             delivery.remember(room, uid, sent)
@@ -126,7 +134,7 @@ async def _participate(runtime, room, uid, action, nonce, mid):
         if not delivery.member(status):
             return False
         room.panels.pop(key)
-        runtime.store.grant(room, uid)
+        runtime.store.grant(room, uid, update_id)
         await _panel(runtime, room, uid)
         return True
     if action == "later":
@@ -136,7 +144,7 @@ async def _participate(runtime, room, uid, action, nonce, mid):
     return False
 
 
-async def callback(runtime, query):
+async def callback(runtime, query, update_id=0):
     msg, uid = query.message, query.from_user.id
     fields = query.data.split(":")
     if (not msg or msg.chat.type != "private" or msg.chat.id != uid
@@ -153,7 +161,7 @@ async def callback(runtime, query):
             if uid != config.OWNER_TELEGRAM_ID:
                 return False
             return await _owner(runtime, room, action, nonce, msg.message_id)
-        return await _participate(runtime, room, uid, action, nonce, msg.message_id)
+        return await _participate(runtime, room, uid, action, nonce, msg.message_id, update_id)
 
 
 def _direct(runtime, room, message):
@@ -169,7 +177,7 @@ def _direct(runtime, room, message):
     return True
 
 
-async def incoming(runtime, message):
+async def incoming(runtime, message, update_id=0):
     chat = message.chat.id
     room = runtime.rooms.get(chat)
     if room and message.new_chat_title:
@@ -190,7 +198,10 @@ async def incoming(runtime, message):
         mid = message.message_id
         at = int(message.date.timestamp())
         direct = _direct(runtime, room, message)
-        if not room.admin and not direct:
+        away = runtime.admin and runtime.admin.book.epoch
+        mentioned = bool(away and not direct and message.text and message.entities
+                         and await runtime.admin.away.mentioned(message))
+        if not room.admin and not direct and not mentioned:
             return
         text = (message.text or "").strip()
         uid = user.id if user and not user.is_bot and not message.sender_chat else None
@@ -199,17 +210,20 @@ async def incoming(runtime, message):
         confirmed = valid_text and direct and room.panels.get(str(uid), {}).get("await_reply")
         if confirmed:
             room.panels.pop(str(uid))
-            runtime.store.grant(room, uid)
+            runtime.store.grant(room, uid, update_id)
         if valid_text and str(uid) in room.grants:
             parent = message.reply_to_message
             thread = (message.message_thread_id or 0) if message.is_topic_message else 0
             if direct:
                 runtime.store.bind_reply(room, parent, thread)
-            runtime.store.append(
+            row = runtime.store.append(
                 room, uid=uid, text=text, ids=[mid], at=at, thread=thread,
                 parent=parent.message_id if parent and parent.chat.id == chat else 0,
-                kind="direct" if direct else "message",
+                kind=("away_direct" if direct else "away_tag" if mentioned else "away_talk") if away
+                else ("direct" if direct else "message"), maintenance=away or None,
             )
+            if away and (direct or mentioned):
+                runtime.admin.away.collect_group(room, row)
         else:
             room.arrived(mid, at)
         runtime.interrupt(room, automatic_only=True)
@@ -222,6 +236,13 @@ async def incoming(runtime, message):
 
 def make_router(runtime):
     router = Router(name="groups")
+
+    @router.message_reaction(F.chat.type.in_(GROUP_TYPES))
+    @router.message_reaction_count(F.chat.type.in_(GROUP_TYPES))
+    async def reaction(event, event_update: Update):
+        if runtime.admin:
+            async with runtime.locks[event.chat.id]:
+                safe(update_marks, runtime.admin.book, runtime.rooms.get(event.chat.id), event, event_update.update_id)
 
     @router.my_chat_member(F.chat.type.in_(GROUP_TYPES))
     async def membership(event: ChatMemberUpdated, event_update: Update):
@@ -241,8 +262,8 @@ def make_router(runtime):
             runtime.store.save(room)
 
     @router.callback_query(F.data.startswith("grp:"))
-    async def manage(query: CallbackQuery):
-        ok = await callback(runtime, query)
+    async def manage(query: CallbackQuery, event_update: Update):
+        ok = await callback(runtime, query, event_update.update_id)
         if not runtime.replaying:
             await query.answer("Готово" if ok else "Кнопка недоступна или устарела.")
 
@@ -274,7 +295,7 @@ def make_router(runtime):
         return
 
     @router.message(F.chat.type.in_(GROUP_TYPES))
-    async def receive(message: Message):
-        await incoming(runtime, message)
+    async def receive(message: Message, event_update: Update):
+        await incoming(runtime, message, event_update.update_id)
 
     return router

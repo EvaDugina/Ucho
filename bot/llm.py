@@ -256,6 +256,10 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
              "lisa_dialogue": "reaction", "lisa_question": "reaction",
              "lisa_memory": "about", "lisa_choose": "select_mask", "group_choice": "select_mask"}.get(task, task)
     models = _models_for(route)
+    from .owner import economy, ledger
+    bound = ledger.operation.get()
+    if bound:
+        bound[0].step.set(task)
     for model in models:
         request_runtime.check()
         await ratelimit.before_call()
@@ -268,9 +272,11 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
             )
         except asyncio.CancelledError:
             health.record(model, cancelled=True)
+            ledger.safe(economy.charge, model, status="cancelled")
             raise
         except Exception as exc:
             health.record(model, failure=True)
+            ledger.safe(economy.charge, model, status="failed")
             request_runtime.check()
             if _is_billing_error(exc):
                 billing_models.add(model)
@@ -279,11 +285,16 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
             errors.append(f"{model}: {type(exc).__name__} HTTP {getattr(exc, 'status_code', '-')}")
             continue
         health.record(model, response)
+        ledger.safe(economy.charge, model, response)
+        if bound:
+            ledger.safe(bound[0].outage, False)
         request_runtime.check()
         await _clear_billing_outage(model)
         return Completion.from_response(response, model)
     if billing_models:
         await _alert_billing_outage(billing_models)
+    if bound:
+        ledger.safe(bound[0].outage, True, billing=bool(billing_models))
     _raise_models_unavailable(task, errors, models, billing=bool(billing_models), retryable=retryable)
 
 
@@ -316,6 +327,8 @@ async def generate_json(task: str, messages: list[dict], temperature: float, *, 
             active.format_error(retry=attempt == 1)
         else:
             health.record(reply.model, malformed=True)
+            from .owner import economy, ledger
+            ledger.safe(economy.malformed)
         if attempt == 2:
             raise LLMFormatError(task)
         if cause == "lisa_too_long":

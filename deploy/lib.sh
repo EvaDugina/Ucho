@@ -48,6 +48,8 @@ notify_owner() {
 
 release_bot() {
   cd "$APP_DIR"
+  UCHO_VERSION=$(git describe --tags --always HEAD 2>/dev/null || git rev-parse --verify HEAD) || UCHO_VERSION=
+  export UCHO_VERSION
   compose_cmd build bot
   if [ "$SKIP_TESTS" != "1" ]; then
     compose_cmd run --rm --no-deps -e VAULT_PATH=/tmp/ucho-test bot pytest tests/smoke

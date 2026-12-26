@@ -123,6 +123,21 @@ async def test_studio_choice_without_posting(tmp_path, model):
         assert "Уехал поезд" not in str(await act(client, url, "revoke"))
 
 
+async def test_studio_return_without_posting(tmp_path, model):
+    async with browser(tmp_path) as client:
+        url = await create(client, "group") + "/group"
+        for action in ("allow", "admin", "grant"):
+            await act(client, url, action)
+        before = await act(client, url, "say", text="Уехал поезд")
+        result = await act(client, url, "return")
+        assert "Я запомнила" in result["info"]
+        assert result["messages"] == before["messages"]
+        assert len(result["trace"]) == 2
+        assert "Уехал поезд" in str(result["trace"])
+        assert "Уехал поезд" not in str(await act(client, url, "revoke"))
+    assert not list(tmp_path.rglob("admin-*.sqlite3"))
+
+
 async def test_group_invite_consent_and_history(tmp_path, model):
     async with browser(tmp_path) as client:
         chat = await create(client, "group")

@@ -1,36 +1,44 @@
 """Карточки групп и очередь решений не содержат текстов переписки."""
 from __future__ import annotations
 
+import logging
+import sqlite3
+
 from ..groups import delivery
 from ..groups.state import token
 from . import compose, health
 from .compose import Unavailable
+from .dashboard import Dashboard
+from .ledger import span
+from .reports import Report
+from .service import Service
 
 MODES = {"active": "Активна", "quiet": "Без инициативы", "paused": "На паузе"}
 STAGES = {"pending": "Приглашение", "approved": "Знакомство", "uncertain": "Проверить знакомство",
           "leaving": "Выходит", "left": "Вышла"}
 
 
-class Admin:
+class Admin(Dashboard):
     def __init__(self, ui, runtime, publisher):
         self.ui = ui
         self.runtime = runtime
         self.publisher = publisher
+        try:
+            self.service = Service(ui, runtime)
+            self.service.publisher = publisher
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            logging.getLogger(__name__).error("Учёт недоступен: %s", type(exc).__name__)
+            self.service = None
+            if runtime:
+                runtime.admin_unavailable = True
+        self.inputs = {}
 
     def rooms(self):
         return [r for r in self.runtime.rooms.values() if r.stage != "left"]
 
-    async def home(self):
-        if not self.runtime:
-            await self.ui.post("Работа с беседами отключена в настройках.", ("Состояние бота", self.status))
-            return
-        await self.ui.post(f"Управление Лизой · бесед {len(self.rooms())}",
-                           ("Беседы", self.list_rooms), ("Режимы присутствия", self.list_rooms, True),
-                           ("Требуют решения", self.queue), ("Состояние бота", self.status))
-
     async def status(self):
         book = self.publisher.book if self.publisher else None
-        await self.ui.post(health.summary(self.runtime, book), ("Назад", self.home))
+        await self.panel("🩺 Диагностика · прежние счётчики\n"+health.summary(self.runtime, book), ("Назад", self.home))
 
     def lookup(self, invite):
         room = self.runtime.room_for(invite)
@@ -58,6 +66,8 @@ class Admin:
         text = [f"«{room.title}» · {room.chat} · {MODES[room.presence]}",
                 "Лиза · " + ("администратор" if room.admin else "участник"),
                 "Твоё участие " + ("подтверждено" if member else "не подтверждено · без истории и Reply")]
+        if self.service:
+            text.append(Report(self.service.book, *span(self.service.book.now())).card(room))
         if room.last_failure:
             text.append("Последний сбой · " + room.last_failure["reason"])
         actions = []
@@ -67,7 +77,7 @@ class Admin:
             text.append("Приём сообщений и публикации остановлены.")
         actions.extend((title, self.mode, invite, room.revision, mode)
                        for mode, title in MODES.items() if mode != room.presence)
-        await self.ui.post("\n".join(text), *actions, ("Покинуть беседу", self.confirm_leave, invite, room.revision),
+        await self.panel("\n".join(text), *actions, ("Покинуть беседу", self.confirm_leave, invite, room.revision),
                            ("Назад", self.home))
 
     async def mode(self, invite, revision, mode):
@@ -76,6 +86,10 @@ class Admin:
             if self.lookup(invite).stage == "active" and room.revision == revision:
                 self.runtime.interrupt(room, automatic_only=mode != "paused")
                 room.change_presence(mode, self.runtime.now())
+                if self.service:
+                    if mode == "paused":
+                        self.service.away.pause(room)
+                    self.service.book.visibility(room, False)
                 self.runtime.store.save(room)
         await self.card(invite)
 
@@ -104,6 +118,8 @@ class Admin:
 
     async def queue(self):
         entries = self.publisher.pending()
+        if self.service and self.service.uncertain():
+            entries.append(("⚠️ Служебные доставки", self.inspect))
         for room in self.rooms():
             if room.stage in {"pending", "uncertain"}:
                 label = STAGES[room.stage]

@@ -153,6 +153,27 @@ class Simulation(Runtime):
         finally:
             model_context.experiment.reset(token)
 
+    async def try_return(self):
+        """Проба только на виртуальной группе, без заданий действующего бота."""
+        from ..owner.maintenance import compact
+
+        experiment = self.experiment("return")
+        rows = [r for r in self.store.events(self.room, after=self.room.last_lisa or 0) if r["uid"]]
+        self.chat.allocate()
+        if not rows:
+            self.info = "После последней реплики Лизы нет доступных сообщений."
+            return
+        token = model_context.experiment.set(experiment)
+        try:
+            async with ratelimit.public(chat=self.cid):
+                text = await compact(r["text"] for r in reversed(rows))
+                result = await apples.generate("reaction", text=text, context={}, returning="group")
+            self.info = "После перерыва · " + result["text"]
+        except LLMError:
+            self.info = "Не удалось подготовить возвращение. Повтори пробу позже."
+        finally:
+            model_context.experiment.reset(token)
+
     async def try_choice(self, mode):
         if mode not in ("question", "poem"):
             raise ValueError("Выбери вопрос или стихотворение.")
@@ -310,6 +331,8 @@ class Simulation(Runtime):
                     await self.sample()
                 elif action == "choose":
                     await self.try_choice(data.get("mode"))
+                elif action == "return":
+                    await self.try_return()
                 elif type(uid) is not int or uid not in PEOPLE:
                     raise ValueError("Выбери участника группы.")
                 elif action in ("grant", "later", "revoke"):

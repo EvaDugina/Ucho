@@ -179,6 +179,7 @@ def confirm_job(store, room, job, now):
     at = job.get("at", now)
     store.append(room, uid=0, at=at, ids=job.get("ids", []), text=job["text"], kind=job["kind"],
                  mask=job.get("mask"), parent=job.get("mid", 0), thread=job.get("thread", 0),
+                 own=job.get("uid") == config.OWNER_TELEGRAM_ID,
                  missing=job.get("manual_parts"), boundary=job.get("attempt_seq"))
     if at >= room.last_at and room.last_mid == job.get("attempt_mid", room.last_mid):
         room.appearance(at)

@@ -84,6 +84,7 @@ def _decode_room(data: dict) -> Room:
 
 
 class Store:
+    ledger = None
     on_revoke = None
     publication_pending = None
 
@@ -198,7 +199,7 @@ class Store:
             tag = raw.name.split(".")[1]
             if tag == "room":
                 row = json.loads(Fernet(key).decrypt(raw.read_bytes()))
-                if row.get("publication") and row["invite"] == room.invite:
+                if (row.get("publication") or row["kind"] == "return") and row["invite"] == room.invite:
                     room.seq, room.last_lisa = row["seq"], row["boundary"]
                     room.missing_ids += len(row.get("missing", []))
                     if row["at"] >= room.last_at and row["boundary"] == room.seq - 1:
@@ -215,11 +216,13 @@ class Store:
                 break
         return room
 
-    def grant(self, room, uid):
+    def grant(self, room, uid, update_id=0):
         if str(uid) not in room.grants:
             tag = token()
             _write(self._key(room.chat, tag), Fernet.generate_key())
             room.grants[str(uid)] = tag
+            if self.ledger:
+                self.ledger.set("grant:" + tag, [self.ledger.now(), update_id])
         room.know(uid)
         self.save(room)
 
@@ -239,6 +242,9 @@ class Store:
         for path in self._raw(room).glob(f"*.{tag}.bin"):
             path.unlink()
         del room.grants[str(uid)]
+        if self.ledger:
+            from ..owner.ledger import safe
+            safe(self.ledger.revoke, room.chat, tag)
         if self.on_revoke:
             self.on_revoke(room.chat, tag)
         room.panels.pop(str(uid), None)
@@ -255,7 +261,8 @@ class Store:
         self.save(room)
 
     def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None,
-               missing=None, boundary=None, publication=None):
+               missing=None, boundary=None, publication=None, maintenance=None, mode=None, own=False,
+               manual_mask=False):
         tag = room.grants[str(uid)] if uid else "room"
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
@@ -264,6 +271,12 @@ class Store:
             row["missing"] = missing
         if publication:
             row["publication"] = publication
+            row["mode"] = mode
+            row["manual_mask"] = manual_mask
+        if own:
+            row["own"] = True
+        if maintenance:
+            row["maintenance"] = maintenance
         if not uid:
             row["boundary"] = max(room.last_lisa or 0, room.seq if boundary is None else boundary)
         path = self._raw(room) / f"{seq:016d}.{tag}.bin"
@@ -274,6 +287,10 @@ class Store:
             room.last_lisa = row["boundary"]
             room.seq = seq
             room.missing_ids += len(missing or [])
+        if self.ledger:
+            from ..owner.ledger import safe
+            safe(self.ledger.group, room, row)
+        return row
 
     def bind_reply(self, room, original, thread):
         """Подтверждённый вручную ответ впервые получает ID из Reply самого Telegram."""
@@ -301,6 +318,9 @@ class Store:
             path = self._raw(room) / f"{row['seq']:016d}.room.bin"
             _write(path, _seal(self._key(room.chat).read_bytes(), row))
             room.missing_ids -= 1
+            if self.ledger:
+                from ..owner.ledger import safe
+                safe(self.ledger.group, room, row)
 
     def events(self, room, *, after=0, until=None, outgoing_only=False):
         """С конца журнала. Не расшифровываем начало для короткого контекста."""

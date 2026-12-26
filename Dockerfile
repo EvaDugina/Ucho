@@ -32,5 +32,7 @@ COPY pytest.ini ruff.toml ./
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app
+ARG UCHO_VERSION
+ENV UCHO_VERSION=${UCHO_VERSION}
 
 CMD ["python", "-m", "bot.main"]

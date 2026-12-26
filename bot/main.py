@@ -25,6 +25,7 @@ from .errors import BILLING_MESSAGE
 from .groups.router import make_router
 from .groups.runtime import Runtime
 from .logging_setup import configure_logging
+from .owner.ledger import office, safe
 from .owner.router import make_router as owner_router
 from .scheduler import start_scheduler
 from .services import waiting_messages
@@ -35,7 +36,10 @@ log = logging.getLogger("ucho.main")
 
 
 async def _send_billing_alert(bot: Bot) -> None:
-    await bot.send_message(OWNER_TELEGRAM_ID, BILLING_MESSAGE)
+    if office(bot):
+        await office(bot).ui.post(BILLING_MESSAGE)
+    else:
+        await bot.send_message(OWNER_TELEGRAM_ID, BILLING_MESSAGE)
 
 
 def create_bot() -> Bot:
@@ -54,13 +58,18 @@ async def run_bot(bot: Bot) -> None:
     userctx.set_user(OWNER_TELEGRAM_ID)
     vault.ensure_layout()
     session_log.rebuild_views()
+    backup_failed = False
     if BACKUP_ENABLED:
-        removed = backup.prune_backups(BACKUP_PATH, keep=BACKUP_KEEP)
-        if removed:
-            log.info("old backups removed: %s", removed)
-        if not backup.has_backup_this_week(BACKUP_PATH, tz_name=DAILY_TZ):
-            result = backup.create_backup(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP)
-            log.info("startup backup complete path=%s files=%s", result.path, result.files)
+        try:
+            removed = backup.prune_backups(BACKUP_PATH, keep=BACKUP_KEEP)
+            if removed:
+                log.info("old backups removed: %s", removed)
+            if not backup.has_backup_this_week(BACKUP_PATH, tz_name=DAILY_TZ):
+                result = backup.create_backup(VAULT_PATH, BACKUP_PATH, keep=BACKUP_KEEP)
+                log.info("startup backup complete path=%s files=%s", result.path, result.files)
+        except (OSError, ValueError, RuntimeError):
+            log.exception("startup backup failed")
+            backup_failed = True
 
     # Учитываем только незавершённую работу в дневнике владельца.
     session.restore_all(only_uid=OWNER_TELEGRAM_ID, restore_voice=False)
@@ -75,6 +84,8 @@ async def run_bot(bot: Bot) -> None:
     dp = Dispatcher()
     groups = Runtime(bot) if GROUPS_ENABLED else None
     dp.include_router(owner_router(bot, groups))
+    if backup_failed and office(bot):
+        safe(office(bot).issue, "backup")
     if groups:
         dp.include_router(make_router(groups))
     dp.include_router(router)
@@ -128,11 +139,16 @@ async def run_bot(bot: Bot) -> None:
     if groups:
         groups.replaying = False
         groups.tick()
-    scheduler = start_scheduler(bot, groups=groups) if groups or BACKGROUND_JOBS_ENABLED or BACKUP_ENABLED else None
+    if office(bot):
+        office(bot).active = True
+        office(bot).start_tasks()
+    scheduler = start_scheduler(bot, groups=groups)
     log.info("bot starting polling…")
     try:
         await dp.start_polling(bot, close_bot_session=False)
     finally:
+        if office(bot):
+            await office(bot).close()
         if groups:
             groups.replaying = True
             await groups.shutdown()

@@ -233,6 +233,8 @@ def restore_backup(snapshot: Path, destination: Path) -> Path:
         shutil.copytree(snapshot / "data", staging, symlinks=True)
         if not _matches_manifest(staging, manifest):
             raise ValueError("restored files differ from backup")
+        if any((staging / ".ucho").glob("admin-*.sqlite3")):
+            (staging / ".ucho" / "restored").write_text(uuid.uuid4().hex, encoding="ascii")
         os.rename(staging, destination)
     except Exception:
         if staging.exists() and staging.resolve(strict=False).parent == destination.parent:

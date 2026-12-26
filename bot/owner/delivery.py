@@ -46,7 +46,8 @@ def _record(runtime, item, target, room):
     if not any(r.get("publication") == item.id for r in store.events(room, after=target["attempt_seq"])):
         store.append(room, uid=0, at=target["at"], text=item.text, ids=target["ids"],
                      kind="publication", mask=item.mask, parent=item.parent, thread=item.thread,
-                     missing=target["manual"], boundary=target["attempt_seq"], publication=item.id)
+                     missing=target["manual"], boundary=target["attempt_seq"], publication=item.id,
+                     mode=item.mode if not item.source else "ready", manual_mask=item.manual_mask)
         if room.last_mid == target["attempt_mid"] and target["at"] >= room.last_at:
             runtime.interrupt(room, automatic_only=True)
             room.appearance(target["at"])
@@ -148,6 +149,9 @@ async def _one(runtime, book, item, target, action):
         if not book.current(item):
             return
 
+        if runtime.paused():
+            return
+
         def persist():
             if position(target):
                 target["status"] = "waiting"
@@ -176,6 +180,8 @@ async def deliver(runtime, book, item, action="send", index=None):
     if item.stage != PUBLISHING or runtime.replaying:
         raise compose.Unavailable("Публикация недоступна.")
     for i, target in enumerate(item.recipients):
+        if runtime.paused() and action not in {"seen", "skip"}:
+            break
         if index is not None and i != index:
             continue
         if action in {"seen", "again", "skip"}:

@@ -40,6 +40,11 @@ _locks = WeakValueDictionary()
 RECENT_IDS = 64
 
 
+def admission_lock(bot_id, uid):
+    """Закрывает приём нового сообщения только на время окончательной доставки."""
+    return _locks.setdefault((bot_id, uid), asyncio.Lock())
+
+
 def current() -> Request | None:
     return _current.get()
 
@@ -209,7 +214,7 @@ async def run(
     from . import session
 
     key = (bot.id, uid)
-    async with _locks.setdefault(key, asyncio.Lock()):
+    async with admission_lock(bot.id, uid):
         state = load_state()
         record = bot_state(state, bot.id)
         if not resume and _seen(record, bot.id, request_id):

@@ -600,7 +600,7 @@ def active_edition():
 
 async def generate(mode: str, *, day_part: str | None = None, text: str = "", weather: dict | None = None,
                    context: dict | None = None, dialogue: dict | None = None,
-                   exclude=None, chosen=None, on_choice=None) -> dict:
+                   exclude=None, chosen=None, on_choice=None, returning=None) -> dict:
     from .. import llm, model_context
 
     if mode not in MODES or (mode == "reaction") != bool(text.strip()):
@@ -656,7 +656,15 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
     if studio:
         studio.turn.update(disposition=chosen, dispositionName=edition.moods[chosen][0])
     sections = edition.sections(mode, disposition=chosen, dialogue=dialogue is not None)
-    result = await call(task, sections, edition.temperature(mode, MASK, 0.85))
+    constraints = {}
+    if returning:
+        instruction = (PROMPTS / "apples/return.md").read_text("utf-8")
+        if returning == "group":
+            from ..llm_schema import GroupReturn
+            constraints["schema"] = TypeAdapter(GroupReturn)
+            instruction += " Обратись сразу ко всей компании без выбора адресата. До 300 знаков."
+        sections = {**sections, "Возвращение": instruction}
+    result = await call(task, sections, edition.temperature(mode, MASK, 0.85), **constraints)
     return {**result, "mask": chosen}
 
 

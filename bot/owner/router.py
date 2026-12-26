@@ -15,6 +15,7 @@ from ..services import waiting_messages
 from .admin import Admin
 from .compose import Unavailable
 from .flow import Publisher
+from .ledger import safe, track
 from .ui import Panels
 
 log = logging.getLogger(__name__)
@@ -60,12 +61,16 @@ def make_router(bot, runtime):
                                     text=message.text, message_id=message.message_id)
         store.remember_service(ui.owner, message.message_id)
         try:
-            finding = await waiting_messages.generate_finding()
+            with track(bot, "/waiting", True):
+                finding = await waiting_messages.generate_finding()
         except LLMError as exc:
             await ui.post(exc.user_message)
             return
         text = finding.terminal_text()
         mid = await ui.post(text, poem=True)
+        if admin.service:
+            safe(admin.service.book.private, ui.owner, mid, "sent", command="/waiting", size=len(text))
+            safe(admin.service.book.private, ui.owner, message.message_id, "command", command="/waiting")
         session_log.append_required(session_id=sid, role="assistant", kind="waiting",
                                     text=text, message_id=mid)
 
@@ -115,6 +120,13 @@ def make_router(bot, runtime):
             return
         edit = publisher.edits.pop(message.reply_to_message.message_id)
         await run(publisher.act, *edit, message.text)
+
+    @router.message(lambda m: bool(m.reply_to_message and authorized(m)
+                                   and m.reply_to_message.message_id in admin.inputs))
+    async def setting(message: Message):
+        store.remember_service(ui.owner, message.message_id)
+        kind = admin.inputs.pop(message.reply_to_message.message_id)
+        await run(admin.save_input, kind, message.text or "")
 
     def service_reply(message: Message):
         parent = message.reply_to_message

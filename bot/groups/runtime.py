@@ -10,6 +10,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 
 from .. import config, ratelimit
 from ..errors import LLMError
+from ..owner.ledger import safe, track
 from . import delivery, voice
 from .state import Room
 from .store import Store
@@ -19,6 +20,15 @@ MAX_ATTEMPTS = 3
 
 
 class Runtime:
+    admin = None
+    admin_unavailable = False
+
+    def paused(self):
+        return self.admin_unavailable or bool(self.admin and self.admin.book.epoch)
+
+    def initiatives(self):
+        return self.jobs_enabled and not self.paused() and not (self.admin and self.admin.book.stop)
+
     def __init__(self, bot, *, store=None, clock=time.time, jobs_enabled=None):
         self.bot = bot
         self.jobs_enabled = config.GROUP_JOBS_ENABLED if jobs_enabled is None else jobs_enabled
@@ -51,6 +61,8 @@ class Runtime:
         admin = status.status == "administrator"
         if admin != room.admin:
             room.set_admin(admin, self.now())
+            if self.admin:
+                safe(self.admin.book.visibility, room, not admin)
             self.store.save(room)
         if not writing:
             return True
@@ -64,6 +76,10 @@ class Runtime:
         return getattr(permissions, "can_send_messages", None) is True
 
     def close(self, room):
+        if self.admin:
+            safe(self.admin.away.pause, room)
+            safe(self.admin.book.event, "left:" + room.invite, "visibility", chat=room.chat,
+                 own=2, available=False)
         self.interrupt(room)
         room.stage = "left"
         room.publication_epoch = ""
@@ -90,18 +106,19 @@ class Runtime:
         def finished(_):
             self.tasks.pop(chat, None)
             latest = self.rooms[chat]
-            if latest.replies or latest is not room or (latest.automatic.get("resumed") and latest.due(self.now())):
+            if not self.paused() and (latest.replies or latest is not room or
+                    (self.initiatives() and latest.automatic.get("resumed") and latest.due(self.now()))):
                 self.enqueue(latest)
 
         task.add_done_callback(finished)
 
     def tick(self):
         for room in list(self.rooms.values()):
-            if (room.stage in {"approved", "leaving"}
+            if (room.stage == "leaving" or (room.stage == "approved" and not self.paused())
                     or (room.stage == "pending" and not room.request_id)
                     or (room.stage == "uncertain" and not room.notice_id)
                     or any(not job.get("notice_id") for job in room.unconfirmed.values())
-                    or room.replies or (self.jobs_enabled and room.due(self.now()))):
+                    or (room.replies and not self.paused()) or (self.initiatives() and room.due(self.now()))):
                 self.enqueue(room)
 
     async def shutdown(self):
@@ -153,17 +170,19 @@ class Runtime:
                 self.close(room)
                 return
             if room.stage == "approved":
+                if self.paused():
+                    return
                 await delivery.welcome(self.bot, self.store, room, self.now())
                 return
             if room.stage != "active":
                 return
             if not room.replies and room.unconfirmed:
                 await delivery.notify_delivery(self.bot, self.store, room)
-            if not room.available:
+            if not room.available or self.paused():
                 return
             if room.replies:
                 job = room.replies[0]
-            elif self.jobs_enabled and (kind := room.due(self.now())):
+            elif self.initiatives() and (kind := room.due(self.now())):
                 if room.automatic.get("kind") != kind:
                     room.automatic = {"kind": kind, "seq": room.seq}
                     self.store.save(room)
@@ -178,11 +197,11 @@ class Runtime:
                 return
 
         def valid():
-            if self.rooms.get(chat) is not room or not room.available:
+            if self.rooms.get(chat) is not room or not room.available or self.paused():
                 return False
             if job["kind"] == "reply":
                 return bool(room.replies) and room.replies[0] is job
-            return room.automatic is job and room.due(self.now()) == job["kind"]
+            return self.initiatives() and room.automatic is job and room.due(self.now()) == job["kind"]
 
         # Пока модель отвечает, продолжаем принимать сообщения и отзывы согласий.
         text = job.get("text")
@@ -211,6 +230,9 @@ class Runtime:
                 if text:
                     job["text"] = text
                     await delivery.send_job(self.bot, self.store, room, job, text, self.now())
+                elif self.admin:
+                    safe(self.admin.book.event, f"silent:{chat}:{job['seq']}:{job['kind']}",
+                         "decline", own=2, chat=chat)
             except Exception as exc:
                 if job.get("sending") and not valid():
                     await delivery.notify_delivery(self.bot, self.store, room)
@@ -222,7 +244,8 @@ class Runtime:
 
     async def generate(self, room, job, valid):
         async with ratelimit.public(chat=room.chat, uid=job.get("uid")):
-            return await voice.generate(self.store, room, job, self.now(), valid)
+            with track(self.bot, job["kind"], job.get("uid") == config.OWNER_TELEGRAM_ID):
+                return await voice.generate(self.store, room, job, self.now(), valid)
 
     async def membership(self, change, update_id):
         chat = change.chat.id
@@ -252,7 +275,10 @@ class Runtime:
             room.member_update = update_id
             room.member_at = at
             room.rename(change.chat.title)
+            was_admin = room.admin
             room.set_admin(change.new_chat_member.status == "administrator", at)
+            if self.admin and room.admin != was_admin:
+                safe(self.admin.book.visibility, room, was_admin)
             if not room.admin:
                 self.interrupt(room, automatic_only=True)
             if not change.from_user.is_bot:

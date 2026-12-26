@@ -39,6 +39,7 @@ class Publication:
     source: str = ""
     edit: str = ""
     mask: str = ""
+    manual_mask: bool = False
     # Только ссылки. Даже после восстановления нельзя читать слова из прежнего периода согласия.
     refs: list[list] = field(default_factory=list)
     boundary: int | None = None

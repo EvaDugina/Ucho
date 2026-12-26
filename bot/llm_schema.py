@@ -46,6 +46,10 @@ class LisaQuestion(LisaComposition):
     text: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"[^?\s][\s\S]*\?$")]
 
 
+class GroupReturn(LisaComposition):
+    text: Annotated[str, StringConstraints(max_length=300, pattern=r"\S")]
+
+
 class LisaWaiting(Reply):
     model_config = ConfigDict(extra="forbid")
     folders: list[Annotated[str, StringConstraints(

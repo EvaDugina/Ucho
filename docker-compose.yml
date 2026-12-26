@@ -3,6 +3,7 @@ services:
     build:
       context: .
       args:
+        UCHO_VERSION: ${UCHO_VERSION:-}
         # Public cache of the Docker Official Image. This avoids Docker Hub's
         # anonymous pull limit on fresh VPS deploys; override after docker login
         # with PYTHON_BASE_IMAGE=python:3.12-slim if needed.

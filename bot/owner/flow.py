@@ -9,6 +9,7 @@ from ..groups.state import MOSCOW
 from ..services import apples
 from . import compose, delivery, health, preferences
 from .compose import AUDIENCES, COMMANDS, Unavailable
+from .ledger import safe, track
 from .preferences import PERIODS, SURROUNDINGS, SWITCHES
 from .publications import (
     LIMIT,
@@ -312,7 +313,9 @@ class Publisher:
             self.edits = {key: value for key, value in self.edits.items() if value[0] != pid}
             item.version += 1
             self.book.save(item)
-            await self.perform(item, action, arg)
+            title = COMMANDS[item.mode].title if item.mode else "Готовая реплика"
+            with track(self.runtime.bot, "/send · " + title, True):
+                await self.perform(item, action, arg)
         except Unavailable as exc:
             if not self.book.current(item) or item.stage != "draft":
                 raise
@@ -362,6 +365,8 @@ class Publisher:
                                parent=item.preview_mid or None)
             return
         if action in {"send", "retry", "resume", "again", "seen", "skip"}:
+            if self.runtime.paused() and action not in {"seen", "skip"}:
+                raise Unavailable("Идёт обслуживание. Публикацию можно продолжить позже.")
             if action == "send":
                 if not publishable(item.text) or not item.frozen or item.stage != "draft":
                     raise Unavailable("Подтверди текущий предпросмотр.")
@@ -396,6 +401,7 @@ class Publisher:
                 return await self.too_long(item, len(arg))
             item.text = arg
             item.edit = ""
+            item.manual_mask = False
             self.book.save(item)
         else:
             if action != "repeat_edit":
@@ -414,4 +420,16 @@ class Publisher:
                 raise Unavailable("Доступ к переписке изменился. Черновик отменён.") from None
             finally:
                 self.book.generations.pop(item.id, None)
+            item.manual_mask = bool(action == "another" and arg)
+            self.book.save(item)
+        if self.runtime.admin:
+            record = self.runtime.admin.book.event
+            key = f"draft:{item.id}:{item.version}"
+            kind = {"another": "variant", "repeat_edit": "edit"}.get(action, action)
+            if item.declined:
+                safe(record, key, "decline", own=1)
+            else:
+                safe(record, key, "draft", own=1)
+                if kind in {"variant", "edit", "replace"}:
+                    safe(record, key + ":change", kind, own=1)
         await self.view(item)

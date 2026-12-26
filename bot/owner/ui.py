@@ -4,12 +4,23 @@ from __future__ import annotations
 from collections import OrderedDict
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import ForceReply, ReplyParameters
+from aiogram.types import ForceReply, MessageEntity, ReplyParameters
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
 from .. import config
 from ..groups.state import token
 from ..services.session_messages import pre_entity, split_for_telegram
+
+
+def headings(text):
+    entities = []
+    pos = 0
+    for line in text.splitlines(keepends=True):
+        title = line.rstrip().split(" · ", 1)[0]
+        if title and (not pos or ord(title[0]) > 8192):
+            entities.append(MessageEntity(type="bold", offset=pos, length=len(title.encode("utf-16-le"))//2))
+        pos += len(line.encode("utf-16-le"))//2
+    return entities
 
 
 class Panels:
@@ -19,7 +30,8 @@ class Panels:
         self.screens = OrderedDict()
         self.owner = config.OWNER_TELEGRAM_ID
 
-    async def post(self, text, *actions, poem=False, reply=False, widths=(1,), parent=None, replace=None):
+    async def post(self, text, *actions, poem=False, reply=False, widths=(1,), parent=None, replace=None,
+                   formatted=False):
         key = token()
         # В личке у запроса правки нет ни упоминания, ни исходного сообщения владельца для selective.
         keyboard = ForceReply() if reply else None
@@ -32,7 +44,8 @@ class Panels:
         if replace and len(parts) == 1:
             try:
                 await self.bot.edit_message_text(text, chat_id=self.owner, message_id=replace,
-                                                 parse_mode=None, reply_markup=keyboard)
+                                                 parse_mode=None, reply_markup=keyboard,
+                                                 **({"entities": headings(text)} if formatted else {}))
             except TelegramBadRequest:
                 # Старый экран мог быть удалён. Открываем новый с одноразовыми кнопками.
                 pass
@@ -44,7 +57,7 @@ class Panels:
                                                reply_parameters=ReplyParameters(
                                                    message_id=parent, allow_sending_without_reply=True
                                                ) if parent else None,
-                                               entities=[pre_entity(part)] if poem else None,
+                                               entities=[pre_entity(part)] if poem else headings(part) if formatted else None,
                                                reply_markup=keyboard if i == len(parts) - 1 else None)
             if self.store:
                 self.store.remember_service(self.owner, sent.message_id)
