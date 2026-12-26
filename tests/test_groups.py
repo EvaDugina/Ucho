@@ -396,6 +396,8 @@ async def test_context_cuts_only_oldest_and_retry_step(rig):
     assert apples._source(apples.DIALOGUE_CHOOSER).strip() in choice.args[1][0]["content"]
     for path in (apples.DIALOGUE, apples.SAMPLES):
         assert apples._source(path).strip() in reply.args[1][0]["content"]
+    assert apples.REACTION_VOICE in reply.args[1][0]["content"]
+    assert "Говори напрямую" not in reply.args[1][0]["content"]
     assert len(apples.active_edition().choices()) == 15
     assert not rig.room.reached
 

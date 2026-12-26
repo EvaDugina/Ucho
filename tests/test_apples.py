@@ -2,6 +2,7 @@
 import asyncio
 import itertools
 import json
+import re
 from copy import deepcopy
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -417,6 +418,33 @@ def test_time_upgrade_keeps_custom_edits_and_old_report(tmp_path):
             drafts.db.close()
 
 
+def test_dialogue_examples_keep_the_other_speaker_out_of_lisas_lines():
+    samples = apples.baseline().prompts[apples.SAMPLES]
+    # Первая строка пары принадлежит человеку. Он может обращаться к Лизе как угодно.
+    replies = [lines[1] for part in samples.strip().split("\n\n")
+               if len(lines := part.splitlines()) == 2]
+    assert len(replies) >= 16
+    address = re.compile(
+        r"\b(ты|тебя|тебе|тобой|тобою|тво[йяеёию]\w*|вы|вас|вам|вами|ваш\w*|пойд[её]м|расскажешь)\b",
+        re.IGNORECASE,
+    )
+    for line in replies:
+        assert not address.search(line), line
+
+
+def test_dialogue_addressing_is_independent_of_examples_and_does_not_apply_to_ask():
+    edition = apples.baseline()
+    for enabled in (True, False):
+        edition.reaction_options.examples = enabled
+        for mask in edition.choices():
+            parts = edition.sections("reaction", disposition=mask, dialogue=True)
+            assert ("Примеры" in parts) == enabled
+            assert apples.REACTION_VOICE in parts["Формат ответа"]
+        question = edition.sections("question")
+        assert apples.REACTION_VOICE not in "\n".join(question.values())
+        assert "вопросом собеседнику" in question["Формат ответа"]
+
+
 def test_dialogue_update_preserves_author_edits_and_old_examples(tmp_path):
     path = tmp_path / "trials.json"
     drafts = AppleDrafts(path)
@@ -699,7 +727,7 @@ async def test_private_start_dialogue_and_unauthorized_buttons(tg, stub_completi
     assert "Лиза. Разговор" in messages[0]["content"]
     assert apples._source(apples.SAMPLES).strip() in messages[0]["content"]
     assert apples._source(apples.DIALOGUE_CHOOSER).strip() in model.await_args_list[0].args[1][0]["content"]
-    assert "без прямого обращения к читателю" not in messages[0]["content"]
+    assert apples.REACTION_VOICE in messages[0]["content"]
     assert json.loads(messages[1]["content"])["history"] == [{"role": "assistant", "text": question.text}]
     mid = 1000 + len(tg.calls)
     with userctx.user_scope(guest):

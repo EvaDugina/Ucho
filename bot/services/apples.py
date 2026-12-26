@@ -29,6 +29,12 @@ PLACE_FILE = "apples/place.md"
 DIALOGUE = "masks/lisa-dialogue.md"
 DIALOGUE_CHOOSER = "apples/dialogue-choose.md"
 SAMPLES = "apples/dialogue-examples.md"
+# Формат отклика общий для лички и группы. Маской разговора пользуются также /ask и /send.
+REACTION_VOICE = (
+    "Откликнись от первого лица, без обращения к собеседнику. Даже в ответ на вопрос говори для себя. "
+    "Исключи «ты», «вы», «твой», «ваш» во всех падежах и глаголы второго лица даже без местоимения. "
+    "Не зови по имени, не давай советов, не приглашай к совместному действию и не задавай встречных вопросов."
+)
 GREETING = "apples/greeting.md"
 GROUP_FIRST = "masks/lisa-group-first.md"
 GROUP_CHOICE = "apples/group-choice.md"
@@ -178,8 +184,12 @@ _PREVIOUS_ACTIVE_DEFAULTS = {
     DIALOGUE: {
         "ec7ac4fe1fad1375f9e44ec160f99ed0925138d4d279b3b60377ca523621109f",
         "3ca8510904033bbdb903e7ac600e74dfec513a0d4a3054d068179608f2afffad",
+        "2142f17994a67fe26c0a99fb2b172042db28b8a0256acc08352d6cfe723a28d7",
     },
-    SAMPLES: {"a22e847346ae09c349427c9c813ac3ce1c493ee893ad435448f1293ff9c65547"},
+    SAMPLES: {
+        "a22e847346ae09c349427c9c813ac3ce1c493ee893ad435448f1293ff9c65547",
+        "0244c6fb95beb2e8379b463c2d2ec4ec421a5c03f56dd2f6cd5ae50ca9b431be",
+    },
 }
 _PREVIOUS_DEFAULTS = {
     POEM_FILE: {"c0e6abd5d30aa51b0730fb3260ff36b545132b49803b5d98fce15f6ad8d50005"},
@@ -471,7 +481,7 @@ class AppleEdition(Edition):
                 for k, v in self.speech_rules(task, MASK, dialogue=dialogue).items() if v
             )
         if dialogue or task == "question":
-            # Дневниковые эталоны и запрет обращаться к читателю несовместимы с беседой.
+            # У разговора и вопроса общая интонация, но разная адресованность.
             parts["Маска"] = self.prompts[DIALOGUE].strip()
             if LANGUAGE_FILE in self.prompts:
                 parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
@@ -489,7 +499,8 @@ class AppleEdition(Edition):
                 )
                 return {k: v for k, v in parts.items() if v}
             parts["Формат ответа"] = (
-                "Ответь на message, опираясь на history, reply и memories, когда они есть. "
+                "Повод для отклика — message. Учитывай history, reply и memories, когда они есть. "
+                f"{REACTION_VOICE} "
                 "Верни JSON с полями text (только твоя прямая речь) и mood (твоё настроение).")
             return {k: v for k, v in parts.items() if v}
         if task != "poem":
