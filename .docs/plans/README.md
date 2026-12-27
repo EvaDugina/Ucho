@@ -13,6 +13,7 @@
 
 | План | Связанные документы и границы согласования |
 |---|---|
+| [Независимый аудит MVP A и тайм-аут студии](ucho-independent-audit-9a985bd.md) | [Отчёт по 9a985bd](../review-mvp-a-independent-9a985bd.md) · локальная проверка без сервера |
 | [Исправление 15 дефектов и повторный аудит MVP A](ucho-mvp-a-fifteen-fixes.md) | [План в Pages](https://chatgpt.com/space/page_656b87b50aa081919a5a2de43e7e6ed9) · локальный стенд, без сервера |
 | [Голос Лизы в «Яблонной»](lisa-telegram-voice.md) | — |
 | [Права администраторов «Яблонной»](delegated-admins.md) | — |
