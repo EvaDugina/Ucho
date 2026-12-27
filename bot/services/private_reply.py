@@ -87,9 +87,37 @@ def _last_entry():
 
 
 def _new_entry(*, persist_empty=True):
-    last = _last_entry() if _can_manage() else None
+    last = _last_entry()
     session.start(persist_empty=persist_empty)
-    return last[0] if last else None
+    if last and (_can_manage() or last[1]["metadata"].get("command_version")):
+        return last[0]
+
+
+def live_controls(bot):
+    """Старый callback того же сообщения не должен погасить обновлённый редактор."""
+    record = request_runtime.bot_state(request_runtime.load_state(), bot.id)
+    editor = record.get("context_editor")
+    if editor and editor["initial"] and record["latest"].get("context_menu") == editor["id"]:
+        if _can_write(bot, editor["mode"], editor):
+            return editor["id"]
+    elif last := _last_entry():
+        meta = last[1]["metadata"]
+        if _can_write(bot, meta["mode"], meta):
+            return last[0]
+
+
+async def remove_revoked_controls(bot, uid):
+    with userctx.user_scope(uid):
+        if userctx.user_root().is_symlink() or not userctx.user_root().exists():
+            return
+        record = request_runtime.bot_state(request_runtime.load_state(), bot.id)
+        editor = record.get("context_editor")
+        if editor and not _can_write(bot, editor["mode"], editor):
+            await remove_buttons(bot, uid, editor["id"])
+        elif last := _last_entry():
+            meta = last[1]["metadata"]
+            if meta.get("command_version") and not _can_write(bot, meta["mode"], meta):
+                await remove_buttons(bot, uid, last[0])
 
 
 def _checkpoint(**fields):

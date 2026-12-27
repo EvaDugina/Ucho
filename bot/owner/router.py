@@ -8,7 +8,7 @@ from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
 from .. import config, lisa_lines, lisa_mode, request_runtime, userctx, vault
-from ..callbacks import acknowledge
+from ..callbacks import acknowledge, remove_buttons, remove_stale
 from ..errors import LLMError, LLMFormatError, VaultError
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
@@ -148,15 +148,31 @@ def make_router(bot, runtime):
             return
         if store.is_service(actor.ui.owner, message.message_id):
             return
-        parent = message.reply_to_message
-        if actor.war.pending and actor.war.material:
-            await run(actor, actor.war.clarify)
-        elif actor.war.pending and parent and not command.args and parent.chat.id == actor.ui.owner:
-            actor.war.origin = message.message_id
-            await run(actor, actor.war.accept, parent, True)
-        else:
-            await run(actor, actor.war.start, message, command.args)
+
+        async def open_news():
+            await actor.war.pages.close()
+            parent = message.reply_to_message
+            if actor.war.pending and actor.war.material:
+                await actor.war.clarify()
+            elif actor.war.pending and parent and not command.args and parent.chat.id == actor.ui.owner:
+                actor.war.origin = message.message_id
+                await actor.war.accept(parent, True)
+            else:
+                await actor.war.start(message, command.args)
+
+        await run(actor, open_news)
         store.remember_service(actor.ui.owner, message.message_id)
+
+    @router.callback_query(F.data.startswith("news:"))
+    async def news_choice(query: CallbackQuery):
+        if authorized(query) is not admin or not isinstance(query.message, Message):
+            if not runtime or not runtime.replaying:
+                await acknowledge(query, "Действие недоступно.")
+            return
+        if dialogue_pause.paused(bot.id, ui.owner):
+            return await acknowledge(query, "Диалог приостановлен. Открой /admin.")
+        await acknowledge(query)
+        await run(admin, admin.war.browse, query)
 
     @router.message(F.chat.type == "private", F.content_type == "text", Command("send", "admin", "waiting"))
     async def command(message: Message, command):
@@ -195,18 +211,24 @@ def make_router(bot, runtime):
         if not actor or not isinstance(query.message, Message):
             if not runtime or not runtime.replaying:
                 await acknowledge(query, "Действие недоступно.")
+                if private(query):
+                    await remove_stale(query)
             return
         action = actor.ui.consume(query)
         if not action:
             await acknowledge(query, "Кнопка устарела. Открой /admin.")
+            if query.message.message_id not in actor.ui.screens:
+                await remove_stale(query)
             return
         if dialogue_pause.paused(bot.id, actor.ui.owner):
             # При повреждении владельцу нужен доступ к сверке. Префикс own:
             # сам по себе не даёт разрешения на генерацию или публикацию.
             if not actor.chief or action[1] not in (actor.review_dialogue, actor.queue, actor.home):
                 await acknowledge(query, "Диалог приостановлен. Открой /admin.")
+                await remove_buttons(bot, actor.ui.owner, query.message.message_id)
                 return
         await acknowledge(query)
+        await remove_buttons(bot, actor.ui.owner, query.message.message_id)
         await run(actor, action[1], *action[2:])
 
     def expects_input(message: Message):
@@ -268,7 +290,9 @@ def make_router(bot, runtime):
         if actor:
             # Во время простоя вход мог быть записан уже после создания панели.
             from .war import WarMenu
+            pages = actor.war.pages
             actor.war = WarMenu(actor.ui, actor.publisher)
+            actor.war.pages = pages
             if actor.publisher:
                 actor.publisher.war = actor.war
             try:

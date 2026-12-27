@@ -191,14 +191,19 @@ async def test_uncertain_folder_reuses_ready_result_after_restart(owner, monkeyp
                             ui=Panels(owner.bot, owner.store, OWNER))
     with userctx.user_scope(OWNER):
         with pytest.raises(TimeoutError):
-            await waiting.accept(actor, SimpleNamespace(message_id=779, text="/waiting"))
+            await waiting.accept(actor, SimpleNamespace(message_id=779, text="/waiting", from_user=None))
         (path, old), = waiting.pending_items(owner.bot.id, OWNER)
         assert old["ready"] == {"form": "folder", "text": answer.text}
         assert len(calls) == 1 and not owner.sent
         await waiting.review(actor)
         assert len(calls) == 1 and "Продолжить" in str(owner.sent[-1][0].reply_markup)
+        await waiting.review(actor)
+        reminders = {msg.message_id for msg, _ in owner.sent}
+        owner.bot.edit_message_reply_markup = AsyncMock()
         await waiting.choose(actor, path, old, True)
         await waiting.choose(actor, path, old, True)
+        assert len(reminders) == 2
+        assert {c.kwargs["message_id"] for c in owner.bot.edit_message_reply_markup.await_args_list} == reminders
         assert calls == [answer.rich(), answer.rich()]
         assert not path.exists()
         model.assert_awaited_once()

@@ -19,7 +19,7 @@ from . import (
     userctx,
     vault,
 )
-from .callbacks import acknowledge
+from .callbacks import acknowledge, remove_stale
 from .commands import (
     BOT_COMMANDS,
     LISA_COMMANDS,
@@ -49,6 +49,7 @@ from .services.private_reply import (
     _last_entry,
     _new_entry,
     _write,
+    live_controls,
 )
 from .services.private_reply import (
     restore_entry as restore_entry,
@@ -217,6 +218,11 @@ async def command(message: Message, command: CommandObject):
                               resume=bool(active and active.is_retry))
 
 
+async def _clean_stale(callback):
+    if isinstance(callback.message, Message) and callback.message.message_id != live_controls(callback.bot):
+        await remove_stale(callback)
+
+
 @router.callback_query(F.data.startswith("ctx:"))
 async def select_context(callback: CallbackQuery):
     if not isinstance(callback.message, Message):
@@ -231,7 +237,8 @@ async def select_context(callback: CallbackQuery):
         await _variant(callback, redo=True)
         return
     if not callback.data.startswith("ctx:write:"):
-        await request_runtime.edit_controls(callback.bot.id, uid, key, lambda record: _edit(callback, record))
+        if not await request_runtime.edit_controls(callback.bot.id, uid, key, lambda record: _edit(callback, record)):
+            await _clean_stale(callback)
         return
     target = {}
 
@@ -255,7 +262,8 @@ async def select_context(callback: CallbackQuery):
         await _write(callback.bot, mode=target["mode"], order=target["order"], reply=target.get("reply"),
                      sender=callback.from_user)
 
-    await request_runtime.run(callback.bot, uid, key, work, claim=claim, resume=retry)
+    if not await request_runtime.run(callback.bot, uid, key, work, claim=claim, resume=retry):
+        await _clean_stale(callback)
 
 
 @router.message(F.text.startswith("/"))
@@ -394,10 +402,12 @@ async def _variant(callback, *, redo=False):
                      previous=previous, redo=redo, chosen=None if redo else apples.VARIANTS[callback.data])
 
     active = model_context.experiment.get()
-    await request_runtime.run(callback.bot, userctx.current_uid(), f"callback:{callback.id}", work,
-                              claim=valid, resume=bool(active and active.is_retry))
+    if not await request_runtime.run(callback.bot, userctx.current_uid(), f"callback:{callback.id}", work,
+                                    claim=valid, resume=bool(active and active.is_retry)):
+        await _clean_stale(callback)
 
 
 @router.callback_query()
 async def stale(callback: CallbackQuery):
     await acknowledge(callback, lisa_lines.STALE)
+    await _clean_stale(callback)

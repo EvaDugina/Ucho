@@ -1,16 +1,12 @@
 """Варианты одной реакции. Привязка кнопки проверяется по доставленному сообщению в raw."""
 from __future__ import annotations
 
-import asyncio
-import logging
-
 from aiogram.types import CallbackQuery, Message
 
 from .. import llm, request_runtime, session, session_log, telegram_ids, userctx
+from ..callbacks import remove_buttons
 from ..voice_config import TELEGRAM_VOICES
 from . import session_messages
-
-log = logging.getLogger(__name__)
 
 
 def _latest():
@@ -43,15 +39,6 @@ def valid_choice(callback: CallbackQuery) -> bool:
     ids = telegram_ids.ChatMessages.current().message_ids(last)
     return bool(ids and ids[-1] == callback.message.message_id
                 and key != (details.get("variant") or details["voice"]["mask"]))
-
-
-async def remove_buttons(bot, uid: int, mid: int):
-    # Даже если Telegram не разрешил правку, проверка в valid_choice отклонит старую кнопку.
-    try:
-        async with asyncio.timeout(2):
-            await bot.edit_message_reply_markup(chat_id=uid, message_id=mid, reply_markup=None)
-    except Exception:
-        log.warning("Не удалось убрать кнопки прежней реакции id=%s", mid)
 
 
 async def clean_context(message: Message) -> dict:

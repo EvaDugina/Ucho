@@ -80,6 +80,7 @@ async def review(actor):
                 "Остался запрос /waiting. Ответ мог уже прийти. Выполнить ещё раз?",
                 ("Продолжить", choose, actor, path, item, True),
                 ("Отмена", choose, actor, path, item, False),
+                scope=("waiting", path),
             )
 
 
@@ -91,9 +92,11 @@ async def choose(actor, path, item, retry):
         # Все экраны прежней попытки теряют силу до первого await.
         item = dict(item, step="accepted", attempt=uuid4().hex)
         atomic_write_json(path, item)
+        await actor.ui.close(("waiting", path))
         await run(actor, path, item)
     else:
         close(path)
+        await actor.ui.close(("waiting", path))
         await actor.ui.post("Выбор отменён.")
 
 

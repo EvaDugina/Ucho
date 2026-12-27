@@ -41,6 +41,7 @@ class Team:
 
     async def home(self):
         self.guard()
+        await self.ui.close("team")
         self.screen = self.request = None
         entries = [("➕ Добавить администратора", self.add)]
         for grant in self.directory.all():
@@ -105,6 +106,7 @@ class Team:
 
     async def show(self, section="main", chat=None, page=0):
         self.guard()
+        await self.ui.close("team")
         g = self.draft
         self.screen = token()
         buttons = []
@@ -202,7 +204,7 @@ class Team:
         if section != "main":
             button("К карточке", "show")
         buttons.append(("К списку", self.home))
-        await self.ui.post("\n".join(body), *buttons, formatted=True)
+        await self.ui.post("\n".join(body), *buttons, formatted=True, scope="team")
 
     def details(self, g):
         # Пока ссылка ждала кандидата, бот мог вступить в новые беседы.
@@ -311,8 +313,12 @@ class Team:
         if not self.directory.change(grant, existing=existing, invite=invite, remove=remove):
             raise Unavailable("Карточка устарела. Открой список администраторов заново.")
         service = self.admin.service
-        service.changed(grant.uid)
+        previous = service.changed(grant.uid)
         await commands.update_delegate(self.ui.bot, grant.uid, None if remove else grant)
+        if previous:
+            await previous[1].ui.close()
+        from ..services.private_reply import remove_revoked_controls
+        await remove_revoked_controls(self.ui.bot, grant.uid)
         await self.ui.post(
             "Администратор удалён." if remove else "✅ Назначение сохранено.",
             ("👥 Администраторы", self.home),

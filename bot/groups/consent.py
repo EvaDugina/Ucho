@@ -8,6 +8,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 
 from .. import config, lisa_lines
+from ..callbacks import remove_buttons
 from ..services import reply_quote
 from ..telegram_extras import DeleteNotice, EditNotice, SendPrivateNotice
 from . import delivery
@@ -61,13 +62,15 @@ class Notice:
         ]))
 
 
-def forget(runtime, chat, uid=None):
+def forget(runtime, chat, uid=None, *, dismiss=True):
     for key in list(runtime.notices):
         if key[0] == chat and (uid is None or key[1] == uid):
             item = runtime.notices.pop(key)
             item.text = ""
             if item.timer:
                 item.timer.cancel()
+            if dismiss and item.identifier:
+                runtime.cleanup(_dismiss(runtime.bot, chat, item))
 
 
 def active(runtime, room, item):
@@ -93,8 +96,10 @@ def prepare(runtime, room, message):
     """Вызывается под замком комнаты после сохранения счётчика входа."""
     uid, chat = message.from_user.id, room.chat
     old = runtime.notices.get((chat, uid))
-    forget(runtime, chat, uid)
+    forget(runtime, chat, uid, dismiss=False)
     if not room.admin or runtime.replaying or runtime.paused():
+        if old and old.identifier:
+            runtime.cleanup(_dismiss(runtime.bot, chat, old))
         return
     parent = message.reply_to_message
     item = Notice(room.invite, room.publication_epoch, uid, message.message_id, int(message.date.timestamp()),
@@ -113,7 +118,7 @@ def prepare(runtime, room, message):
 async def send(runtime, room, item, old):
     chat, uid = room.chat, item.uid
     try:
-        if old and old.deadline > runtime.now():
+        if old:
             await _dismiss(runtime.bot, chat, old)
         async with asyncio.timeout(4):
             async with runtime.locks[chat]:
@@ -129,8 +134,10 @@ async def send(runtime, room, item, old):
             receiver = getattr(notice, "receiver_user", None)
             if receiver and (receiver.get("id") if isinstance(receiver, dict) else receiver.id) != uid:
                 return
-            if type(identifier) is int and identifier > 0 and active(runtime, room, item):
+            if type(identifier) is int and identifier > 0:
                 item.identifier = identifier
+                if not active(runtime, room, item):
+                    await _dismiss(runtime.bot, chat, item)
     except (TelegramAPIError, TimeoutError, OSError, ValueError):
         # Никогда не отправляем ту же просьбу без адресата.
         return
@@ -185,12 +192,14 @@ async def handle(runtime, query, update_id):
                     return False
             except (TelegramAPIError, OSError, TimeoutError):
                 return False
-            room.panels.pop(str(uid), None)
+            panel = room.panels.pop(str(uid), {})
             runtime.store.grant(room, uid, update_id, sender=query.from_user, question=dict(
                 uid=uid, text=item.text, ids=[item.mid], at=item.at, thread=item.thread,
                 parent=item.parent, kind="direct", entities=item.entities))
             runtime.interrupt(room, automatic_only=True)
             runtime.enqueue(room)
-        forget(runtime, chat, uid)
+            if panel.get("mid"):
+                runtime.cleanup(remove_buttons(runtime.bot, uid, panel["mid"]))
+        forget(runtime, chat, uid, dismiss=False)
     await _dismiss(runtime.bot, chat, item)
     return True

@@ -10,7 +10,7 @@ from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
 
 from .. import config, request_runtime
 from .. import lisa_lines as lines
-from ..callbacks import acknowledge
+from ..callbacks import acknowledge, remove_buttons, remove_stale
 from ..owner.ledger import safe
 from ..owner.reports import update_marks
 from ..services import reply_quote
@@ -60,11 +60,14 @@ async def _panel(runtime, room, uid, *, view=None):
         actions = (*actions, extra)
         markup.inline_keyboard.extend(delivery.buttons(room, nonce, extra).inline_keyboard)
     sent = await runtime.bot.send_message(uid, f"«{room.title}»\n\n{text}", reply_markup=markup)
+    previous = room.panels.get(key, {}).get("mid")
     mid = delivery.remember(room, uid, sent)
     room.panels[key] = {"mid": mid, "nonce": nonce, "actions": [action for _, action in actions]}
     if view == "revoke_only":
         room.panels[key]["revoke_only"] = True
     runtime.store.save(room)
+    if previous and previous != mid:
+        await remove_buttons(runtime.bot, uid, previous)
 
 
 async def _notice(runtime, room, uid, text):
@@ -183,6 +186,7 @@ async def callback(runtime, query, update_id=0):
     _, invite, nonce, action = fields
     room = runtime.room_for(invite)
     if not room:
+        await remove_stale(query)
         return False
     async with runtime.locks[room.chat]:
         if runtime.rooms.get(room.chat) is not room:
@@ -190,8 +194,21 @@ async def callback(runtime, query, update_id=0):
         if action in OWNER_ACTIONS:
             if uid != config.OWNER_TELEGRAM_ID:
                 return False
-            return await _owner(runtime, room, action, nonce, msg.message_id)
-        return await _participate(runtime, room, uid, action, nonce, msg.message_id, update_id)
+            accepted = await _owner(runtime, room, action, nonce, msg.message_id)
+            # Временный запрет повтора доставки не закрывает остальные решения.
+            current = ((room.stage == "pending" and room.request_id == msg.message_id)
+                       or (room.stage == "uncertain" and room.notice_id == msg.message_id)
+                       or any(x.get("notice_id") == msg.message_id for x in room.unconfirmed.values()))
+        else:
+            accepted = await _participate(runtime, room, uid, action, nonce, msg.message_id, update_id)
+            if accepted and action in {"details", "back", "reopen"}:
+                return True  # Предыдущую разметку уже сняла _panel.
+            current = room.panels.get(str(uid), {}).get("mid") == msg.message_id
+    if accepted:
+        await remove_buttons(runtime.bot, uid, msg.message_id)
+    elif not current:
+        await remove_stale(query)
+    return accepted
 
 
 def is_revocation(query):

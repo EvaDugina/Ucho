@@ -5,6 +5,7 @@ import logging
 import sqlite3
 
 from .. import config
+from ..callbacks import remove_buttons
 from ..groups import consent, delivery
 from ..groups.state import token
 from ..services import dialogue_pause
@@ -195,11 +196,14 @@ class Admin(Dashboard):
         async with self.runtime.locks[room.chat]:
             self.lookup(invite)
             if room.attempt == nonce and room.stage in {"pending", "uncertain"}:
+                old = room.request_id if room.stage == "pending" else room.notice_id
                 room.request_id = room.notice_id = 0
                 room.attempt = token()
                 await delivery.notify(self.ui.bot, self.runtime.store, room)
             elif nonce in room.unconfirmed:
-                room.unconfirmed[nonce].pop("notice_id", None)
+                old = room.unconfirmed[nonce].pop("notice_id", None)
                 await delivery.notify_delivery(self.ui.bot, self.runtime.store, room)
             else:
                 raise Unavailable("Решение уже принято.")
+        if old:
+            await remove_buttons(self.ui.bot, self.ui.owner, old)

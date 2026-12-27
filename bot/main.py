@@ -27,6 +27,7 @@ from .intake import DurableDispatcher
 from .logging_setup import configure_logging
 from .owner.ledger import office, safe
 from .owner.router import make_router as owner_router
+from .owner.ui import cleanup_panels
 from .scheduler import start_scheduler
 from .services import dialogue_pause, private_reply, waiting_messages
 from .services.apples import validate_prompts
@@ -72,6 +73,7 @@ async def run_bot(bot: Bot) -> None:
             backup_failed = True
 
     await waiting_messages.cleanup(bot, OWNER_TELEGRAM_ID)
+    await cleanup_panels(bot)
     try:
         waiting_messages.catalog()
     except Exception:

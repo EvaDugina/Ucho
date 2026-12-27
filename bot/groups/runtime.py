@@ -9,6 +9,7 @@ from collections import defaultdict
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 
 from .. import config, ratelimit
+from ..callbacks import remove_buttons
 from ..errors import LLMError
 from ..owner.ledger import safe, track
 from . import consent, delivery, voice
@@ -38,6 +39,7 @@ class Runtime:
         self.notices = {}
         self.locks = defaultdict(asyncio.Lock)
         self.tasks = {}
+        self.cleanups = set()
         self.generating = {}
         self.replaying = True
         self.blocked = set()
@@ -78,8 +80,31 @@ class Runtime:
         permissions = chat.permissions if status.status == "member" else status
         return getattr(permissions, "can_send_messages", None) is True
 
+    def cleanup(self, work):
+        # Telegram не должен задерживать отзыв согласия или выход из группы.
+        task = asyncio.create_task(work)
+        self.cleanups.add(task)
+        task.add_done_callback(self.cleanups.discard)
+
+    def close_panels(self, room, *, replaced=False):
+        owner = config.OWNER_TELEGRAM_ID
+        mids = [job.get("notice_id") for job in room.unconfirmed.values()]
+        if room.stage in {"pending", "uncertain"}:
+            mids.append(room.request_id if room.stage == "pending" else room.notice_id)
+        for mid in mids:
+            if mid:
+                self.cleanup(remove_buttons(self.bot, owner, mid))
+        for uid, panel in list(room.panels.items()):
+            # После выхода остаётся возможность отозвать своё согласие.
+            if not replaced and uid in room.grants and "revoke" in panel.get("actions", ["revoke"]):
+                continue
+            if panel.get("mid"):
+                del room.panels[uid]
+                self.cleanup(remove_buttons(self.bot, int(uid), panel["mid"]))
+
     def close(self, room):
         consent.forget(self, room.chat)
+        self.close_panels(room)
         if self.admin:
             safe(self.admin.away.pause, room)
             safe(self.admin.book.event, "left:" + room.invite, "visibility", chat=room.chat,
@@ -133,6 +158,7 @@ class Runtime:
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*self.cleanups, return_exceptions=True)
 
     async def run(self, chat):
         try:
@@ -274,6 +300,7 @@ class Runtime:
                             invited_by=change.from_user.full_name)
                 if previous:
                     consent.forget(self, chat)
+                    self.close_panels(previous, replaced=True)
                     self.interrupt(previous)
                     room.seq = room.reset = previous.seq
                     room.grants = previous.grants

@@ -76,6 +76,7 @@ class Dashboard:
         if not self.chief:
             return await self.delegate_home()
         if self.team:
+            await self.ui.close("team")
             self.team.screen = self.team.request = None
         if not self.service:
             return await self.panel(

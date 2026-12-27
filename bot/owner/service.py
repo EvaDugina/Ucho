@@ -59,7 +59,7 @@ class Service:
     def changed(self, uid):
         if self.publisher:
             self.publisher.restrict(uid)
-        self.invalidate_session(uid)
+        return self.invalidate_session(uid)
 
     def uncertain(self):
         with self.book.db() as db:

@@ -1,6 +1,8 @@
 """Одноразовые кнопки. В Telegram уходит только ключ экрана и номер действия."""
 from __future__ import annotations
 
+import json
+import logging
 import re
 from collections import OrderedDict
 
@@ -8,9 +10,30 @@ from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import ForceReply, MessageEntity, ReplyParameters
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from .. import config, formatting
+from .. import config, formatting, userctx
+from ..atomic import atomic_write_json
+from ..callbacks import remove_buttons
 from ..groups.state import token
 from ..services.session_messages import pre_entity, split_for_telegram
+
+log = logging.getLogger(__name__)
+
+
+async def cleanup_panels(bot):
+    """После перезапуска обработчики own: утрачены. Сохранены только адреса клавиатур."""
+    for path in (userctx.system_root() / "users").glob(f"*/.ucho/panels-{bot.id}.json"):
+        home = path.parent.parent
+        if not home.name.isdecimal() or any(p.is_symlink() for p in (path, path.parent, home)):
+            continue
+        try:
+            mids = json.loads(path.read_text("utf-8"))
+            if not isinstance(mids, list) or not all(type(mid) is int and mid > 0 for mid in mids):
+                continue
+            for mid in mids:
+                await remove_buttons(bot, int(home.name), mid)
+            path.unlink(missing_ok=True)
+        except (ValueError, OSError):
+            log.warning("Не удалось проверить старые клавиатуры служебного меню")
 
 
 def headings(text):
@@ -54,7 +77,7 @@ class Panels:
         return bool(grant and grant.version == self.version)
 
     async def post(self, text, *actions, poem=False, reply=False, widths=(1,), parent=None, replace=None,
-                   formatted=False, markup=None, require_parent=False, entities=None):
+                   formatted=False, markup=None, require_parent=False, entities=None, scope=None):
         if not self.valid():
             return None
         key = token()
@@ -82,7 +105,7 @@ class Panels:
                 # Старый экран мог быть удалён. Открываем новый с одноразовыми кнопками.
                 pass
             else:
-                self._remember(key, replace, actions)
+                await self._remember(key, replace, actions, scope)
                 return replace
         for i, part in enumerate(parts):
             if not self.valid():
@@ -96,23 +119,51 @@ class Panels:
             if self.store:
                 self.store.remember_service(self.owner, sent.message_id)
         if actions:
-            self._remember(key, sent.message_id, actions)
+            await self._remember(key, sent.message_id, actions, scope)
         return sent.message_id
 
-    def _remember(self, key, mid, actions):
-        self.screens[key] = mid, actions
+    def _save_ids(self):
+        with userctx.user_scope(self.owner):
+            path = userctx.user_root() / ".ucho" / f"panels-{self.bot.id}.json"
+            if any(p.is_symlink() for p in (path, path.parent, path.parent.parent)):
+                return
+            try:
+                atomic_write_json(path, list(self.screens))
+            except OSError:
+                log.warning("Не удалось сохранить адреса служебных клавиатур")
+
+    async def _remember(self, key, mid, actions, scope):
+        # editMessageText заменяет клавиатуру на том же сообщении. Позднее
+        # нажатие из старой разметки не должно убрать новую.
+        self.screens.pop(mid, None)
+        if actions:
+            self.screens[mid] = key, actions, scope
         while len(self.screens) > 96:
-            self.screens.popitem(last=False)
+            old, _ = self.screens.popitem(last=False)
+            await remove_buttons(self.bot, self.owner, old)
+        self._save_ids()
+
+    async def close(self, scope=None):
+        mids = [mid for mid, (_, _, tag) in self.screens.items() if scope is None or tag == scope]
+        for mid in mids:
+            del self.screens[mid]
+        for mid in mids:
+            if mid not in self.screens:
+                await remove_buttons(self.bot, self.owner, mid)
+        if mids:
+            self._save_ids()
 
     def consume(self, query):
         fields = query.data.split(":")
         if len(fields) != 3 or not fields[2].isascii() or not fields[2].isdecimal() or len(fields[2]) > 3:
             return None
         _, key, number = fields
-        mid, actions = self.screens.get(key, (None, ()))
-        if query.message.message_id != mid or int(number) >= len(actions):
+        mid = query.message.message_id
+        expected, actions, _ = self.screens.get(mid, (None, (), None))
+        if key != expected or int(number) >= len(actions):
             return None
-        del self.screens[key]
+        del self.screens[mid]
+        self._save_ids()
         return actions[int(number)]
 
     async def listing(self, title, entries, page=0, footer=(), parent=None):
