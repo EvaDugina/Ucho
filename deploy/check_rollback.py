@@ -26,11 +26,16 @@ def check_state(path):
 
 
 def check(root, *, previous_version):
+    if previous_version != RECOVERY_VERSION:
+        raise ValueError("incompatible recovery version")
+    check_quiet(root)
+
+
+def check_quiet(root):
+    """Проверяем также перед заменой бота, пока старый экземпляр остановлен."""
     def failed(error):
         raise error
 
-    if previous_version != RECOVERY_VERSION:
-        raise ValueError("incompatible recovery version")
     if not root.is_dir() or root.is_symlink() or (root / ".ucho/restored").exists():
         raise ValueError("manual inspection required")
     for directory, folders, files in os.walk(root, onerror=failed):

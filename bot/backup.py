@@ -118,6 +118,31 @@ async def create_backup_async(source, destination, *, keep=4, now=None, weekly=N
             raise
 
 
+def snapshot_entries(source: Path):
+    """Единые правила обхода для создания снимка и последней сверки перед запуском."""
+    for root, dirs, files in os.walk(source, onerror=_fail_walk, followlinks=False):
+        current = Path(root)
+        excluded_dirs = {".git", ".obsidian", ".ssh"}
+        for name in dirs:
+            if name not in excluded_dirs and (current / name).is_symlink():
+                raise ValueError(f"symlink in backup source: {current / name}")
+        dirs[:] = sorted(name for name in dirs if name not in excluded_dirs)
+        relative_dir = current.relative_to(source)
+        yield relative_dir, None
+        for name in sorted(files):
+            if (
+                name.endswith(".tmp")
+                or name == ".env"
+                or name.startswith(".env.")
+                or name.endswith((".pem", ".key", ".ppk"))
+            ):
+                continue
+            original = current / name
+            if original.is_symlink() or not original.is_file():
+                raise ValueError(f"unsafe backup source file: {original}")
+            yield original.relative_to(source), original
+
+
 def _freeze(source, destination, keep, now):
     """Пока копируем изменяемые файлы и SQLite, цикл бота не меняет хранилище."""
     if not 1 <= keep <= 4:
@@ -141,28 +166,11 @@ def _freeze(source, destination, keep, now):
     data.mkdir()
     sizes = {}
     try:
-        for root, dirs, files in os.walk(source, onerror=_fail_walk, followlinks=False):
-            current = Path(root)
-            excluded_dirs = {".git", ".obsidian", ".ssh"}
-            for name in dirs:
-                if name not in excluded_dirs and (current / name).is_symlink():
-                    raise ValueError(f"symlink in backup source: {current / name}")
-            dirs[:] = sorted(name for name in dirs if name not in excluded_dirs)
-            relative_dir = current.relative_to(source)
-            (data / relative_dir).mkdir(parents=True, exist_ok=True)
-            for name in sorted(files):
-                if (
-                    name.endswith(".tmp")
-                    or name == ".env"
-                    or name.startswith(".env.")
-                    or name.endswith((".pem", ".key", ".ppk"))
-                ):
-                    continue
-                original = current / name
-                if original.is_symlink() or not original.is_file():
-                    raise ValueError(f"unsafe backup source file: {original}")
-                relative = original.relative_to(source)
-                target = data / relative
+        for relative, original in snapshot_entries(source):
+            target = data / relative
+            if original is None:
+                target.mkdir(parents=True, exist_ok=True)
+            else:
                 sizes[relative] = original.stat().st_size
                 shutil.copy2(original, target)
         return staging, final, stamp, sizes

@@ -21,6 +21,10 @@ echo fake-private-message >&2
 read -r id image status < live
 case "$*" in
     "container inspect "*)
+        if [[ $4 == *'println .Source'* && $4 != *Destination* ]]; then
+            echo "$LAB/vault"
+            exit
+        fi
         case "$4" in
             *working_dir*) echo "$LAB/app";;
             *config_files*) echo "$LAB/app/docker-compose.yml,$LAB/compose.server.yml";;
@@ -48,12 +52,33 @@ case "$*" in
             '{{.Id}}') echo "$id";;
             '{{.Image}}') echo "$image";;
             '{{.State.Status}}') echo "$status";;
+            '{{.State.ExitCode}} {{.State.OOMKilled}}')
+                if [[ $fault == killed ]]; then echo '137 true'; else echo '0 false'; fi;;
             *) exit 44;;
         esac;;
+    'container ls -q --no-trunc')
+        if [[ $status == running ]]; then echo "$id"; fi
+        if [[ $fault == writer_before || ( $fault == writer_late && -f taken ) ]]; then echo "$config"; fi;;
+    'container ls -aq '*'name=^/ucho-cutover-'*)
+        if [[ -f helper ]]; then echo "$next"; fi;;
     'container ls '*) echo "$id";;
     'stop '*)
-        [[ $2 == "$id" && "$image" == "$new" && $fault != stop_failed ]]
-        echo "$id $image exited" > live;;
+        if [[ $image == "$old" ]]; then
+            [[ $2 == --time && $3 == 30 ]]
+            shift 2
+        fi
+        [[ $2 == "$id" && $status == running ]]
+        if [[ $image == "$new" ]]; then
+            [[ $fault != stop_failed ]]
+        else
+            [[ $fault != stop_refused && $image == "$old" ]]
+            if [[ $fault == hangup ]]; then kill -HUP "$PPID"; fi
+        fi
+        echo "$id $image exited" > live
+        [[ $fault != lost_stop ]];;
+    'start '*)
+        [[ $2 == "$id" && $image == "$old" && $status == exited && $fault != start_failed ]]
+        echo "$id $image running" >live;;
     'volume ls --filter name=^ucho_group-keys$ --format {{.Name}}')
         if [[ -f volume ]]; then echo ucho_group-keys; fi;;
     'volume inspect '*)
@@ -70,6 +95,7 @@ case "$*" in
         fi
         if [[ $5 == sha256:* ]]; then echo "$5"; else cat "$5"; fi;;
     'image tag '*)
+        if [[ $fault == tag_error && $3 == "$new" ]]; then exit 1; fi
         if [[ $3 == sha256:* ]]; then echo "$3" > "$4"; else cat "$3" > "$4"; fi;;
     'compose -p ucho -f docker-compose.yml -f ../compose.server.yml '*)
         [[ $VAULT_HOST_PATH == "$LAB/vault" && $BACKUP_HOST_PATH == "$LAB/backups" ]]
@@ -79,13 +105,15 @@ case "$*" in
             'config --images') echo ucho-bot;;
             'config --volumes')
                 if grep -q '^  group-keys:' app/docker-compose.yml; then echo group-keys; fi;;
-            'ps -q bot') echo "$id";;
+            'ps -q bot') if [[ $status == running ]]; then echo "$id"; fi;;
+            'ps -aq bot') echo "$id";;
             '-f - build bot')
                 grep -q 'image: ucho-bot:candidate' || exit 47
                 [[ $(cat "ucho-bot:rollback-${old#sha256:}") == "$old" ]]
                 [[ $fault != build ]]
                 echo "$new" > ucho-bot:candidate;;
             'up -d --no-deps --no-build --pull never --force-recreate bot')
+                [[ $status == exited ]]
                 image=$(cat ucho-bot)
                 if grep -q '^  group-keys:' app/docker-compose.yml; then
                     if [[ ! -f volume ]]; then echo "local local plain ucho group-keys first" >volume; fi
@@ -98,6 +126,32 @@ case "$*" in
             *) exit 45;;
         esac;;
     'run --rm --pull never --network none '*)
+        if [[ $* == *'command -v timeout'* ]]; then
+            [[ $status == running && $fault != copies_denied ]]
+            exit
+        fi
+        if [[ $* == *'python -m deploy.cutover '* ]]; then
+            [[ $status == exited && $image == "$old" && $* != *volumes-from* && $* != *group-keys* ]]
+            [[ $* == *"src=$LAB/vault,dst=/vault,readonly"* && $* == *"src=$LAB/backups/cutover,dst=/cutover"* ]]
+            if [[ $* == *' --confirm '* ]]; then
+                [[ $* == *'dst=/cutover,readonly'* && -f taken && $fault != changed_source ]]
+                [[ $* == *" --confirm backup-20261227T130000000000Z $config $updated" ]]
+                echo OK
+                exit
+            fi
+            touch taken
+            case "$fault" in
+                snapshot_failed|start_failed) exit 1;;
+                leaked_helper) touch helper; exit 124;;
+                snapshot_timeout) exit 124;;
+                changed_id) echo "$next $image exited" >live;;
+                switched_keys) echo "local local plain ucho group-keys second" >volume;;
+                restarted) echo "$id $image running" >live;;
+                invalid_snapshot) echo "garbage"; exit;;
+            esac
+            echo "backup-20261227T130000000000Z $config $updated 8 4096"
+            exit
+        fi
         if [[ $* == *deploy.check_rollback* ]]; then
             [[ $* == *"--volumes-from $id:ro $new python -m deploy.check_rollback 2" && $status == exited && ! -f pending && $fault != unreadable ]]
             exit
@@ -158,8 +212,8 @@ class ReleaseTest(unittest.TestCase):
         (self.app / ".git/info/exclude").write_text(".env\n")
         for file in ("app/.env", "compose.server.yml"):
             (self.lab / file).touch()
-        for folder in ("app/.logs", "vault", "backups"):
-            (self.lab / folder).mkdir()
+        for folder in ("app/.logs", "vault", "backups", "backups/cutover", "cutover-control"):
+            (self.lab / folder).mkdir(mode=0o700)
         (self.lab / "live").write_text(f"{'e'*64} {self.old} running\n")
         (self.lab / "ucho-bot").write_text(self.old + "\n")
         self.stub("git", """#!/bin/bash
@@ -167,7 +221,7 @@ if [[ $* == 'remote get-url --all origin' ]]; then echo https://github.com/EvaDu
 else exec /usr/bin/git "$@"; fi
 """)
         self.stub("docker", DOCKER)
-        self.stub("sleep", "#!/bin/bash\nexit 0\n")
+        self.stub("sleep", '#!/bin/bash\nif [[ $1 == 1 ]]; then /bin/sleep 0.01; fi\n')
 
     def stub(self, name, text):
         path = self.lab / name
@@ -191,11 +245,53 @@ else exec /usr/bin/git "$@"; fi
         self.git("-C", "source", "push", "origin", "master")
 
     def remote(self, *args, ok=True):
-        result = subprocess.run(["bash", "-s", "--", *args], input=PACKAGE.read_text(),
-                                cwd=self.lab, env=self.env, capture_output=True, text=True, timeout=15)
-        self.assertNotIn("fake-private-message", result.stdout + result.stderr)
-        self.assertEqual(result.returncode == 0, ok, result.stdout + result.stderr)
-        return result.stdout.strip()
+        # Оператор отвечает по независимому каналу. Пакет по-прежнему целиком идёт в stdin.
+        package = PACKAGE.read_text()
+        if self.env["fault"] == "no_receipt":
+            package = package.replace("SECONDS + 300", "SECONDS + 2")
+        with subprocess.Popen(["timeout", "-k", "3", "16", "bash", "-s", "--", *args], cwd=self.lab,
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              env=self.env, text=True) as proc:
+            proc.stdin.write(package)
+            proc.stdin.close()
+            lines = []
+            for line in proc.stdout:
+                lines.append(line)
+                if line.startswith(("ARM ", "SNAPSHOT ")):
+                    self.acknowledge(line.split())
+            result = "".join(lines)
+            self.assertNotIn("fake-private-message", result)
+            proc.wait()
+            # 124 также возвращает штатный тайм-аут помощника после успешного возврата.
+            if self.env["fault"] not in {"snapshot_timeout", "leaked_helper"}:
+                self.assertNotEqual(proc.returncode, 124, result)
+            self.assertEqual(proc.returncode == 0, ok, result)
+            return result.strip()
+
+    def acknowledge(self, fields):
+        kind, attempt, *rest = fields
+        self.assertRegex(attempt, r"^[a-f0-9]{32}$")
+        fault = self.env["fault"]
+        if kind == "ARM":
+            suffix = "arm"
+            self.assertEqual(len(rest), 3)
+            self.assertIn("running", (self.lab / "live").read_text())
+        else:
+            suffix = "stored"
+            self.assertEqual(len(rest), 7)
+            self.assertIn("exited", (self.lab / "live").read_text())
+            rest = rest[:-2]
+            if fault == "no_receipt":
+                return
+            if fault == "stale_receipt":
+                rest[-1] = "3" * 64
+            if fault == "wrong_keys":
+                rest[2] = "none"
+        path = self.lab / "cutover-control" / f"{attempt}.{suffix}"
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(" ".join([attempt, *rest]) + "\n")
+        tmp.chmod(0o644 if fault == "bad_arm" else 0o600)
+        tmp.rename(path)
 
     def publish(self, *, stable=None):
         stable = stable or self.before
@@ -227,6 +323,113 @@ else exec /usr/bin/git "$@"; fi
             self.git("-C", "source", "push", "--atomic", "--no-follow-tags", "--recurse-submodules=no",
                      "origin", *updates)
         return ["deploy", self.target, *response[1:], version, tag]
+
+    def test_continuous_stop_and_final_gate(self):
+        args = self.publish()
+        self.assertNotIn("stop ", (self.lab / "calls").read_text())
+        output = self.remote(*args)
+        self.assertRegex(output, r"(?s)TESTED .*ARM .*SNAPSHOT .*VERIFIED_SNAPSHOT .*LIVE ")
+        self.assertNotIn("\nstart ", (self.lab / "calls").read_text())
+        calls = (self.lab / "calls").read_text().splitlines()
+
+        def position(item):
+            return next(n for n, line in enumerate(calls) if item in line)
+
+        self.assertLess(position("tests/smoke"), position("stop "))
+        self.assertLess(position("stop "), position("python -m deploy.cutover"))
+        self.assertLess(position("python -m deploy.cutover"), position("--confirm"))
+        self.assertLess(position("--confirm"), position("up -d"))
+        self.assertEqual(sum("stop " in line for line in calls), 1)
+        self.assertIn("CURRENT ", self.remote(*self.publish(stable=self.target)))
+        self.assertEqual((self.lab / "calls").read_text().count("stop "), 1)
+
+    def test_refuse_before_stop(self):
+        args = self.publish()
+        for fault, stage in (("bad_arm", "backup-ready"), ("writer_before", "before-stop"),
+                             ("copies_denied", "backup-ready")):
+            with self.subTest(fault=fault):
+                self.env["fault"] = fault
+                self.assertIn("STOP " + stage, self.remote(*args, ok=False))
+                args = self.publish(stable=self.target)
+        self.assertNotIn("stop ", (self.lab / "calls").read_text())
+        self.assertIn("running", (self.lab / "live").read_text())
+
+    def test_refused_stop_keeps_same_process(self):
+        self.failure("stop_refused", "ROLLED_BACK stop-original", 0)
+        calls = (self.lab / "calls").read_text()
+        self.assertNotIn("\nstart ", calls)
+        self.assertNotIn("deploy.cutover", calls)
+
+    def test_stop_response_lost(self):
+        self.failure("lost_stop", "ROLLED_BACK stop-original", 0)
+        self.assertIn("running", (self.lab / "live").read_text())
+        self.assertNotIn("deploy.cutover", (self.lab / "calls").read_text())
+
+    def test_failed_candidate_tag_restores_original(self):
+        self.failure("tag_error", "ROLLED_BACK switch", 0)
+        self.assertIn("running", (self.lab / "live").read_text())
+
+    def test_unclean_stop_prevents_copy(self):
+        self.failure("killed", "ROLLED_BACK stop-original", 0)
+        self.assertNotIn("deploy.cutover", (self.lab / "calls").read_text())
+
+    def test_failed_snapshot_and_retry(self):
+        args = self.publish()
+        attempts = set()
+        for fault, stage in (("snapshot_failed", "snapshot"), ("invalid_snapshot", "snapshot"),
+                             ("snapshot_timeout", "snapshot"), ("stale_receipt", "archive"),
+                             ("changed_source", "final-check"), ("no_receipt", "archive")):
+            with self.subTest(fault=fault):
+                self.env["fault"] = fault
+                output = self.remote(*args, ok=False)
+                self.assertIn("ROLLED_BACK " + stage, output)
+                self.assertNotIn("VERIFIED_SNAPSHOT", output)
+                args = self.publish(stable=self.target)
+                attempts.add(output.split("ARM ")[1].split()[0])
+                self.assertEqual((self.lab / "live").read_text(), f"{'e'*64} {self.old} running\n")
+        calls = (self.lab / "calls").read_text()
+        self.assertEqual(len(attempts), 6)
+        self.assertNotIn("up -d", calls)
+        self.assertEqual(calls.count("\nstart " + "e"*64), 6)
+        self.env["fault"] = ""
+        output = self.remote(*args)
+        self.assertIn("LIVE ", output)
+        self.assertNotIn(output.split("ARM ")[1].split()[0], attempts)
+
+    def test_bad_key_receipt(self):
+        self.update_compose(KEYS)
+        self.remote(*self.publish())
+        self.before = self.target
+        self.env.update(old=self.new, new="sha256:" + "9" * 64, fault="wrong_keys")
+        self.update_compose()
+        self.assertIn("ROLLED_BACK archive", self.remote(*self.publish(), ok=False))
+
+    def test_never_resume_an_unknown_original(self):
+        args = self.publish()
+        for fault in ("changed_id", "writer_late", "leaked_helper", "switched_keys"):
+            with self.subTest(fault=fault):
+                self.env["fault"] = fault
+                self.assertIn("ROLLBACK_BLOCKED", self.remote(*args, ok=False))
+                (self.lab / "live").write_text(f"{'e'*64} {self.old} running\n")
+                for marker in ("helper", "taken", "volume"):
+                    (self.lab / marker).unlink(missing_ok=True)
+                args = self.publish(stable=self.target)
+        calls = (self.lab / "calls").read_text()
+        self.assertNotIn("up -d", calls)
+        self.assertNotIn("\nstart ", calls)
+
+    def test_restarted_writer_blocks_switch(self):
+        self.failure("restarted", "ROLLED_BACK snapshot", 0)
+        self.assertNotIn("\nstart ", (self.lab / "calls").read_text())
+
+    def test_start_old_failed(self):
+        self.failure("start_failed", "ROLLBACK_FAILED snapshot", 0)
+        self.assertIn("exited", (self.lab / "live").read_text())
+
+    def test_ssh_hangup_before_snapshot_does_not_skip_guard(self):
+        self.env["fault"] = "hangup"
+        self.assertIn("VERIFIED_SNAPSHOT", self.remote(*self.publish()))
+        self.assertEqual((self.lab / "calls").read_text().count("up -d"), 1)
 
     def test_release_and_current(self):
         output = self.remote(*self.publish())
@@ -397,11 +600,16 @@ notify_owner
         self.blocked("unmarked", "version")
 
     def test_unmarked_candidate(self):
-        self.blocked("unmarked_new", "version")
+        self.failure("unmarked_new", "STOP backup-ready", 0)
+        self.assertNotIn("stop ", (self.lab / "calls").read_text())
 
     def incompatible(self, previous, candidate):
         self.env.update(old_contract=previous, new_contract=candidate)
-        self.blocked("menu", "version")
+        if candidate == "2":
+            self.blocked("menu", "version")
+        else:
+            self.failure("menu", "STOP backup-ready", 0)
+            self.assertNotIn("stop ", (self.lab / "calls").read_text())
         self.assertNotIn("deploy.check_rollback", (self.lab / "calls").read_text())
 
     def test_legacy_reader(self):
