@@ -44,8 +44,8 @@ export function setupEditor(close) {
     dirty = false;
     if (!hasFile) return;
     step = Object.keys(catalog.steps).find(key => catalog.steps[key][1] === path);
-    // У общей маски разговора в /ask нет отдельной температуры.
-    if (group === "/ask" && catalog.dispositions && step === "reaction") step = undefined;
+    // Температура относится к команде, даже при просмотре общей маски разговора.
+    if (catalog.dispositions && step === "reaction" && !catalog.groups[group].includes(step)) step = undefined;
     $("file-name").textContent = path;
     compareButton.hidden = (catalog.dispositions && group === "/ask")
       || !["Разговор","Запись","/ask"].includes(group) || (step && !["reaction","ask"].includes(step))

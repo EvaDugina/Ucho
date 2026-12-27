@@ -146,7 +146,7 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
             return
         snapshot = saved if saved and "sources" in saved else answer_context.legacy(bot.id, details, saved)
     sources = snapshot["sources"] if snapshot else answer_context.current(bot.id, mode)
-    waiting = "reaction" if mode == "question" else mode
+    waiting = "reaction" if mode in apples.DIALOGUE_MODES else mode
     if not offline:
         await request_runtime.start_waiting("weather" if mode == "free" and "weather" in sources else waiting)
     if old_button:

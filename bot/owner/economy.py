@@ -21,6 +21,7 @@ STEPS = {
     "lisa_poem": "Стихотворение",
     "lisa_entry": "Дневник",
     "lisa_question": "Вопрос",
+    "lisa_thought": "Мысль вслух",
     "lisa_waiting": "Находка",
     "generation": "Генерация",
 }

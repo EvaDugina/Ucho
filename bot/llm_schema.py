@@ -84,6 +84,19 @@ class LisaQuestion(Styled):
     text: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"[^?\s][\s\S]*\?$")]
 
 
+class LisaThought(LisaComposition):
+    text: Annotated[str, StringConstraints(
+        strip_whitespace=True, max_length=formatting.THOUGHT_LIMIT, pattern=r"^[^?？\r\n]+$",
+    )]
+
+    @field_validator("text")
+    @classmethod
+    def short_thought(cls, text: str) -> str:
+        if sentence_count(text) > 2:
+            raise ValueError("В мысли Лизы допустимы одно или два предложения")
+        return text
+
+
 class GroupReturn(PlainDialogue):
     text: Annotated[str, StringConstraints(max_length=300, pattern=r"\S")]
 
@@ -248,7 +261,7 @@ def _without_author_code(answer):
 
 
 _COMPOSITIONS = {
-    "lisa_dialogue": Dialogue, "lisa_question": LisaQuestion,
+    "lisa_dialogue": Dialogue, "lisa_question": LisaQuestion, "lisa_thought": LisaThought,
     "lisa_entry": LisaEntry, "lisa_poem": LisaComposition, "lisa_war": WarEntry,
 }
 

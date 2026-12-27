@@ -214,7 +214,7 @@ class Publisher(Review):
         options = list(COMMANDS[item.mode].audiences)
         if "one" in options and not item.has_people:
             options.remove("one")
-        if item.mode == "free" or (item.everyone and len(options) == 1):
+        if options == ["none"] or (item.everyone and len(options) == 1):
             await self.perform(item, "audience", options[0])
             return
         await self.ui.post("Кому адресовать реплику?",

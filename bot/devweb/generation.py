@@ -138,7 +138,7 @@ class Experiment:
                 self.exhibit = data.get("exhibit")
             final = data["text" if self.apple_mode else "question" if task == "ask" else "reaction"]
             step["final"] = final
-            dialogue = task in {"lisa_dialogue", "lisa_question"}
+            dialogue = task == "lisa_dialogue" or self.apple_mode in apples.DIALOGUE_MODES
             if self.apple_mode:
                 task = self.apple_mode
                 self.turn["mood"] = data["mood"]

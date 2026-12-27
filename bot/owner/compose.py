@@ -8,6 +8,7 @@ from hashlib import sha256
 from pydantic import ConfigDict, Field, TypeAdapter, create_model
 
 from .. import config, formatting, lisa_mode, llm, ratelimit
+from ..command_catalog import MODES
 from ..command_catalog import PUBLICATIONS as COMMANDS
 from ..groups import authors
 from ..groups.delivery import member
@@ -34,6 +35,7 @@ EDIT_CHOICE = (
 EDIT_FORMAT = {
     "lisa_war": "Сохрани смысл, точность и оговорки источника. Не добавляй новых фактов.",
     "lisa_question": "Оставь один вопрос выбранному адресату. Последний знак в text — «?».",
+    "lisa_thought": formatting.THOUGHT_FORMAT,
     "lisa_entry": "Дневниковая запись для себя. Один абзац, до трёх предложений.",
     "lisa_poem": "В стихотворении сохрани все отступы, переносы и пустые строки вне запрошенной правки.",
     "lisa_dialogue": "Сохрани жанр готовой реплики.",
@@ -323,8 +325,7 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer):
     if item.source and item.edit and mode != "war":
         # В старых переносах не сохранён исходный жанр.
         mode = item.source_mode or ("poem" if item.poem else "reaction")
-    task = {"question": "lisa_question", "poem": "lisa_poem", "reaction": "lisa_dialogue",
-            "war": "lisa_war"}.get(mode, "lisa_entry")
+    task = MODES[mode].task if mode in MODES else {"reaction": "lisa_dialogue", "war": "lisa_war"}[mode]
     if mode == "war":
         data.update(war_voice.context(item.war))
 

@@ -39,7 +39,7 @@ def _turns(bot_id, *, before=None):
             elif meta.get("answer_to") in turns:
                 turns[meta["answer_to"]][1:] = [event]
         elif (event["role"] == "assistant" and meta.get("lisa_mask") in apples.MOODS
-              and ((event["kind"] == "miniature" and meta.get("mode") in {"free", "weather", "poem"})
+              and ((event["kind"] == "miniature" and meta.get("mode") in {"free", "weather", "poem", "thought"})
                    or _is_question(event))):
             root = meta.get("variant_of", event["event_id"])
             if root in turns:

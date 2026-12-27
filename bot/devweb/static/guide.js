@@ -10,17 +10,17 @@ const display = v=>Array.isArray(v) ? v.join(" · ") : String(v);
 function usageTable(label, rows) {
   const table = el("table","guide-usage");
   const head = table.createTHead().insertRow();
-  for (const text of [label,"Разговор","/liza","/ask"]) head.append(el("th","",text));
+  for (const text of [label,"Разговор","/liza","/ask","/muse"]) head.append(el("th","",text));
   const body = table.createTBody();
-  for (const [name,reaction,diary,question,explanation] of rows) {
+  for (const [name,reaction,diary,question,thought,explanation] of rows) {
     const row = body.insertRow();
     const heading = el("th","",name);
     heading.scope = "row";
-    row.append(heading, ...[reaction,diary,question].map(value=>el("td","",value)));
+    row.append(heading, ...[reaction,diary,question,thought].map(value=>el("td","",value)));
     if (explanation) {
       const extra = body.insertRow(), cell = extra.insertCell();
       extra.hidden = true;
-      cell.colSpan = 4;
+      cell.colSpan = head.cells.length;
       cell.className = "rule-explanation";
       const toggle = button(name,()=>{
         extra.hidden = !extra.hidden;
@@ -37,7 +37,7 @@ function usageTable(label, rows) {
   return table;
 }
 
-const tasks = ["reaction","free","question"];
+const tasks = ["reaction","free","question","thought"];
 function speechValue(mask,task,rule) {
   const d = ui.data;
   if (!d.maskUsage[mask][task]) return "Недоступно";
@@ -57,7 +57,7 @@ function maskUsage(key, m) {
     ["Образцы речи", ...values(task=>task!=="free"
       ? (d.reaction_options?.examples===false ? "Выключены" : "Прямая речь") : d.referenceCount)],
     ["Дополнительные примеры", ...values(task=>task!=="free" && d.reaction_options?.examples===false ? "Выключены" :
-      d.examples.filter(x=>x.mask===key && x.task===(task==="question" ? "reaction" : task)).length),
+      d.examples.filter(x=>x.mask===key && x.task===(task==="free" ? task : "reaction")).length),
       maskFields["Эталонные примеры"]],
   ];
   for (const [k,[label]] of Object.entries(d.fields)) {
@@ -194,7 +194,7 @@ export function setupGuide(){
   };
   function read(id,restore=false,field){
     const idx=all.findIndex(a=>a[0]===id);
-    const [,name,target,description,example,tech]=all[idx];
+    const [,name,target,description,example,...tech]=all[idx];
     topic=id; search.hidden=true;back.hidden=false;
     chapterName.textContent=name;
     chapterName.hidden=false;
@@ -207,7 +207,7 @@ export function setupGuide(){
     if(idx+1<all.length)nav.append(button(all[idx+1][1]+" →",()=>read(all[idx+1][0]),"link"));
     content.replaceChildren(note("Глава "+(idx+1)+" из "+all.length),el("h1","",name),paragraph(description),
       group("example",title("На практике"),paragraph(example)),fieldList(id),live(id),
-      details("Как это работает",paragraph(tech)),toSettings,nav);
+      details("Как это работает",...tech.map(paragraph)),toSettings,nav);
     if(restore && saved.topic===id) content.querySelectorAll("details").forEach((n,i)=>{
       n.open=Boolean(saved.opened?.[i]);
     });

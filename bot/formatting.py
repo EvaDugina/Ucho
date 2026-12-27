@@ -11,6 +11,11 @@ ACCENTS = {"bold", "italic", "underline"}
 QUOTE_STYLES = ACCENTS | {"strikethrough", "spoiler", "custom_emoji", "date_time"}
 CREATIVE = {"free", "weather", "question"}
 MAX_SPANS = 12
+THOUGHT_LIMIT = 180
+THOUGHT_FORMAT = (
+    "Верни JSON с полями text (одна короткая мысль вслух от первого лица без вопросов и обращений) "
+    f"и mood (твоё настроение). В text одно предложение, изредка два, в одну строку до {THOUGHT_LIMIT} знаков."
+)
 
 
 class Fragment(BaseModel):

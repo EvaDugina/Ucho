@@ -21,6 +21,7 @@ LABELS = {
     "weather": "/liza",
     "poem": "/poem",
     "question": "/ask",
+    "thought": "/muse",
     "publication": "/send",
     "first": "Приветствия",
     "return": "Возвращения",

@@ -82,7 +82,7 @@ export async function page(name, opts = {}) {
 
 export async function preview(data, key="apples", task="reaction", disposition="plain") {
   if(!$("page").hidden) validate($("content"));
-  const mask = select(masks(data,task), key), mode = select({reaction:"Разговор", free:"/liza · без погоды", weather:"/liza · с погодой", poem:"/poem", question:"/ask"}, task);
+  const mask = select(masks(data,task), key), mode = select({reaction:"Разговор", free:"/liza · без погоды", weather:"/liza · с погодой", poem:"/poem", question:"/ask", thought:"/muse"}, task);
   const moods = select({choose:"Выбор настроения", ...Object.fromEntries(
     Object.entries(ui.data.dispositions || {}).map(([id,m])=>[id,m.name]))}, disposition);
   const output = group("");

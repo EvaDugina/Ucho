@@ -51,6 +51,11 @@ COMMANDS = (
     ), ("history", "memory", "time"), delegated=True,
         publication=PublicationMode("Задать вопрос", "Задать вопрос", "текст", ("company", "one")),
         triggers=("telegram", "studio", "draft")),
+    Command("muse", "Мысль Лизы вслух", (
+        Mode("thought", "Мысль Лизы", "apples/thought.md", "lisa_thought", "reaction"),
+    ), ("history", "memory", "time"), delegated=True,
+        publication=PublicationMode("Мысль вслух", "Поделиться мыслью вслух", "текст", ("none",)),
+        triggers=("telegram", "studio", "draft")),
     Command("pebble", "Бросить камень", public=True, triggers=("telegram", "studio")),
     Command("war", "Военное положение Лизы"),
     Command("news", "Отклик Лизы на новость о войне",

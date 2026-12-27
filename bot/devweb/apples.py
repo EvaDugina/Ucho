@@ -37,6 +37,8 @@ class AppleDrafts(Drafts):
                 self.commit(current, "Лиза в яблоках · Разговор с Лизой")
             elif previous["prompts"].get(apples.QUESTION_FILE) != current["prompts"][apples.QUESTION_FILE]:
                 self.commit(current, "Лиза в яблоках · Вопрос Лизы")
+            elif apples.THOUGHT_FILE not in previous["prompts"]:
+                self.commit(current, "Лиза в яблоках · Мысль Лизы")
             elif not apples.GROUP_FILES.keys() <= previous["prompts"].keys():
                 self.commit(current, "Лиза в яблоках · Публикации в беседах")
             elif any(previous["prompts"].get(p) != current["prompts"][p]
@@ -61,7 +63,7 @@ class AppleDrafts(Drafts):
         labels[apples.EXAMPLES_FILE] = f"Эталонные реплики · {count}"
         shared = [path for path in labels if path in apples.SHARED or path in apples.MOOD_LABELS]
         fields = {k: v for k, v in SPEECH.items() if k not in self.edition.hidden_speech}
-        from ..command_catalog import COMMANDS
+        from ..command_catalog import BY_MODE, COMMANDS
         groups = {"Разговор": ["reaction"], **{
             "/" + c.name: [m.key for m in c.modes] for c in COMMANDS if c.modes and "studio" in c.triggers
         }, "/send": [], "/pebble": []}
@@ -70,13 +72,16 @@ class AppleDrafts(Drafts):
         related["Разговор"] = [path for path in labels if path in {
             "core/lisa.md", apples.LANGUAGE_FILE, *apples.DIALOGUE_FILES, *apples.MOOD_FILES.values()
         } and path != apples.DIALOGUE]
-        related["/ask"] = [apples.DIALOGUE, apples.PLACE_FILE,
-                           *(path for path in related["Разговор"] if path != apples.GREETING)]
+        for mode in apples.DIALOGUE_MODES:
+            name = "/" + BY_MODE[mode].name
+            related[name] = [apples.DIALOGUE, apples.PLACE_FILE,
+                             *(path for path in related["Разговор"] if path != apples.GREETING)]
         related["/liza"] = [apples.PLACE_FILE, *shared]
         related["/poem"] = [path for path in shared if path in apples.MOOD_LABELS
                             or path in {"core/lisa.md", apples.MASK_FILE}]
-        for name in ("Разговор", "/liza", "/poem", "/ask"):
-            related[name] = list(dict.fromkeys([*related[name], *apples.FILES.values()]))
+        for name, steps in groups.items():
+            if steps:
+                related[name] = list(dict.fromkeys([*related[name], *apples.FILES.values()]))
         versions = [dict(row) for row in self.db.execute(
             "SELECT id,name,comment,created FROM versions ORDER BY id DESC")]
         return {

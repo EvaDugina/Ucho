@@ -157,6 +157,7 @@ async def test_pick_requires_current_owner_request_and_confirmation(rig):
     assert {b.command for b in commands.delegate_commands(g)} == {
         "liza",
         "ask",
+        "muse",
         "pebble",
         "admin",
         "waiting",
@@ -511,7 +512,7 @@ async def test_private_waiting_scoped_to_actor(rig, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("command", "answer"), [("poem", POEM), ("ask", QUESTION), ("liza", REACTION)]
+    ("command", "answer"), [("poem", POEM), ("ask", QUESTION), ("muse", REACTION), ("liza", REACTION)]
 )
 async def test_personal_commands_and_revoked_callbacks(
     tg, command, answer, stub_completion, monkeypatch, tmp_path

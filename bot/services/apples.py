@@ -47,7 +47,8 @@ PLACE_FILE = "apples/place.md"
 DIALOGUE = "masks/lisa-dialogue.md"
 DIALOGUE_CHOOSER = "apples/dialogue-choose.md"
 SAMPLES = "apples/dialogue-examples.md"
-# Формат отклика общий для лички и группы. Маской разговора пользуются также /ask и /send.
+# У самостоятельных разговорных реплик нет входящего message.
+DIALOGUE_MODES = {"question", "thought"}
 REACTION_VOICE = (
     "Откликнись от первого лица, без обращения к собеседнику. Даже в ответ на вопрос говори для себя. "
     "Исключи «ты», «вы», «твой», «ваш» во всех падежах и глаголы второго лица даже без местоимения. "
@@ -83,6 +84,7 @@ LANGUAGE_FILE = "apples/language.md"
 POEM_FILE = "apples/poem.md"
 WAR_FILE = "apples/war.md"
 QUESTION_FILE = "apples/question.md"
+THOUGHT_FILE = "apples/thought.md"
 EXAMPLES_FILE = "apples/examples.txt"
 ORIGINAL_COUNT = 103
 REFERENCE_COUNT = 105
@@ -401,7 +403,7 @@ class AppleEdition(Edition):
         if task == "poem":
             return {}
         hidden = self.hidden_speech
-        if dialogue or task == "question":
+        if dialogue or task in DIALOGUE_MODES:
             hidden = hidden | {"minimum", "maximum"}
         return {k: v for k, v in super().speech_rules(task, mask).items() if k not in hidden}
 
@@ -415,6 +417,10 @@ class AppleEdition(Edition):
                 keys = MOODS if data.get("mood_set") == "letters" else _HOUSE_MOODS
                 data = {**data, "mood_tags": {k: list(DEFAULT_MOOD_TAGS[k]) for k in keys}}
             prompts = data["prompts"]
+            # У старых версий не было отдельного выбора источников для мысли.
+            defaults = data.get("context_defaults")
+            if (THOUGHT_FILE not in prompts and isinstance(defaults, dict) and "thought" not in defaults):
+                data = {**data, "context_defaults": {**defaults, "thought": list(DEFAULT_SOURCES["thought"])}}
             # В ранее опубликованной редакции заменяем только штатные строки.
             saved = prompts.get(GREETING)
             if isinstance(saved, str):
@@ -461,6 +467,8 @@ class AppleEdition(Edition):
             raise ValueError("Первая реплика знакомства должна заканчиваться вопросом.")
         if not self.prompts[QUESTION_FILE].strip():
             raise ValueError("Заполните инструкцию для вопроса Лизы.")
+        if not self.prompts[THOUGHT_FILE].strip():
+            raise ValueError("Заполните инструкцию для мысли Лизы.")
         if not self.prompts[POEM_FILE].strip():
             raise ValueError("Заполните инструкцию для визуальной поэзии.")
         if any(not self.prompts[path].strip() for path in paths if path in MOOD_LABELS or path == LANGUAGE_FILE):
@@ -538,10 +546,12 @@ class AppleEdition(Edition):
             tags = [t for t in self.mood_tags[k] if t.casefold() != "неволя" or "circumstances" in enabled]
             choices.append(f"{k} — {name}. {hint}." + (f" Теги — {', '.join(tags)}." if tags else ""))
         heading = "## Доступные маски\n"
-        if dialogue or mode == "question":
+        if dialogue or mode in DIALOGUE_MODES:
             instruction = self.prompts[DIALOGUE_CHOOSER].strip()
             if mode == "question":
                 instruction += "\n\nЛиза заговорила первой. Выбери настроение для её вопроса вслух."
+            elif mode == "thought":
+                instruction += "\n\nЛиза сама делится короткой мыслью вслух. Выбери настроение для неё."
             return {"Выбор настроения": instruction,
                     "Доступные маски": heading + "\n".join(choices)}
         if self.mood_set == "letters":
@@ -572,8 +582,8 @@ class AppleEdition(Edition):
                 f"{SPEECH[k][0]} — " + (" · ".join(v) if isinstance(v, list) else str(v))
                 for k, v in self.speech_rules(task, MASK, dialogue=dialogue).items() if v
             )
-        if dialogue or task == "question":
-            # В обычном отклике нет встречного вопроса. Для /ask вопрос обязателен.
+        if dialogue or task in DIALOGUE_MODES:
+            # У разговора, вопроса и мысли общая интонация, но разные поводы заговорить.
             parts["Маска"] = self.prompts[DIALOGUE].strip()
             if LANGUAGE_FILE in self.prompts:
                 parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
@@ -583,6 +593,10 @@ class AppleEdition(Edition):
                 if extras:
                     parts["Дополнительные примеры"] = json.dumps(
                         [{"ситуация": use.cue, "реплика": line.text} for _, line, use in extras], ensure_ascii=False)
+            if task == "thought":
+                parts["Мысль Лизы"] = self.prompts[THOUGHT_FILE].strip()
+                parts["Формат ответа"] = formatting.THOUGHT_FORMAT
+                return {k: v for k, v in parts.items() if v}
             if task == "question":
                 parts["Вопрос Лизы"] = self.prompts[QUESTION_FILE].strip()
                 parts["Формат ответа"] = (

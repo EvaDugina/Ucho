@@ -53,7 +53,7 @@ async def test_private_roles_survive_restart(tmp_path):
         assert (await client.get(guest + "/group")).status == 404
     async with browser(tmp_path) as client:
         assert (await send(client, guest, "/pebble"))["messages"][0]["text"] == "Больно."
-        for cmd in ("/ask", "/liza", "/poem"):
+        for cmd in ("/ask", "/muse", "/liza", "/poem"):
             turn = await send(client, guest, cmd)
             assert not turn["messages"] and not turn["steps"]
         hint = (await send(client, guest, "/unknown"))["messages"][0]["text"]

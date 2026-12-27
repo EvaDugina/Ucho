@@ -157,10 +157,12 @@ class Drafts:
     def prompt_history(self, name):
         versions = []
         step = next((k for k, (_, path, _) in self.steps.items() if path == name), None)
+        added = {*apples.FILES.values(), apples.QUESTION_FILE, apples.THOUGHT_FILE,
+                 *apples.DIALOGUE_FILES, *apples.GROUP_FILES}
         previous = None
         for row in self.db.execute("SELECT * FROM versions ORDER BY id"):
             # Миграция подставляет новое поле только при открытии, его истории ещё не было.
-            if name in {*apples.FILES.values(), apples.QUESTION_FILE, *apples.DIALOGUE_FILES, *apples.GROUP_FILES} and name not in json.loads(row["data"])["prompts"]:
+            if name in added and name not in json.loads(row["data"])["prompts"]:
                 continue
             data = self.edition_type.model_validate_json(row["data"], context={"historical": True}).model_dump()
             if name not in data["prompts"]:

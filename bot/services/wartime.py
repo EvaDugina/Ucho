@@ -2,6 +2,8 @@
 from functools import lru_cache
 from pathlib import Path
 
+from .. import formatting
+
 ROOT = Path(__file__).resolve().parents[2] / "prompts"
 PERSONA = "core/lisa-wartime.md"
 EXAMPLES = "apples/wartime-examples.md"
@@ -67,6 +69,9 @@ def sections(edition, task, disposition, dialogue, reaction_voice):
             "Гречневая крупа. Откуда такая нежность?"
         )
         output += " Закончи text вопросительным знаком."
+    elif task == "thought":
+        parts["Мысль Лизы"] = "Поделись одной своей мыслью. Заметь обыденную мелочь. Оставь её без объяснений."
+        output = formatting.THOUGHT_FORMAT
     elif dialogue or task == "reaction":
         parts["Маска"] = DIALOGUE
         output += " " + reaction_voice
