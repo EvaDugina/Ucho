@@ -461,6 +461,8 @@ def test_question_hangs_in_the_air_in_both_voices(wartime):
     assert "вопросом собеседнику" not in system
     assert "без обращения к собеседнику" in parts["Вопрос Лизы"]
     assert "Гречневая крупа. Откуда такая нежность?" in parts["Вопрос Лизы"]
+    assert ("на теплое масло. Откуда такая расточительность?" in parts["Вопрос Лизы"]) == wartime
+    assert ("Третьи взять красные?" in parts["Вопрос Лизы"]) == (not wartime)
     assert "Спроси его прямо" not in system and "Задай собеседнику" not in system
 
 

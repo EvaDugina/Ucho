@@ -7,6 +7,7 @@ from .. import formatting
 ROOT = Path(__file__).resolve().parents[2] / "prompts"
 PERSONA = "core/lisa-wartime.md"
 EXAMPLES = "apples/wartime-examples.md"
+QUESTION = "apples/wartime-question.md"
 
 HINTS = {
     "artist": "Неотложная затея, как устроить кому-нибудь удобство или красоту",
@@ -62,12 +63,7 @@ def sections(edition, task, disposition, dialogue, reaction_voice):
         parts["Визуальная поэзия"] = edition.prompts["apples/poem.md"]
         output += " Сохрани пробелы и переносы строк в text."
     elif task == "question":
-        parts["Вопрос Лизы"] = (
-            "Думай вслух. Заметь обыденную мелочь и оставь в воздухе один короткий вопрос о ней. "
-            "Вся реплика без обращения к собеседнику, второго лица и просьбы ответить. "
-            "Не вынуждай делиться горем. Возьми только интонацию этого примера. "
-            "Гречневая крупа. Откуда такая нежность?"
-        )
+        parts["Вопрос Лизы"] = read(QUESTION)
         output += " Закончи text вопросительным знаком."
     elif task == "thought":
         parts["Мысль Лизы"] = "Поделись одной своей мыслью. Заметь обыденную мелочь. Оставь её без объяснений."

@@ -683,7 +683,8 @@ def published():
 def validate_prompts():
     if not _source(WAR_FILE).strip():
         raise ValueError("Нужны правила /news.")
-    if not wartime.read(wartime.PERSONA) or not wartime.read(wartime.EXAMPLES) or set(wartime.HINTS) != set(MOODS):
+    war_files = (wartime.PERSONA, wartime.EXAMPLES, wartime.QUESTION)
+    if not all(map(wartime.read, war_files)) or set(wartime.HINTS) != set(MOODS):
         raise ValueError("Неполные инструкции военного положения.")
     first = _source(GROUP_FIRST).strip()
     if not first or len(first) > 4000:
