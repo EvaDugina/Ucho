@@ -5,12 +5,15 @@ from uuid import uuid4
 
 from aiogram.types import Message
 
-from .. import config, session_log, userctx
+from .. import config, session, session_log, userctx
 from ..atomic import atomic_write_json, sync_directory
+from ..errors import VaultError
 from ..middleware import is_private_user_chat
 from ..owner.compose import Unavailable
 from ..owner.ledger import enqueue, office
 from ..repositories import request_state as journal
+
+STATE_ERRORS = (ValueError, TypeError, KeyError, OSError, VaultError, Unavailable)
 
 
 def folder(bot_id, uid):
@@ -39,7 +42,10 @@ def hold(bot, uid, message=None):
     path.mkdir(parents=True, exist_ok=True)
     marker = path / "incident.json"
     if not marker.exists():
-        atomic_write_json(marker, {"id": uuid4().hex})
+        root = userctx.root_for(uid)
+        atomic_write_json(marker, {"id": uuid4().hex, "required": [
+            name for name in ("_session.json", "_request.json") if (root / name).exists()
+        ]})
     if (
         message
         and message.from_user
@@ -76,9 +82,35 @@ def hold(bot, uid, message=None):
             enqueue(db, f"pause:{incident}", "alert", topic="pause", uid=uid)
 
 
-def intercept(bot, message, *, offline=False):
+def _blocked(bot, uid, request_id):
     from ..owner.war import pending_input
 
+    if paused(bot.id, uid):
+        return True
+    try:
+        validate_active(journal.load_state(), bot.id, request_id=request_id)
+        pending_input(bot.id, uid)
+    except STATE_ERRORS:
+        return True
+    return False
+
+
+def intercept_callback(bot, query):
+    if not query.message or query.message.chat.type != "private":
+        return False
+    uid = query.message.chat.id
+    if uid != query.from_user.id or query.from_user.is_bot or userctx.root_for(uid).is_symlink():
+        return True
+    with userctx.user_scope(uid):
+        if not _blocked(bot, uid, f"callback:{query.id}"):
+            return False
+        if not paused(bot.id, uid):
+            hold(bot, uid)
+        # Маршрутизатор владельца сверит само действие по одноразовому ключу.
+        return not (uid == config.OWNER_TELEGRAM_ID and (query.data or "").startswith("own:"))
+
+
+def intercept(bot, message, *, offline=False):
     uid = message.chat.id
     if (
         not message.from_user
@@ -89,50 +121,87 @@ def intercept(bot, message, *, offline=False):
     ):
         return False
     with userctx.user_scope(uid):
-        if not paused(bot.id, uid):
-            try:
-                state = journal.load_state()
-                validate_active(state, bot.id)
-                pending_input(bot.id, uid)
-                return False
-            except (ValueError, TypeError, KeyError, OSError, Unavailable):
-                pass
-        if not offline and uid == config.OWNER_TELEGRAM_ID and message.text == "/admin":
+        if not _blocked(bot, uid, f"message:{message.message_id}"):
             return False
-        hold(bot, uid, message)
-        return True
+        review = not offline and uid == config.OWNER_TELEGRAM_ID and message.text == "/admin"
+        hold(bot, uid, None if review else message)
+        return not review
 
 
-def validate_active(state, bot_id):
+def validate_active(state, bot_id, *, request_id=""):
     """У входа, который ещё можно продолжить, проверяем только связанные с ним файлы."""
     record = state["bots"].get(str(bot_id), {})
+    journal.check_index(record, bot_id, request_id)
+    current = session.read_current()
     latest = record.get("latest", {})
     sessions = set()
-    if batch := record.get("backlog"):
-        sessions.add(batch["sid"])
-    sessions.update(batch["sid"] for batch in record.get("returns", []))
+    if current and current.pending_answer_event_id:
+        sessions.add(current.id)
+    batches = list(record.get("returns", []))
+    if pending := record.get("backlog"):
+        batches.append(pending)
+    references = [key for batch in batches for key in batch["messages"]]
+    sessions.update(batch["sid"] for batch in batches)
+    # После обрыва между raw и seen исходная сессия может предшествовать серии.
+    sessions.update(key.rsplit(":", 1)[0] for key in references)
     if latest.get("session_id"):
         sessions.add(latest["session_id"])
     if letter := latest.get("delivery"):
         sessions.add(letter["session"])
     if sessions:
-        session_log.iter_events(strict=True, sessions=sessions)
+        events = {e["event_id"]: e for e in session_log.iter_events(strict=True, sessions=sessions)}
+        for key in references:
+            row = events.get(key)
+            if (not row or row.get("session_id") != key.rsplit(":", 1)[0]
+                    or row.get("role") != "user" or row.get("telegram_bot_id") != bot_id):
+                raise ValueError("invalid queued message")
+        if current and current.pending_answer_event_id:
+            row = events.get(current.pending_answer_event_id)
+            if (not row or row.get("role") != "user"
+                    or row.get("session_id") != current.id and current.pending_answer_event_id not in references):
+                raise ValueError("missing pending message")
+    return current
+
+
+def restore_owner(bot, uid):
+    """Служба владельца уже доступна. Ошибки записи самого инцидента передаём выше."""
+    from ..recovery import migrate_queued
+
+    session.activate(None)
+    if not paused(bot.id, uid):
+        try:
+            session.activate(validate_active(journal.load_state(), bot.id))
+            migrate_queued()
+            return
+        except STATE_ERRORS:
+            session.activate(None)
+    hold(bot, uid)
 
 
 async def reopen(bot, uid):
     """Только после явного решения владельца. Вход обрабатывается как при простое."""
+    from ..owner.waiting import pending_items
     from ..owner.war import pending_input
-    from . import returns
+    from ..recovery import migrate_queued
+    from . import private_delivery, returns
 
     path = folder(bot.id, uid)
     if not path.is_dir():
         return False
     with userctx.user_scope(uid):
+        incident = json.loads((path / "incident.json").read_text("utf-8"))
+        for name in ("_request.json", "_session.json"):
+            if name in incident.get("required", ["_request.json"]) and not (userctx.user_root() / name).is_file():
+                return False
         state = journal.load_state()
-        if str(bot.id) not in state["bots"] and not (userctx.user_root() / "_request.json").exists():
-            return False
-        session_log.iter_events(strict=True)
+        current = validate_active(state, bot.id)
         pending_input(bot.id, uid)
+        pending_items(bot.id, uid)
+        # Подготовка синхронна до фиксации очереди. Диалог всё ещё на паузе.
+        session.activate(current)
+        if uid == config.OWNER_TELEGRAM_ID:
+            migrate_queued()
+        private_delivery.reconcile(bot.id, journal.bot_state(state, bot.id)["latest"])
         # При повторном открытии после сбоя collect сверит seen каждого входа.
         for file in sorted(path.glob("input-*.json"), key=lambda f: int(f.stem.split("-")[1])):
             if file.is_symlink():
@@ -142,7 +211,17 @@ async def reopen(bot, uid):
                     or file.name != f"input-{msg.message_id}.json" or not returns.collect(bot, msg, reviewed=True)):
                 return False
         returns.seal_pending(bot.id)
-        path.rename(path.with_name(f"reviewed-{bot.id}-{uuid4().hex}"))
-        sync_directory(path.parent)
-        await returns.finish_user(bot, uid)
+        reviewed = path.with_name(f"reviewed-{bot.id}-{uuid4().hex}")
+        path.rename(reviewed)
+        try:
+            sync_directory(path.parent)
+            await returns.finish_ready(bot, uid)
+            if uid == config.OWNER_TELEGRAM_ID:
+                from .private_reply import resume_owner
+                await resume_owner(bot)
+        except STATE_ERRORS:
+            if not path.exists():
+                reviewed.rename(path)
+                sync_directory(path.parent)
+            raise
     return True

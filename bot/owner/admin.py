@@ -179,7 +179,7 @@ class Admin(Dashboard):
                 ("Данные сверены · продолжить", self.review_dialogue, uid, True), ("Назад", self.queue))
         try:
             ok = await dialogue_pause.reopen(self.ui.bot, uid)
-        except (OSError, ValueError, TypeError, KeyError, sqlite3.Error):
+        except (*dialogue_pause.STATE_ERRORS, sqlite3.Error):
             ok = False
         await self.ui.post("Диалог возобновлён." if ok else "Не удалось подтвердить готовность диалога.")
 

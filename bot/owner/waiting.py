@@ -5,13 +5,14 @@ import json
 from .. import request_runtime, session_log, userctx
 from ..atomic import atomic_write_json, sync_directory
 from ..errors import LLMError
-from ..services import waiting_messages
+from ..services import dialogue_pause, waiting_messages
 from .ledger import safe, track
 
 
 def valid(actor, item):
     return (
         actor.ui.valid()
+        and not dialogue_pause.paused(actor.ui.bot.id, actor.ui.owner)
         and item["version"] == actor.ui.version
         and actor.can("waiting")
         and (actor.chief or not actor.service.book.epoch)
@@ -36,18 +37,26 @@ async def accept(actor, message):
     await run(actor, path, item, message.text)
 
 
-async def review(actor):
-    ui = actor.ui
-    folder = userctx.user_root() / ".ucho"
-    for path in sorted(folder.glob(f"waiting-input-{ui.bot.id}-*.json")):
+def pending_items(bot_id, uid):
+    folder = userctx.root_for(uid) / ".ucho"
+    items = []
+    for path in sorted(folder.glob(f"waiting-input-{bot_id}-*.json")):
         if folder.is_symlink() or path.is_symlink():
             raise ValueError("unsafe command path")
         item = json.loads(path.read_text("utf-8"))
-        if (item["bot"], item["uid"]) != (
-            ui.bot.id,
-            ui.owner,
-        ) or path.name != f"waiting-input-{ui.bot.id}-{item['mid']}.json":
+        if ((item["bot"], item["uid"]) != (bot_id, uid) or "version" not in item
+                or item["step"] not in ("accepted", "started") or type(item["mid"]) is not int
+                or path.name != f"waiting-input-{bot_id}-{item['mid']}.json"):
             raise ValueError("invalid command address")
+        items.append((path, item))
+    return items
+
+
+async def review(actor):
+    ui = actor.ui
+    if dialogue_pause.paused(ui.bot.id, ui.owner):
+        return
+    for path, item in pending_items(ui.bot.id, ui.owner):
         if not valid(actor, item):
             close(path)
             continue
@@ -94,6 +103,8 @@ async def run(actor, path, item, text="/waiting"):
             with track(ui.bot, "/waiting", actor.chief):
                 finding = await waiting_messages.generate_finding()
         except LLMError as exc:
+            if not valid(actor, item):
+                return
             await ui.post(exc.lisa_reply)
             close(path)
             return

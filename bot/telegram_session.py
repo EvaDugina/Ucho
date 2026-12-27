@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from dataclasses import dataclass
 
 from aiogram.client.session.aiohttp import AiohttpSession
-from aiogram.exceptions import TelegramNetworkError, TelegramServerError
+from aiogram.exceptions import ClientDecodeError, TelegramNetworkError, TelegramServerError
 from aiogram.methods import AnswerCallbackQuery, GetChatMember, GetMe, SendMessage
 from aiohttp import TraceConfig
 
@@ -43,6 +43,18 @@ async def _sending(session, context, params):
 
 
 class TelegramSession(AiohttpSession):
+    def check_response(self, bot, method, status_code, content):
+        # aiogram включает всю страницу и вход Pydantic в str(ClientDecodeError).
+        # Не передаём эти данные даже логгеру самого диспетчера.
+        try:
+            return super().check_response(bot, method, status_code, content)
+        except ClientDecodeError as exc:
+            reason = type(exc.original).__name__
+        raise ClientDecodeError(
+            f"Invalid Telegram response for {method.__api_method__} HTTP {status_code}",
+            ValueError(reason), None,
+        )
+
     async def create_session(self):
         session = await super().create_session()
         if getattr(self, "_traced", None) is not session:

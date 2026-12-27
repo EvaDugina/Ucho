@@ -12,7 +12,7 @@ from ..callbacks import acknowledge
 from ..errors import LLMError, LLMFormatError, VaultError
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
-from ..services import private_delivery
+from ..services import dialogue_pause, private_delivery
 from . import delivery, waiting
 from .access import profile
 from .admin import Admin
@@ -128,7 +128,9 @@ def make_router(bot, runtime):
         if store.is_service(actor.ui.owner, message.message_id):
             return
         parent = message.reply_to_message
-        if actor.war.pending and parent and not command.args and parent.chat.id == actor.ui.owner:
+        if actor.war.pending and actor.war.material:
+            await run(actor, actor.war.clarify)
+        elif actor.war.pending and parent and not command.args and parent.chat.id == actor.ui.owner:
             actor.war.origin = message.message_id
             await run(actor, actor.war.accept, parent, True)
         else:
@@ -141,8 +143,11 @@ def make_router(bot, runtime):
         if not actor:
             return
         panel, writer = actor.ui, actor.publisher
-        if actor.war.pending:
-            actor.war.reset()
+        if actor.chief and dialogue_pause.paused(bot.id, panel.owner):
+            if command.command == "admin":
+                await run(actor, actor.review_dialogue, panel.owner)
+            return
+        # Панель, черновик и /waiting не отменяют уже принятый материал /war.
         if command.command == "waiting" and (not actor.can("waiting") or
                 (not actor.chief and actor.service.book.epoch)):
             return
@@ -174,6 +179,12 @@ def make_router(bot, runtime):
         if not action:
             await acknowledge(query, "Кнопка устарела. Открой /admin.")
             return
+        if dialogue_pause.paused(bot.id, actor.ui.owner):
+            # При повреждении владельцу нужен доступ к сверке. Префикс own:
+            # сам по себе не даёт разрешения на генерацию или публикацию.
+            if not actor.chief or action[1] not in (actor.review_dialogue, actor.queue, actor.home):
+                await acknowledge(query, "Диалог приостановлен. Открой /admin.")
+                return
         await acknowledge(query)
         await run(actor, action[1], *action[2:])
 

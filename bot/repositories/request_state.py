@@ -1,7 +1,9 @@
 """Журнал приёма и индекс старых ключей одного пользователя."""
 import json
+import math
+import sqlite3
 
-from .. import session_log, telegram_ids, userctx
+from .. import command_catalog, session_log, telegram_ids, userctx
 from ..atomic import atomic_write_json
 from ..id_index import IdIndex
 
@@ -25,6 +27,8 @@ def load_state() -> dict:
                 or not isinstance(record.get("seen"), list)
                 or not all(isinstance(key, str) for key in record["seen"])):
             raise ValueError("invalid request journal")
+        if type(record.get("indexed", False)) is not bool:
+            raise ValueError("invalid request index flag")
         if not isinstance(record.get("returns", []), list):
             raise ValueError("invalid return queue")
         delayed = record.get("delayed_commands", [])
@@ -36,6 +40,8 @@ def load_state() -> dict:
         if (not isinstance(latest.get("id", ""), str)
                 or latest.get("session_id") is not None and not isinstance(latest["session_id"], str)):
             raise ValueError("invalid request identity")
+        if "entry" in latest:
+            validate_entry(latest, bot_id)
         if "delivery" in latest:
             validate_delivery(latest, bot_id)
         for batch in ([record["backlog"]] if "backlog" in record else []) + record.get("returns", []):
@@ -44,7 +50,30 @@ def load_state() -> dict:
                     or not isinstance(batch.get("messages"), list)
                     or not all(isinstance(k, str) for k in batch["messages"])):
                 raise ValueError("invalid backlog")
+            if "retry_at" in batch and (type(batch["retry_at"]) not in (float, int)
+                                        or not 0 < batch["retry_at"] < 10**12
+                                        or not math.isfinite(batch["retry_at"])):
+                raise ValueError("invalid retry deadline")
     return state
+
+
+def validate_entry(latest, bot_id):
+    entry = latest["entry"]
+    if (not isinstance(entry, dict) or not isinstance(entry.get("session_id"), str)
+            or not session_log.SESSION_ID_RE.fullmatch(entry["session_id"])
+            or not latest.get("id") or not isinstance(latest.get("status"), str)
+            or "chosen" not in entry or (entry["chosen"] is not None and not isinstance(entry["chosen"], str))):
+        raise ValueError("invalid request entry")
+    snapshot = entry.get("snapshot")
+    if snapshot is None:
+        # Ранняя форма без снимка сохраняла только фактический контекст.
+        if not isinstance(entry.get("context"), dict):
+            raise ValueError("invalid entry context")
+    elif (not isinstance(snapshot, dict) or str(snapshot.get("bot_id")) != bot_id
+          or snapshot.get("mode") not in ("reaction", *command_catalog.MODES)
+          or not isinstance(snapshot.get("data"), dict) or not isinstance(snapshot.get("sources"), list)
+          or not all(isinstance(key, str) for key in snapshot["sources"])):
+        raise ValueError("invalid entry snapshot")
 
 
 def validate_delivery(latest, bot_id):
@@ -73,6 +102,17 @@ def bot_state(state: dict, bot_id: int) -> dict:
 
 def _index():
     return IdIndex(userctx.user_root() / ".ucho" / "requests.sqlite3")
+
+
+def check_index(record, bot_id, request_id=""):
+    """До подтверждения входа проверяем именно тот ключ, который нужен обработчику."""
+    if not record.get("indexed"):
+        return
+    try:
+        _index().contains(f"{bot_id}:{request_id}".encode())
+    except sqlite3.Error as exc:
+        # Отсутствие индекса не означает, что старое действие можно выполнить снова.
+        raise ValueError("unavailable request index") from exc
 
 
 def _seen(record, bot_id, request_id):

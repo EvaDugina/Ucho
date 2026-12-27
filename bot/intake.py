@@ -4,7 +4,7 @@ import logging
 from aiogram import Dispatcher
 from aiogram.exceptions import TelegramAPIError
 
-from . import config, request_runtime
+from . import request_runtime
 from .services import dialogue_pause
 
 log = logging.getLogger(__name__)
@@ -16,17 +16,14 @@ class DurableDispatcher(Dispatcher):
         if update.message and dialogue_pause.intercept(bot, update.message):
             return True
         query = update.callback_query
-        if (query and query.message and query.message.chat.type == "private"
-                and dialogue_pause.paused(bot.id, query.message.chat.id)
-                and not (query.from_user.id == config.OWNER_TELEGRAM_ID
-                         and (query.data or "").startswith("own:"))):
+        if query and dialogue_pause.intercept_callback(bot, query):
             return True
         with request_runtime.defer():
             try:
                 await self.feed_update(bot, update, **kwargs)
-            except TelegramAPIError:
-                log.exception("Telegram action failed update=%s", update.update_id)
-            except Exception:
-                log.exception("intake stopped before confirmation update=%s", update.update_id)
+            except TelegramAPIError as exc:
+                log.warning("Telegram action failed update=%s reason=%s", update.update_id, type(exc).__name__)
+            except Exception as exc:
+                log.error("intake stopped before confirmation update=%s reason=%s", update.update_id, type(exc).__name__)
                 raise
         return True

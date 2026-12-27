@@ -22,7 +22,7 @@ from ..errors import LLMError
 from ..owner.access import profile
 from ..owner.ledger import office, safe, track
 from ..private_controls import variant_buttons
-from . import answer_context, apples, private_delivery, session_messages
+from . import answer_context, apples, dialogue_pause, private_delivery, session_messages
 from .telegram_voices import remove_buttons
 
 
@@ -168,6 +168,8 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
             _checkpoint(entry={**attempt, "chosen": mask})
 
     text = event["text"] if event else ""
+    if dialogue_pause.paused(bot.id, uid):
+        return
     try:
         if series:
             from ..owner.maintenance import compact, messages
@@ -184,7 +186,11 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
         if active:
             active.failed()
         await request_runtime.finish_waiting()
-        await bot.send_message(uid, exc.lisa_reply)
+        if (request := request_runtime.current()) and request.id.startswith("return:"):
+            # Единственный исполнитель очереди решает, когда показать окончательный отказ.
+            raise
+        if not dialogue_pause.paused(bot.id, uid):
+            await bot.send_message(uid, exc.lisa_reply)
         return
     await request_runtime.finish_waiting()
     metadata = {"mode": mode, "lisa_mask": result["mask"], "sources": sources}
@@ -214,6 +220,8 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
     try:
         async with request_runtime.admission_lock(bot.id, uid):
             request_runtime.check()
+            if dialogue_pause.paused(bot.id, uid):
+                return
             if mode != "reaction" and version != _command_version(bot, mode):
                 return
             sent = await session_messages.send_question(
@@ -263,6 +271,26 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
     if previous:
         mid = telegram_ids.ChatMessages.current().message_ids(previous)[-1]
         await remove_buttons(bot, uid, mid)
+
+
+async def resume_owner(bot):
+    """Единая точка продолжения после запуска и сверки диалога владельца."""
+    current = session.get()
+    if not (current and session.has_pending(current) and request_runtime.can_recover(
+        bot.id, current.pending_answer_event_id,
+    )):
+        return await restore_entry(bot)
+    state = request_runtime.load_state()
+    record = request_runtime.bot_state(state, bot.id)
+    if not record["latest"]:
+        record["latest"] = {
+            "id": f"recovery:{current.pending_answer_event_id}", "status": "running",
+            "raw_event_id": current.pending_answer_event_id, "session_id": current.id,
+        }
+        request_runtime.save_state(state)
+    await request_runtime.run(
+        bot, userctx.current_uid(), record["latest"]["id"], lambda: restore_reaction(bot), resume=True,
+    )
 
 
 async def restore_reaction(bot: Bot, *, public=False):

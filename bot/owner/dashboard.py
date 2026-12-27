@@ -8,7 +8,7 @@ import os
 from datetime import datetime, timedelta
 
 from .. import backup, config
-from ..services import apples
+from ..services import apples, dialogue_pause
 from ..services.session_messages import split_for_telegram
 from . import economy, health
 from .compose import Unavailable
@@ -83,7 +83,8 @@ class Dashboard:
                 ("🩺 Диагностика", self.status),
             )
         book = self.service.book
-        trouble = len(self.service.uncertain()) + sum(
+        trouble = sum(1 for _ in dialogue_pause.active(self.ui.bot.id))
+        trouble += len(self.service.uncertain()) + sum(
             bool(g.uid) for g in self.team.directory.pending().values())
         if self.runtime:
             trouble += len(self.publisher.pending()) + sum(

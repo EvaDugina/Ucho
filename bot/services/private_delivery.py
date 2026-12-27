@@ -11,6 +11,7 @@ from .. import request_runtime as runtime
 from ..owner.ledger import office
 from ..repositories import request_state as journal
 from ..validation import safe_chat_html
+from . import dialogue_pause
 
 log = logging.getLogger(__name__)
 ASK = "Не уверена, дошло ли моё письмо. Прислать его ещё раз?"
@@ -126,7 +127,8 @@ async def clarify(bot):
 
 def addressed(message):
     parent = message.reply_to_message
-    if not parent or parent.chat.id != message.chat.id or not message.from_user:
+    if (not parent or parent.chat.id != message.chat.id or not message.from_user
+            or dialogue_pause.paused(message.bot.id, message.chat.id)):
         return False
     if message.chat.type != "private" or message.chat.id != message.from_user.id or message.from_user.is_bot:
         return False

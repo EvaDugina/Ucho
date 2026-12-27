@@ -166,12 +166,26 @@ def migrate_queued() -> None:
         return
     queued = current.queued_answer
     fragments = queued.get("fragments") or [{"text": queued.get("text", "")}]
+    if not isinstance(fragments, list) or queued.get("session_id", current.id) != current.id:
+        raise ValueError("invalid legacy queue")
+    # Сначала сверяем всю очередь. Нельзя дописывать ранние фрагменты,
+    # пока неизвестно, сохранился ли исходник последнего.
+    events = {row["event_id"]: row for row in session_log.iter_events(strict=True, sessions={current.id})}
+    for fragment in fragments:
+        if not isinstance(fragment, dict):
+            raise ValueError("invalid legacy fragment")
+        if key := fragment.get("event_id"):
+            row = events.get(key)
+            if (not row or row.get("session_id") != current.id or row.get("role") != "user"
+                    or not isinstance(row.get("text"), str)
+                    or fragment.get("telegram_bot_id", row.get("telegram_bot_id")) != row.get("telegram_bot_id")):
+                raise ValueError("legacy queued raw event missing")
+        elif not isinstance(fragment.get("text", queued.get("text")), str):
+            raise ValueError("invalid legacy text")
     last = None
     for index, fragment in enumerate(fragments):
         if fragment.get("event_id"):
-            last = session_log.find_event(fragment["event_id"])
-            if last is None:
-                raise ValueError("legacy queued raw event missing")
+            last = events[fragment["event_id"]]
             continue
         # Маркер позволяет повторить миграцию после сбоя между raw fsync и runtime.
         marker = f"{current.id}:{index}:{fragment.get('at', '')}:{fragment.get('text', queued.get('text', ''))}"
@@ -241,8 +255,8 @@ async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher, *, allowed_u
             try:
                 updates = await bot.get_updates(offset=offset, timeout=0, limit=100,
                                                 allowed_updates=allowed_updates)
-            except Exception:
-                log.exception("offline backlog unavailable")
+            except Exception as exc:
+                log.warning("offline backlog unavailable reason=%s", type(exc).__name__)
                 return False
             if not updates:
                 if active:

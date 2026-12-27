@@ -149,6 +149,33 @@ def voice_sent(metadata: dict | None) -> None:
         _persist()
 
 
+def read_current() -> Session | None:
+    """В рабочем маршруте отличаем первый вход от повреждения имеющейся сессии."""
+    path = _session_file()
+    if path.is_symlink():
+        raise ValueError("unsafe session path")
+    try:
+        raw = path.read_text("utf-8")
+    except FileNotFoundError:
+        return None
+    current = Session.from_dict(json.loads(raw), restore_voice=False)
+    if (current.queued_answer is not None and not has_queued(current)
+            or current.pending_answer_event_id is not None and not isinstance(current.pending_answer_event_id, str)
+            or current.dialogue_input is not None and not isinstance(current.dialogue_input, dict)):
+        raise ValueError("invalid current session")
+    return current
+
+
+def activate(current: Session | None) -> None:
+    uid = userctx.current_uid()
+    if uid is None:
+        raise ValueError("missing session owner")
+    if current is None:
+        _active.pop(uid, None)
+    else:
+        _active[uid] = current
+
+
 def restore_all(*, only_uid: int | None = None, restore_voice: bool = True) -> list[tuple[int, Session]]:
     restored: list[tuple[int, Session]] = []
     users_dir = VAULT_PATH / "users"

@@ -1,6 +1,7 @@
 """Настройка stdout/stderr-логов и опционального файла контейнера."""
 from __future__ import annotations
 
+import copy
 import logging
 import os
 import sys
@@ -8,10 +9,44 @@ from logging.handlers import RotatingFileHandler
 from pathlib import Path
 from typing import TextIO
 
+from aiogram.exceptions import AiogramError
+from aiohttp import ClientError
+
 LOG_FORMAT = "%(asctime)s %(levelname)s %(name)s — %(message)s"
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 5
 LOG_FILE_NAME = "bot.log"
+
+
+def _transport_error(record):
+    """Исключение могло прийти параметром сообщения или причиной другой ошибки."""
+    args = record.args or ()
+    if isinstance(args, dict):
+        args = args.values()
+    roots = [record.msg, *args]
+    if record.exc_info:
+        roots.append(record.exc_info[1])
+    seen = set()
+    for exc in roots:
+        while isinstance(exc, BaseException) and id(exc) not in seen:
+            if isinstance(exc, (AiogramError, ClientError)):
+                return type(exc).__name__
+            seen.add(id(exc))
+            exc = exc.__cause__ or exc.__context__
+    return None
+
+
+class _TransportFormatter(logging.Formatter):
+    def format(self, record):
+        cause = _transport_error(record)
+        if cause:
+            # Форматирование traceback кэширует exc_text на общем LogRecord.
+            # Не переносим его или произвольные аргументы в другой обработчик.
+            record = copy.copy(record)
+            record.msg = "transport failure stage=%s reason=%s"
+            record.args = (record.funcName, cause)
+            record.exc_info = record.exc_text = record.stack_info = None
+        return super().format(record)
 
 
 def _int_env(name: str, default: int, *, minimum: int = 0) -> int:
@@ -50,7 +85,7 @@ def configure_logging(
     root = logging.getLogger()
     _close_handlers(root)
 
-    formatter = logging.Formatter(LOG_FORMAT)
+    formatter = _TransportFormatter(LOG_FORMAT)
     stream_handler = logging.StreamHandler(stream or sys.stderr)
     stream_handler.setFormatter(formatter)
     root.addHandler(stream_handler)

@@ -3,8 +3,8 @@ import logging
 
 from aiogram import Bot
 
-from . import backup, llm, recovery, request_runtime, session, session_log, userctx, vault
-from .apple_telegram import restore_entry, restore_reaction, router
+from . import backup, llm, recovery, request_runtime, session_log, userctx, vault
+from .apple_telegram import router
 from .commands import setup_commands
 from .config import (
     BACKGROUND_JOBS_ENABLED,
@@ -28,7 +28,7 @@ from .logging_setup import configure_logging
 from .owner.ledger import office, safe
 from .owner.router import make_router as owner_router
 from .scheduler import start_scheduler
-from .services import dialogue_pause, waiting_messages
+from .services import dialogue_pause, private_reply, waiting_messages
 from .services.apples import validate_prompts
 from .telegram_session import TelegramSession
 
@@ -71,9 +71,6 @@ async def run_bot(bot: Bot) -> None:
             log.exception("startup backup failed")
             backup_failed = True
 
-    # Учитываем только незавершённую работу в дневнике владельца.
-    session.restore_all(only_uid=OWNER_TELEGRAM_ID, restore_voice=False)
-    recovery.migrate_queued()
     await waiting_messages.cleanup(bot, OWNER_TELEGRAM_ID)
     try:
         waiting_messages.catalog()
@@ -84,6 +81,7 @@ async def run_bot(bot: Bot) -> None:
     dp = DurableDispatcher()
     groups = Runtime(bot) if GROUPS_ENABLED else None
     dp.include_router(owner_router(bot, groups))
+    dialogue_pause.restore_owner(bot, OWNER_TELEGRAM_ID)
     if backup_failed and office(bot):
         safe(office(bot).issue, "backup")
     if groups:
@@ -102,29 +100,12 @@ async def run_bot(bot: Bot) -> None:
             # Не публиковать отложенную реплику до разбора отзывов и выхода из чата.
             await asyncio.sleep(5)
         userctx.set_user(OWNER_TELEGRAM_ID)
-        current = session.get()
-        if dialogue_pause.paused(bot.id, OWNER_TELEGRAM_ID):
-            log.warning("owner dialogue paused for review")
-        elif current and session.has_pending(current) and request_runtime.can_recover(
-            bot.id, current.pending_answer_event_id,
-        ):
-            state = request_runtime.load_state()
-            record = request_runtime.bot_state(state, bot.id)
-            latest = record["latest"]
-            if not latest:
-                record["latest"] = {
-                    "id": f"recovery:{current.pending_answer_event_id}", "status": "running",
-                    "raw_event_id": current.pending_answer_event_id, "session_id": current.id,
-                }
-                request_runtime.save_state(state)
-            with request_runtime.defer():
-                await request_runtime.run(
-                    bot, OWNER_TELEGRAM_ID, record["latest"]["id"],
-                    lambda: restore_reaction(bot), resume=True,
-                )
-        else:
-            with request_runtime.defer():
-                await restore_entry(bot)
+        if not dialogue_pause.paused(bot.id, OWNER_TELEGRAM_ID):
+            try:
+                with request_runtime.defer():
+                    await private_reply.resume_owner(bot)
+            except dialogue_pause.STATE_ERRORS:
+                dialogue_pause.hold(bot, OWNER_TELEGRAM_ID)
     else:
         log.info("startup recovery disabled by config")
     if groups:

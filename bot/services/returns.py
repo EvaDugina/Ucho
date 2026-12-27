@@ -1,14 +1,15 @@
 """Один период недоступности на бота и личку. В состоянии храним только ссылки."""
+import asyncio
 import logging
+import time
 from uuid import uuid4
 
 from aiogram.exceptions import TelegramAPIError
 
 from .. import ratelimit, session, session_log, userctx, users, vault
 from .. import request_runtime as requests
-from ..errors import VaultError
+from ..errors import LLMError
 from ..middleware import is_private_user_chat
-from ..owner.compose import Unavailable
 from ..owner.ledger import office, safe
 from ..owner.war import hold_offline, pending_input
 from ..repositories import request_state as journal
@@ -16,6 +17,7 @@ from ..validation import safe_user_text
 from . import answer_context, dialogue_pause
 
 log = logging.getLogger(__name__)
+RETRY_SECONDS = 2.0
 
 
 def users_with_state():
@@ -145,7 +147,6 @@ def seal_pending(bot_id):
 
 
 async def finish(bot):
-    service = office(bot)
     people = set(users_with_state()) | set(dialogue_pause.active(bot.id))
     for path in (userctx.system_root() / "users").glob(f"*/.ucho/*-input-{bot.id}*.json"):
         if path.parent.parent.name.isdecimal() and not path.parent.parent.is_symlink():
@@ -161,23 +162,28 @@ async def finish(bot):
                     continue
                 seal_pending(bot.id)
                 ready.append(uid)
-            except (ValueError, KeyError, TypeError, OSError, VaultError) as exc:
+            except dialogue_pause.STATE_ERRORS as exc:
                 log.warning("dialogue paused uid=%s reason=%s", uid, type(exc).__name__)
                 dialogue_pause.hold(bot, uid)
     for uid in ready:
         with userctx.user_scope(uid):
             try:
-                state = pending_input(bot.id, uid)
-                if state and state.get("material") and hasattr(service, "review_input"):
-                    await service.review_input(uid, state)
-                if hasattr(service, "review_waiting"):
-                    await service.review_waiting(uid)
-                await finish_user(bot, uid)
+                await finish_ready(bot, uid)
             except (TelegramAPIError, TimeoutError) as exc:
                 log.warning("return unavailable uid=%s reason=%s", uid, type(exc).__name__)
-            except (ValueError, KeyError, TypeError, OSError, VaultError, Unavailable) as exc:
+            except dialogue_pause.STATE_ERRORS as exc:
                 log.warning("dialogue paused uid=%s reason=%s", uid, type(exc).__name__)
                 dialogue_pause.hold(bot, uid)
+
+
+async def finish_ready(bot, uid):
+    service = office(bot)
+    state = pending_input(bot.id, uid)
+    if state and state.get("material") and hasattr(service, "review_input"):
+        await service.review_input(uid, state)
+    if hasattr(service, "review_waiting"):
+        await service.review_waiting(uid)
+    await finish_user(bot, uid)
 
 
 async def finish_user(bot, uid):
@@ -242,6 +248,44 @@ async def resume_dialogue(bot, uid, latest):
     await requests.run(bot, uid, latest["id"], work, resume=True)
 
 
+async def _process_batch(bot, uid, batch, series, write):
+    """Срок хранится на голове очереди. Во время ожидания общий слот модели свободен."""
+    sid = batch["sid"]
+    while True:
+        if retry_at := batch.get("retry_at"):
+            await asyncio.sleep(max(0, min(RETRY_SECONDS, retry_at - time.time())))
+        if dialogue_pause.paused(bot.id, uid):
+            return
+        try:
+            async with ratelimit.public(uid=uid):
+                await write(bot, event=series[-1], offline=None if batch.get("live") else series)
+        except LLMError as exc:
+            state = journal.load_state()
+            record = journal.bot_state(state, bot.id)
+            queue = record.get("returns")
+            if (not queue or queue[0]["sid"] != sid or record["latest"].get("delivery")
+                    or dialogue_pause.paused(bot.id, uid)):
+                return
+            if exc.retryable and not retry_at:
+                batch = queue[0]
+                batch["retry_at"] = time.time() + RETRY_SECONDS
+                journal.save_state(state)
+                requests.current().failed = False
+                continue
+            # Окончательный отказ фиксируем раньше уведомления, чтобы обрыв
+            # уведомления не запустил генерацию и не задержал следующий текст.
+            requests.current().failed = True
+            close(bot.id, sid)
+            try:
+                await bot.send_message(uid, exc.lisa_reply)
+            except (TelegramAPIError, TimeoutError):
+                log.warning("return failure notice unavailable uid=%s", uid)
+            return
+        if batch.get("live") and not dialogue_pause.paused(bot.id, uid):
+            close(bot.id, sid)
+        return
+
+
 async def schedule(bot, uid, batch, series, resume):
     from ..apple_telegram import _write
 
@@ -258,11 +302,9 @@ async def schedule(bot, uid, batch, series, resume):
     async def work():
         nonlocal batch, series
         while True:
-            async with ratelimit.public(uid=uid):
-                await _write(bot, event=series[-1], offline=None if batch.get("live") else series)
-            if batch.get("live"):
-                close(bot.id, batch["sid"])
-            # При неудачной генерации не повторяем вызов в тесном цикле.
+            await _process_batch(bot, uid, batch, series, _write)
+            if dialogue_pause.paused(bot.id, uid):
+                return
             state = journal.load_state()
             queue = journal.bot_state(state, bot.id).get("returns")
             if not queue or queue[0]["sid"] == batch["sid"]:

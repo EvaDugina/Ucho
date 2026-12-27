@@ -10,7 +10,7 @@ from .. import ratelimit, request_runtime, session_log, userctx
 from ..atomic import atomic_write_json
 from ..errors import LLMError
 from ..groups.state import token
-from ..services import dialogue_memory
+from ..services import dialogue_memory, dialogue_pause
 from ..services import war_news as news
 from ..services import war_voice as voice
 from .access import allowed
@@ -96,6 +96,7 @@ class WarMenu:
         self.ui = ui
         self.publisher = publisher
         self.pending = None
+        self.running = None
         self.current = None
         self.target = self.parent = None
         self.prompt = self.material = self.origin = None
@@ -123,6 +124,8 @@ class WarMenu:
 
     async def clarify(self):
         self.check(self.pending)
+        if self.running == self.pending:
+            raise Unavailable("Обрабатываю материал /war.")
         if self.step != "source":
             sid = f"war-{self.ui.bot.id}-{self.pending}"
             rows = session_log.iter_events(strict=True, sessions={sid})
@@ -171,6 +174,7 @@ class WarMenu:
     def check(self, key):
         service = office(self.ui.bot)
         if (not key or key != self.current or not self.ui.valid()
+                or dialogue_pause.paused(self.ui.bot.id, self.ui.owner)
                 or (self.pending and self.ui.version != self.saved_version)
                 or not allowed(self.ui.bot, self.ui.owner, "war")
                 or (self.ui.version and service and service.book.epoch)):
@@ -193,6 +197,8 @@ class WarMenu:
             self.persist()
 
     async def start(self, message=None, args=None, *, target=None):
+        if self.pending and self.material:
+            return await self.clarify()
         self.reset()
         key = self.current = token()
         self.target = target
@@ -295,7 +301,7 @@ class WarMenu:
 
     async def resume(self, key):
         self.check(key)
-        if self.pending != key or self.step == "source":
+        if self.pending != key or self.step == "source" or self.running == key:
             raise Unavailable("Этот выбор закрыт.")
         sid = f"war-{self.ui.bot.id}-{key}"
         source = self.material["source"]
@@ -316,7 +322,15 @@ class WarMenu:
                 self.step = "source"
                 self.persist()
 
-        await request_runtime.after_admission(work)
+        async def guarded():
+            try:
+                await work()
+            finally:
+                if self.running == key:
+                    self.running = None
+
+        self.running = key
+        await request_runtime.after_admission(guarded)
 
     async def generate(self, key, action, arg):
         try:
