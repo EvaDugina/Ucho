@@ -251,6 +251,7 @@ async def test_send_mask_menu_keeps_question_and_reply_until_confirmation(bot, m
     target = bot.rows()[-1]["ids"][0]
     choose_model(monkeypatch, iter([1]))
     first = await ask_one(bot)
+    assert len(bot.findings) == 1
     original = llm._completion.await_args.args[1][1]
     llm._completion.reset_mock()
     menu = await click(bot, "Ещё вариант")
@@ -268,6 +269,7 @@ async def test_send_mask_menu_keeps_question_and_reply_until_confirmation(bot, m
     menu = await click(bot, "Ещё вариант")
     await click(bot, "Озорство", menu, uid=2)
     llm._completion.assert_not_awaited()
+    assert len(bot.findings) == 1
     preview = await click(bot, "Озорство", menu)
     llm._completion.assert_awaited_once()
     task, messages, _ = llm._completion.await_args.args
@@ -277,6 +279,8 @@ async def test_send_mask_menu_keeps_question_and_reply_until_confirmation(bot, m
     await click(bot, "Отправить", first)
     assert not any(r.get("publication") for r in bot.rows())
     await click(bot, "Отправить", preview)
+    assert len(bot.findings) == 2
+    assert all(msg.chat.id == OWNER and kw["entities"][0].type == "pre" for msg, kw in bot.findings)
     row = bot.rows()[-1]
     assert (row["mask"], row["parent"], row["thread"]) == ("mischief", target, 77)
 

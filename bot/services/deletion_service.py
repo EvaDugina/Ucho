@@ -19,6 +19,7 @@ from pathlib import Path
 
 from .. import request_runtime, session, session_log, telegram_ids, userctx, vault
 from ..errors import VaultError
+from ..repositories.request_state import waiting_entries
 
 log = logging.getLogger(__name__)
 
@@ -52,9 +53,8 @@ def collect_chat_message_ids(
     предупреждение с точной фразой и другие недавние служебные сообщения.
     """
     ids: set[int] = set()
-    waiting = request_runtime.bot_state(request_runtime.load_state(), telegram_ids.current_bot_id()).get("waiting")
-    if waiting and isinstance(waiting.get("message_id"), int):
-        ids.add(waiting["message_id"])
+    record = request_runtime.bot_state(request_runtime.load_state(), telegram_ids.current_bot_id())
+    ids.update(item["message_id"] for item in waiting_entries(record, userctx.current_uid()))
     root = userctx.user_root()
     chat = telegram_ids.ChatMessages.current()
     for row in session_log.iter_events():

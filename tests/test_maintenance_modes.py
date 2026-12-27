@@ -70,6 +70,7 @@ async def test_return_survives_two_restarts(rig, monkeypatch, kind, initial, mix
     await flush(rig)
     words = ["Первая", "Вторая"] if mixed else ["Первая"]
     assert calls == [(kind, initial, words)]
+    assert [m.chat.id for m, _ in rig.findings] == ([] if parent else [35])
     assert sum(m.text == "Вернулась" for m, _ in rig.sent) == 1
     assert lisa_mode.current() is not initial
     if parent:

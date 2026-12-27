@@ -51,13 +51,6 @@ def old_dialogue_marks(monkeypatch):
         yield previous
 
 
-@pytest.fixture(autouse=True)
-def waiting_form(monkeypatch):
-    # Проверки доставки считают части по ID. Случайную подачу проверяем отдельно.
-    from bot.services import waiting_messages
-    monkeypatch.setattr(waiting_messages, "choose_form", lambda: "terminal")
-
-
 @pytest.fixture
 def as_user() -> int:
     """Выставить уникального пользователя и создать его файловый layout.

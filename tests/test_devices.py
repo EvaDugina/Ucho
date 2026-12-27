@@ -97,12 +97,15 @@ async def test_paired_devices_only_see_their_own_temporary_public_chat(tmp_path,
     from bot.llm_schema import Completion
 
     roots = set()
+    started, release = asyncio.Event(), asyncio.Event()
 
     async def generate(active, client, task, messages, temperature):
         assert not active.owner
         roots.add(userctx.user_root())
         active.turn["steps"].append({"system": "Скрытый текст инспектора"})
         if task == "lisa_choose":
+            started.set()
+            await release.wait()
             return Completion('{"mask":"plain"}', "stub")
         return Completion('{"text":"Привет.","mood":"тихо"}', "stub")
 
@@ -150,10 +153,19 @@ async def test_paired_devices_only_see_their_own_temporary_public_chat(tmp_path,
             assert data == {"busy": False, "turns": [{"input": "/pebble", "answers": ["Больно."]}]}
             result = await client.post("/api/phone", headers=first, json={"text": "Здравствуй"})
             assert result.status == 200
+            try:
+                await asyncio.wait_for(started.wait(), 3)
+                view = await (await client.get("/api/phone", headers=first)).json()
+                assert view["busy"] and view["waiting"].startswith("C:\\ЛИЗА\\")
+                assert "\n> " in view["waiting"] and "инспектора" not in str(view)
+                assert "waiting" not in await (await client.get("/api/phone", headers=second)).json()
+            finally:
+                release.set()
             async with asyncio.timeout(3):
                 while (data := await (await client.get("/api/phone", headers=first)).json())["busy"]:
                     await asyncio.sleep(0.01)
             assert data["turns"][-1] == {"input": "Здравствуй", "answers": ["Привет."]}
+            assert "waiting" not in data
             assert "инспектора" not in str(data)
             assert len(roots) == 1 and next(iter(roots)).is_dir()
             assert not (await (await client.get("/api/phone", headers=second)).json())["turns"]

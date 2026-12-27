@@ -11,7 +11,8 @@ from bot.intake import DurableDispatcher
 
 
 def call_info(tg):
-    return [m.text for m in tg.calls if isinstance(m, SendMessage)]
+    """Постоянные ответы, без временных блоков с путями."""
+    return [m.text for m in tg.calls if isinstance(m, SendMessage) and not m.disable_notification]
 
 
 def rawstate(tg):

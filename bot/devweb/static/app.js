@@ -315,15 +315,14 @@ function copyMessage(text, label) {
   return btn;
 }
 function renderFinding(box, frame) {
-  if (frame?.form === "folder" || frame?.form === "spoiler") {
-    box.replaceChildren();
-    styledText(box, frame);
-  } else if (frame?.kind === "system") {
-    const [title, caption] = frame.text.split("\n");
-    box.replaceChildren(document.createTextNode(title), element("span", "system-caption", caption));
-  } else {
-    box.textContent = frame?.text || "";
+  if (!frame) return box.replaceChildren();
+  if (!box.firstChild) {
+    const status = element("small", "status", "Лиза печатает…");
+    const block = element("pre", "waiting-path");
+    block.append(element("code"));
+    box.append(status, block);
   }
+  box.querySelector("code").textContent = frame.text;
 }
 
 function renderTurn(turn, waiting) {

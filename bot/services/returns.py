@@ -15,7 +15,7 @@ from ..owner.ledger import office, safe
 from ..owner.war import dialogue_text, hold_offline, pending_input
 from ..repositories import request_state as journal
 from ..validation import safe_user_text
-from . import answer_context, dialogue_pause
+from . import answer_context, dialogue_pause, waiting_messages
 
 log = logging.getLogger(__name__)
 RETRY_SECONDS = 2.0
@@ -283,6 +283,8 @@ async def finish(bot):
 
 
 async def finish_ready(bot, uid):
+    # Восстановить чистый чат и при отсутствии незавершённой генерации.
+    await waiting_messages.cleanup(bot, uid)
     service = office(bot)
     state = pending_input(bot.id, uid)
     if state and state.get("material") and hasattr(service, "review_input"):
@@ -424,6 +426,7 @@ async def _process_batch(bot, uid, batch, series, write):
             # уведомления не запустил генерацию и не задержал следующий текст.
             requests.current().failed = True
             close(bot.id, sid)
+            await requests.finish_waiting()
             try:
                 await bot.send_message(uid, exc.lisa_reply)
             except (TelegramAPIError, TimeoutError):

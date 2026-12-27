@@ -93,6 +93,8 @@ async def edit_controls(bot_id, uid, request_id, edit):
             return False
         # За время редактирования клавиатуры другой бот мог обновить свой раздел.
         state = load_state()
+        # За время правки меню независимый /waiting мог начать или закончить показ.
+        record["waiting"] = bot_state(state, bot_id).get("waiting")
         record["seen"].append(request_id)
         state["bots"][str(bot_id)] = record
         save_state(state)
@@ -130,6 +132,7 @@ async def finish_waiting() -> None:
     request = current()
     if request is not None and request.waiting is not None:
         await request.waiting.stop()
+        request.waiting = None
     check()
 
 

@@ -52,6 +52,7 @@ class Rig:
             title=channel(chat)["title"], permissions=SimpleNamespace(can_send_messages=True)))
         self.status = {}
         self.sent = []
+        self.findings = []
         self.fail = False
         self.store = Store(1, root=path / "vault", keys=path / "keys")
         self.start()
@@ -84,7 +85,11 @@ class Rig:
         if isinstance(kw.get("reply_markup"), InlineKeyboardMarkup):
             row["reply_markup"] = kw["reply_markup"]
         msg = Message.model_validate(row).as_(self.bot)
-        self.sent.append((msg, kw))
+        # Кнопки и счётчики доставок относятся к постоянным сообщениям.
+        if kw.get("disable_notification") and text.startswith("C:\\ЛИЗА\\"):
+            self.findings.append((msg, kw))
+        else:
+            self.sent.append((msg, kw))
         if chat_id < 0 and self.fail:
             self.fail = False
             raise TimeoutError

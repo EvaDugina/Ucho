@@ -128,6 +128,18 @@ def bot_state(state: dict, bot_id: int) -> dict:
     return state["bots"].setdefault(str(bot_id), {"seen": [], "latest": {}, "waiting": None})
 
 
+def waiting_entries(record: dict, uid: int) -> list[dict]:
+    # До одновременных генераций в личке здесь лежало одно сообщение.
+    entries = record.get("waiting") or []
+    if isinstance(entries, dict):
+        entries = [entries]
+    if not isinstance(entries, list):
+        return []
+    return [item for item in entries if isinstance(item, dict) and item.get("chat_id") == uid
+            and type(item.get("message_id")) is int and item["message_id"] > 0
+            and isinstance(item.get("request_id"), str)]
+
+
 def _index():
     return IdIndex(userctx.user_root() / ".ucho" / "requests.sqlite3")
 

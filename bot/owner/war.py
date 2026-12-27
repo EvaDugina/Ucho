@@ -9,7 +9,7 @@ from ..atomic import atomic_write_json
 from ..callbacks import remove_stale
 from ..errors import LLMError
 from ..groups.state import token
-from ..services import dialogue_memory, dialogue_pause
+from ..services import dialogue_memory, dialogue_pause, waiting_messages
 from ..services import war_news as news
 from ..services import war_voice as voice
 from ..validation import safe_user_text
@@ -470,18 +470,21 @@ class WarMenu:
         else:
             raise Unavailable("Выбери режим /news.")
         self.check(key)
-        if action != "again":
-            async with ratelimit.public(uid=self.ui.owner):
-                war["material"] = await voice.choose(materials)
+        async with waiting_messages.while_writing(self.ui.bot, self.ui.owner):
             self.check(key)
+            if action != "again":
+                async with ratelimit.public(uid=self.ui.owner):
+                    war["material"] = await voice.choose(materials)
+                self.check(key)
+            if not self.target:
+                if action != "again":
+                    war["wartime"] = wartime
+                with lisa_mode.using(war["wartime"]):
+                    async with ratelimit.public(uid=self.ui.owner):
+                        text = await voice.personal(war)
+        self.check(key)
         if self.target:
             return await self.publisher.act(*self.target, "occasion", war)
-        if action != "again":
-            war["wartime"] = wartime
-        with lisa_mode.using(war["wartime"]):
-            async with ratelimit.public(uid=self.ui.owner):
-                text = await voice.personal(war)
-        self.check(key)
         if details := voice.preview(war):
             await self.ui.post(details)
             self.check(key)

@@ -11,7 +11,7 @@ import pytest
 import pytest_asyncio
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.methods import DeleteMessage, EditMessageText, SendMessage
+from aiogram.methods import DeleteMessage, EditMessageText, SendChatAction, SendMessage
 from aiogram.types import Message, Update
 
 from bot import (
@@ -375,7 +375,8 @@ async def test_management_leaves_running_private_request_alone(rig, monkeypatch,
                 "from": {"id": rig.uid, "first_name": "Владелец", "is_bot": False},
             }}))
         assert not pending.done() and request_runtime.load_state() == state
-        assert sum(isinstance(m, SendMessage) for m in rig.calls) == 3
+        assert sum(isinstance(m, SendMessage) and not m.disable_notification for m in rig.calls) == 3
+        assert sum(isinstance(m, SendChatAction) for m in rig.calls) == 1
         assert rig.calls[-1].text == "C:\\ЛИЗА\\КОМПЛИМЕНТЫ\\\n> оставить_один.txt"
     finally:
         release.set()
@@ -438,7 +439,7 @@ async def test_shutdown_preserves_pending_for_recovery(rig, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_delete_failure_does_not_block_answer_or_create_second_indicator(rig, monkeypatch):
+async def test_delete_failure_keeps_each_id_and_does_not_block_answer(rig, monkeypatch):
     original = rig.bot.session.side_effect
 
     async def transport(bot, method, **kwargs):
@@ -453,7 +454,10 @@ async def test_delete_failure_does_not_block_answer_or_create_second_indicator(r
     await rig.feed("B", 2)
     sends = [m for m in rig.calls if isinstance(m, SendMessage)]
     assert [m.text for m in sends].count("Ответ") == 2
-    assert len([m for m in sends if m.disable_notification]) == 1
+    assert len([m for m in sends if m.disable_notification]) == 2
+    entries = request_runtime.bot_state(request_runtime.load_state(), 1)["waiting"]
+    assert len({item["message_id"] for item in entries}) == 2
+    assert {item["request_id"] for item in entries} == {"message:1", "message:2"}
 
 
 @pytest.mark.asyncio
@@ -664,7 +668,7 @@ async def test_waiting_id_write_failure_cleans_up_using_memory(rig, monkeypatch)
     monkeypatch.setattr(request_runtime, "save_state", save)
     monkeypatch.setattr(conversation_service, "process_answer", AsyncMock(return_value={"reaction": "Ответ", "personality_delta": []}))
     await rig.feed("Запись", 1)
-    assert [type(m) for m in rig.calls] == [SendMessage, DeleteMessage, SendMessage]
+    assert [type(m) for m in rig.calls] == [SendMessage, SendChatAction, DeleteMessage, SendMessage]
     assert rig.calls[-1].text == "Ответ"
 
 

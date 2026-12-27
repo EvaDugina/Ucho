@@ -12,7 +12,14 @@ import pytest
 import pytest_asyncio
 from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
-from aiogram.methods import DeleteMessage, EditMessageText, SendMessage, SendPhoto, SetMyCommands
+from aiogram.methods import (
+    DeleteMessage,
+    EditMessageText,
+    SendChatAction,
+    SendMessage,
+    SendPhoto,
+    SetMyCommands,
+)
 from aiogram.types import Message, Update
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -846,30 +853,30 @@ async def test_first_finding_rate_limit_retries_only_while_generating(tg, stub_c
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("edit_error", [None, "message to edit not found", "message can't be edited"])
-async def test_new_finding_after_failed_cleanup(tg, stub_completion, edit_error):
+async def test_new_finding_after_failed_cleanup(tg, stub_completion):
     failures = [True, True]
-    edits = []
+    deleted = []
 
     async def transport(bot, method, **kwargs):
-        if isinstance(method, DeleteMessage) and failures:
-            failures.pop()
-            raise TelegramBadRequest(method=method, message="cannot delete")
+        if isinstance(method, DeleteMessage):
+            deleted.append(method.message_id)
+            if failures:
+                failures.pop()
+                raise TelegramBadRequest(method=method, message="cannot delete")
         if isinstance(method, EditMessageText):
-            edits.append(method)
-            if edit_error:
-                raise TelegramBadRequest(method=method, message=edit_error)
+            assert method.message_id != 1001
         return await tg.transport(bot, method, **kwargs)
 
     tg.bot.session.side_effect = transport
     stub_completion(AsyncMock(side_effect=[CHOSEN, REACTION, {"items": []}, CHOSEN, REACTION]))
     await tg.feed("Первая")
     await tg.feed("Вторая")
-    assert len(edits) == 1 and edits[0].message_id == 1001 and edits[0].chat_id == tg.uid
-    assert edits[0].text != tg.calls[0].text
     shown = [m.text for m in tg.calls if m.disable_notification is True]
-    assert shown == [tg.calls[0].text] + ([edits[0].text] if edit_error else [])
+    assert len(shown) == len(set(shown)) == 2
+    assert deleted == [1001, 1001, 1003]
     assert [m.text for m in tg.calls if m.disable_notification is not True] == [REACTION["text"]] * 2
+    await waiting_messages.cleanup(tg.bot, tg.uid)
+    assert deleted[-1] == 1001
     assert request_runtime.bot_state(request_runtime.load_state(), tg.bot.id)["waiting"] is None
 
 
@@ -1542,9 +1549,10 @@ async def test_studio_findings_are_live_only(tmp_path, monkeypatch, kind, weathe
             assert first["id"] == second["id"] == number
             assert first["message_id"] == second["message_id"]
             assert first["text"] != second["text"]
-            kinds = {f.text: f.kind for f in waiting_messages.catalog()["free"]}
+            kinds = {f.terminal_text(): f.kind for f in waiting_messages.catalog()["free"]}
             for frame in (first, second):
                 assert frame["kind"] == kinds[frame["text"]] == kind
+                assert frame["typing"] and frame["message_id"] and "\n> " in frame["text"]
             release.set()
             async with asyncio.timeout(5):
                 while (await event(stream, "waiting"))["text"]:
@@ -1943,6 +1951,9 @@ async def test_saved_context_explicit_redo_quotes_and_old_buttons(tg, stub_compl
     session.restore_all(only_uid=tg.uid, restore_voice=False)
     await tg.feed("ctx:redo", tap=first)
     await tg.feed("ctx:redo", tap=first)
+    actions = [c.args[1] for c in tg.bot.session.await_args_list]
+    assert [m.action for m in actions if isinstance(m, SendChatAction)] == ["typing", "typing"]
+    assert len({m.message_id for m in actions if isinstance(m, DeleteMessage)}) == 2
     assert inputs[2:] == [("lisa_choose", {"message": "Это первая реплика"}),
                           ("lisa_dialogue", {"message": "Это первая реплика"})]
     assert len(session_log.iter_events()) == 3

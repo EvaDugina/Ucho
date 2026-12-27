@@ -15,7 +15,7 @@ from ..groups.delivery import member
 from ..groups.state import MOSCOW, day_start
 from ..groups.voice import group_edition
 from ..llm_schema import GROUP_SCHEMAS
-from ..services import apples, garden_time, garden_weather, war_voice
+from ..services import apples, garden_time, garden_weather, waiting_messages, war_voice
 from .access import profile
 from .publications import LIMIT, eligible
 
@@ -281,8 +281,13 @@ async def prepare(runtime, item, edition):
 
 
 async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=None):
-    with lisa_mode.using(item.wartime):
-        return await _generate(runtime, book, item, choose=choose, mask=mask, reviewer=reviewer)
+    # При согласовании работу видит проверяющий в своей личке.
+    mode = "reaction" if item.mode in apples.DIALOGUE_MODES else item.mode
+    if mode == "free" and item.flags.get("weather"):
+        mode = "weather"
+    async with waiting_messages.while_writing(runtime.bot, reviewer or item.owner, mode):
+        with lisa_mode.using(item.wartime):
+            return await _generate(runtime, book, item, choose=choose, mask=mask, reviewer=reviewer)
 
 
 async def _generate(runtime, book, item, *, choose, mask, reviewer):

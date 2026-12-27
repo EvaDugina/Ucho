@@ -12,19 +12,23 @@ function showChat(visible) {
   }
 }
 
-function status(waiting) {
-  busy = waiting;
+function status(pending, waiting) {
+  busy = pending;
   for (const id of ["send", "start", "pebble"]) $(id).disabled = busy;
-  $("status").textContent = busy ? "Лиза отвечает…" : "";
+  $("status").textContent = waiting ? "Лиза печатает…" : "";
+  if (!waiting) $("thread").querySelector(".waiting-path")?.remove();
 }
 
-function render({turns, busy}) {
+function render({turns, busy, waiting}) {
   showChat(true);
-  status(busy);
+  status(busy, waiting);
   clearTimeout(timer);
-  timer = setTimeout(() => refresh(), busy ? 900 : 20000);
+  timer = setTimeout(() => refresh(), busy ? (waiting ? 500 : 150) : 20000);
   const snapshot = JSON.stringify(turns);
-  if (lastView === snapshot) return;
+  if (lastView === snapshot) {
+    if (waiting) showPath(waiting);
+    return;
+  }
   lastView = snapshot;
   $("workspace").classList.toggle("empty", !turns.length);
   $("thread").replaceChildren();
@@ -39,7 +43,23 @@ function render({turns, busy}) {
     }
     $("thread").append(row);
   }
+  if (waiting) showPath(waiting);
   $("timeline").scrollTop = $("timeline").scrollHeight;
+}
+
+function showPath(text) {
+  let block = $("thread").querySelector(".waiting-path");
+  if (!block) {
+    block = document.createElement("pre");
+    block.className = "waiting-path";
+    block.append(document.createElement("code"));
+    $("thread").append(block);
+  }
+  const code = block.firstChild;
+  if (code.textContent !== text) {
+    code.textContent = text;
+    $("timeline").scrollTop = $("timeline").scrollHeight;
+  }
 }
 
 async function api(name, data) {

@@ -188,7 +188,10 @@ class Studio:
                 if turn["status"] == "ошибка":
                     answers = ["Не удалось получить ответ. Попробуй позже."]
                 turns.append({"input": turn["input"], "answers": answers})
-        return web.json_response({"busy": bool(chat and chat.tasks), "turns": turns})
+        view = {"busy": bool(chat and chat.tasks), "turns": turns}
+        if chat and chat.waiting:
+            view["waiting"] = chat.waiting["text"]
+        return web.json_response(view)
 
     async def clean_phones(self):
         self.devices.expire_phones()

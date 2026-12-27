@@ -1,4 +1,4 @@
-"""Команда владельца изолирована от переписки и смены обычных находок."""
+"""Временные блоки ожидания и отдельный, постоянный результат /waiting."""
 import asyncio
 import json
 from types import SimpleNamespace
@@ -15,7 +15,7 @@ from bot.owner import waiting
 from bot.owner.router import make_router
 from bot.owner.ui import Panels
 from bot.services import dialogue_memory, waiting_messages
-from bot.telegram_extras import EditFolder, SendFolder
+from bot.telegram_extras import SendFolder
 
 pytestmark = pytest.mark.asyncio
 FINDING = {"folders": ["ЕМУ", "черновик"], "filename": "ко_мне_вписать_карандашом.txt"}
@@ -59,12 +59,12 @@ async def test_waiting_generates_one_persistent_terminal_per_command(owner, stub
         question = session_log.append_required(session_id="test", role="assistant", kind="question",
                                                text="Личный вопрос?", message_id=5,
                                                metadata={"mode": "question", "lisa_mask": "plain"})
-    deck = dict(waiting_messages._decks)
 
     async def answer(task, messages, temperature):
         assert task == "lisa_waiting"
         # Две сессии в одну секунду сортируются по UUID, а не по номеру сообщения.
-        event, = [e for e in session_log.iter_events() if e["telegram_message_id"] == owner.n]
+        event = max((e for e in session_log.iter_events() if e["kind"] == "waiting"),
+                    key=lambda e: e["telegram_message_id"])
         assert event["kind"] == "waiting" and event["text"] == "/waiting"
         assert "каждый_день_заменить_на_иногда.txt" in messages[0]["content"]
         assert "Личный вопрос" not in str(messages)
@@ -82,7 +82,9 @@ async def test_waiting_generates_one_persistent_terminal_per_command(owner, stub
     block, = options["entities"]
     assert (block.type, block.offset, block.length) == ("pre", 0, len(sent.text))
     assert not sent.reply_markup and options["parse_mode"] is None
-    assert waiting_messages._decks == deck
+    (temporary, marks), = owner.findings
+    assert marks["entities"][0].type == "pre" and temporary.message_id != sent.message_id
+    assert owner.bot.session.await_args_list[-1].args[1].message_id == temporary.message_id
     with userctx.user_scope(OWNER):
         events = [e for e in session_log.iter_events() if e["kind"] == "waiting"]
         assert [e["telegram_message_id"] for e in events] == [command.message_id, sent.message_id]
@@ -103,7 +105,7 @@ async def test_waiting_retries_format_once(owner, stub_completion, invalid):
     stub_completion(model)
     await owner.text("/waiting", uid=OWNER, chat=OWNER)
     assert len(owner.sent) == 1 and owner.sent[0][0].text.endswith(FINDING["filename"])
-    assert model.await_count == 2
+    assert model.await_count == 2 and len(owner.findings) == 1
     assert model.await_args_list[0].args[1][1] == model.await_args_list[1].args[1][1]
 
 
@@ -123,10 +125,11 @@ async def test_waiting_chosen_form(owner, stub_completion, form):
 
     owner.bot.session.side_effect = send
     await owner.text("/waiting", uid=OWNER, chat=OWNER)
-    assert methods[0].__api_method__ == "sendChatAction"
+    assert [m.__api_method__ for m in methods[:2]] == ["sendChatAction", "deleteMessage"]
+    assert methods[1].message_id == owner.findings[0][0].message_id
     if form == "folder":
-        assert len(methods) == 2 and not owner.sent
-        block, = methods[1].rich_message["blocks"]
+        assert len(methods) == 3 and not owner.sent
+        block, = methods[2].rich_message["blocks"]
         assert block["blocks"][0]["text"] == FINDING["filename"]
     else:
         (message, options), = owner.sent
@@ -138,37 +141,61 @@ async def test_waiting_chosen_form(owner, stub_completion, form):
         assert answer["metadata"]["form"] == ("terminal" if form == "fallback" else form)
 
 
-@pytest.mark.parametrize("form", ["terminal", "spoiler", "folder", "typing"])
-async def test_temporary_form_and_cleanup(as_user, monkeypatch, form):
-    bot = AsyncMock(return_value=SimpleNamespace(message_id=4))
+async def test_typing_and_temporary_block_per_request(as_user, monkeypatch):
+    bot = AsyncMock()
     bot.id = 1
-    bot.send_message.return_value = SimpleNamespace(message_id=4)
-    request = SimpleNamespace(uid=as_user, bot=bot, bot_id=bot.id, id="first")
-    monkeypatch.setattr(waiting_messages, "choose_form", lambda: form)
+    bot.send_message.side_effect = [SimpleNamespace(message_id=n) for n in (4, 5)]
     monkeypatch.setattr(waiting_messages, "next_delay", lambda: 5)
-    waiting = waiting_messages.WaitingMessage(request)
-    await waiting.start()
+    first, second = [waiting_messages.WaitingMessage(request_runtime.Request(bot, as_user, 1, key))
+                     for key in ("first", "second")]
+    await first.start()
     try:
-        await asyncio.sleep(0)
-        saved = request_runtime.bot_state(request_runtime.load_state(), bot.id)["waiting"]
-        if form == "typing":
-            assert saved is None and waiting.message_id is None
-            bot.send_chat_action.assert_awaited_once_with(chat_id=as_user, action="typing")
-            bot.send_message.assert_not_awaited()
-        else:
-            assert saved["message_id"] == 4 and saved.get("form", "terminal") == form
-            finding = waiting_messages.Finding("system", "Путь\nОткрыть 👁 архив")
-            await waiting._edit(4, finding)
-            if form == "folder":
-                assert isinstance(bot.await_args_list[0].args[0], SendFolder)
-                assert isinstance(bot.await_args_list[1].args[0], EditFolder)
-            else:
-                expected = "pre" if form == "terminal" else "spoiler"
-                assert bot.edit_message_text.await_args.kwargs["entities"][-1].type == expected
+        await second.start()
+        assert bot.send_chat_action.await_count == 2
+        bot.send_chat_action.assert_awaited_with(chat_id=as_user, action="typing")
+        assert all(c.kwargs["entities"][0].type == "pre" for c in bot.send_message.await_args_list)
+        bot.delete_message.assert_not_awaited()
+        await first.stop()
+        bot.delete_message.assert_awaited_once_with(chat_id=as_user, message_id=4)
+        saved, = request_runtime.bot_state(request_runtime.load_state(), bot.id)["waiting"]
+        assert saved == {"request_id": "second", "chat_id": as_user, "message_id": 5}
+        assert not second.task.done() and not second.typing_task.done()
+        finding = waiting_messages.Finding("system", "Путь\nОткрыть 👁 архив")
+        await second._edit(5, finding)
+        edit = bot.edit_message_text.await_args.kwargs
+        assert edit["message_id"] == 5 and edit["entities"][0].type == "pre"
+        assert edit["text"] == finding.terminal_text()
     finally:
-        await waiting.stop()
-    assert waiting.task.done()
-    assert bot.delete_message.await_count == int(form != "typing")
+        await first.stop()
+        await second.stop()
+    assert all(w.task.done() and w.typing_task.done() for w in (first, second))
+    assert bot.delete_message.await_count == 2
+    bot.delete_message.assert_awaited_with(chat_id=as_user, message_id=5)
+    assert request_runtime.bot_state(request_runtime.load_state(), bot.id)["waiting"] is None
+
+
+async def test_cancel_during_first_send_deletes_late_id(as_user):
+    started, release = asyncio.Event(), asyncio.Event()
+    bot = AsyncMock()
+    bot.id = 1
+
+    async def send(*args, **kwargs):
+        started.set()
+        await release.wait()
+        return SimpleNamespace(message_id=61)
+
+    async def run():
+        async with waiting_messages.while_writing(bot, as_user):
+            pytest.fail("После отмены генерация не должна запускаться")
+
+    bot.send_message.side_effect = send
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(started.wait(), 1)
+    task.cancel()
+    release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    bot.delete_message.assert_awaited_once_with(chat_id=as_user, message_id=61)
     assert request_runtime.bot_state(request_runtime.load_state(), bot.id)["waiting"] is None
 
 
@@ -207,6 +234,7 @@ async def test_uncertain_folder_reuses_ready_result_after_restart(owner, monkeyp
         assert calls == [answer.rich(), answer.rich()]
         assert not path.exists()
         model.assert_awaited_once()
+        assert len(owner.findings) == 1  # Досылка готового результата обходится без генерации.
         _, saved = list(session_log.iter_events())
         assert saved["text"] == answer.text and saved["telegram_message_id"] == 899
 

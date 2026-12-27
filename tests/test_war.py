@@ -144,6 +144,7 @@ async def test_feed_choice_variant_and_ready_publication(rig, model, monkeypatch
     await private(rig, "/news")
     menu = await click(rig, "Выбрать новость")
     assert "АиФ" in menu.text
+    assert not rig.findings
     start = len(rig.sent)
     await click(rig, "1 · Редакция")
     source, reply = news_pair(rig, start)
@@ -151,6 +152,11 @@ async def test_feed_choice_variant_and_ready_publication(rig, model, monkeypatch
     start = len(rig.sent)
     await click(rig, "Ещё вариант", reply)
     repeated, second = news_pair(rig, start)
+    assert len(rig.findings) == 2
+    actions = [c.args[1] for c in rig.bot.session.await_args_list]
+    assert [m.message_id for m in actions if m.__api_method__ == "deleteMessage"] == [
+        msg.message_id for msg, _ in rig.findings]
+    assert [m.chat_id for m in actions if m.__api_method__ == "sendChatAction"] == [OWNER, OWNER]
     assert repeated.text == source.text and collect.await_count == 1
     assert [call.args[0] for call in model.await_args_list] == ["war_choice", "lisa_war", "lisa_war"]
     assert json.loads(model.await_args.args[1][1]["content"])["news"]["text"] == TEXT

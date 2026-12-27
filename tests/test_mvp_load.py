@@ -138,7 +138,8 @@ async def test_twenty_returns_after_page_break(tg, stub_completion, monkeypatch)
     assert await recovery.process_offline_backlog(tg.bot, dp)
     await asyncio.gather(*(req.task for req in list(request_runtime._active.values())))
     assert generated == {k: v for k, v in expected.items() if v}
-    assert Counter(m.chat_id for m in tg.calls) == Counter(ids)
+    assert Counter(m.chat_id for m in tg.calls if not m.disable_notification) == Counter(ids)
+    assert Counter(m.chat_id for m in tg.calls if m.disable_notification) == Counter(generated.keys())
     assert sum(m.text == "Я вернулась." for m in tg.calls) == 5
     assert not request_runtime._active
     print("OFFLINE 20 CHATS 160 EVENTS", len(generated), "MODEL REPLIES", round(monotonic() - start, 2))

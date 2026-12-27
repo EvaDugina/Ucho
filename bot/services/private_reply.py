@@ -175,8 +175,7 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
         snapshot = saved if saved and "sources" in saved else answer_context.legacy(bot.id, details, saved)
     sources = snapshot["sources"] if snapshot else answer_context.current(bot.id, mode)
     waiting = "reaction" if mode in apples.DIALOGUE_MODES else mode
-    if not offline:
-        await request_runtime.start_waiting("weather" if mode == "free" and "weather" in sources else waiting)
+    await request_runtime.start_waiting("weather" if mode == "free" and "weather" in sources else waiting)
     if old_button:
         await remove_buttons(bot, uid, old_button)
     series = offline or (service.away.series(returning[1]) + [event] if returning else [])
@@ -234,10 +233,10 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
             request_runtime.current().failed = True
         if active:
             active.failed()
-        await request_runtime.finish_waiting()
         if (request := request_runtime.current()) and request.id.startswith("return:"):
             # Единственный исполнитель очереди решает, когда показать окончательный отказ.
             raise
+        await request_runtime.finish_waiting()
         if not dialogue_pause.paused(bot.id, uid):
             await bot.send_message(uid, exc.lisa_reply)
         return

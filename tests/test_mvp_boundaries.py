@@ -216,7 +216,9 @@ async def test_exhaustive_short(tg, monkeypatch):
         await backlog(tg, events[10:])
         await rr.shutdown()
         await backlog(tg, events)
-    real = [(m.chat_id, m.text) for m in tg.calls if isinstance(m, SendMessage)]
+    real = [(m.chat_id, m.text) for m in tg.calls if isinstance(m, SendMessage) and not m.disable_notification]
+    blocks = [m.chat_id for m in tg.calls if isinstance(m, SendMessage) and m.disable_notification]
+    assert Counter(blocks) == Counter(uid for uid, _ in expected)
     assert Counter(calls) == Counter(expected)
     assert Counter(real) == Counter(responses)
 

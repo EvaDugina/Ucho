@@ -79,14 +79,15 @@ class LocalTransport(BaseSession):
         chat, turn = active.chat, active.turn
         name = method.__api_method__
         if name == "sendChatAction":
-            chat.show_waiting(turn["id"], None, "печатает…", form="typing")
+            # В студии статус живёт столько же, сколько и блок. Продление
+            # Telegram не должно заменять путь или сбрасывать ID сообщения.
             return True
         if name == "getMe":
             return User(id=bot.id, is_bot=True, first_name="Яблонная", username="yablonnaya_web_bot")
         if name in {"editMessageText", "deleteMessage"} and chat.waiting:
             if method.message_id == chat.waiting["message_id"]:
                 if name == "editMessageText":
-                    chat.show_waiting(chat.waiting["id"], method.message_id, *content(method))
+                    chat.show_waiting(chat.waiting["id"], method.message_id, method.text)
                 else:
                     chat.show_waiting(chat.waiting["id"], method.message_id, "")
                 return True
@@ -115,7 +116,7 @@ class LocalTransport(BaseSession):
         if name in {"sendMessage", "sendRichMessage"} and method.disable_notification is True:
             request = request_runtime.current()
             if request and request.waiting and request.waiting.message_id is None:
-                chat.show_waiting(turn["id"], number, text, entities)
+                chat.show_waiting(turn["id"], number, text)
             return message
         output = {"id": number, "text": text}
         if (parent := getattr(method, "reply_parameters", None)) and parent.quote:
@@ -213,13 +214,12 @@ class Chat:
         if any(item is turn for item in self.turns):
             self.emit("turn", turn)
 
-    def show_waiting(self, turn_id, message_id, text, entities=None, form=None):
+    def show_waiting(self, turn_id, message_id, text):
         # Снимки истории пишутся и посреди генерации. Находка живёт только в потоке чата.
         request = request_runtime.current()
         finding = request and request.waiting
         frame = {"id": turn_id, "message_id": message_id, "text": text,
-                 "kind": getattr(finding, "kind", "files"), "entities": styles(entities),
-                 "form": form or getattr(finding, "form", "terminal")}
+                 "kind": getattr(finding, "kind", "files"), "typing": bool(text)}
         self.waiting = frame if text else None
         self.emit("waiting", frame)
 

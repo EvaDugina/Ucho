@@ -22,7 +22,7 @@ from .. import (
     vault,
 )
 from ..groups import authors, consent
-from ..services import answer_context, apples, session_messages
+from ..services import answer_context, apples, session_messages, waiting_messages
 from .ledger import enqueue, get, put, safe, track
 
 
@@ -333,7 +333,7 @@ class Maintenance:
         # перерыва целиком, а голос и предыдущую историю — одного режима.
         wartime = events[-1]["metadata"].get("wartime", False)
         with track(self.bot, "Возвращение в личку"), lisa_mode.using(wartime):
-            async with ratelimit.public(uid=uid):
+            async with waiting_messages.while_writing(self.bot, uid, "reaction"), ratelimit.public(uid=uid):
                 sources = answer_context.current(self.bot.id, "reaction")
                 snapshot = await answer_context.capture(
                     self.bot.id, "reaction", sources, events[0], recover=True
