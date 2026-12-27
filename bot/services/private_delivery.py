@@ -1,16 +1,20 @@
-"""Одна незавершённая доставка на личный запрос. Только явный Reply даёт согласие."""
+"""Одна незавершённая доставка на личный запрос. Повтор разрешает получатель."""
 from __future__ import annotations
 
 import asyncio
 import logging
+import secrets
 import time
 
 from aiogram.exceptions import TelegramRetryAfter
-from aiogram.types import ForceReply
+from aiogram.types import InlineKeyboardMarkup, Message
 
 from .. import formatting, model_context, session, session_log, userctx
 from .. import request_runtime as runtime
+from ..callbacks import remove_buttons
+from ..middleware import is_private_user_chat
 from ..owner.ledger import office
+from ..private_controls import _button
 from ..repositories import request_state as journal
 from ..validation import safe_chat_html
 from . import dialogue_pause, reply_quote
@@ -18,7 +22,15 @@ from . import dialogue_pause, reply_quote
 log = logging.getLogger(__name__)
 ASK = "Не уверена, дошло ли моё письмо. Прислать его ещё раз?"
 MORE = "Не уверена, дошло ли продолжение. Дослать его?"
-CHOICES = " Ответь на это сообщение «да», «дошло» или «нет»."
+DECISIONS = {"resend": "resend_requested", "received": "confirmed_by_user", "decline": "declined"}
+
+
+def _keyboard(token, continuation):
+    first = "Дослать" if continuation else "Прислать ещё раз"
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [_button(first, f"delivery:resend:{token}")],
+        [_button("Уже дошло", f"delivery:received:{token}"), _button("Не надо", f"delivery:decline:{token}")],
+    ])
 
 
 def current(bot_id):
@@ -196,6 +208,13 @@ async def _schedule_question(bot, letter):
         await runtime.after_admission(retry)
 
 
+def _superseded(record, letter):
+    # Своя незавершённая серия может ещё стоять в голове очереди. Любой
+    # другой принятый текст уже заменил запрос, в том числе до первого вопроса.
+    pending = [record.get("backlog", {}), *record.get("returns", [])]
+    return any(b.get("messages") and b["sid"] != letter["session"] for b in pending)
+
+
 async def clarify(bot):
     record = journal.bot_state(journal.load_state(), bot.id)
     latest = record["latest"]
@@ -203,10 +222,13 @@ async def clarify(bot):
     letter = latest.get("delivery")
     if not letter:
         return
-    # Своя незавершённая серия может ещё стоять в голове очереди. Любой
-    # другой принятый текст уже заменил запрос, в том числе до первого вопроса.
-    pending = [record.get("backlog", {}), *record.get("returns", [])]
-    if any(b.get("messages") and b["sid"] != letter["session"] for b in pending):
+    if letter.get("prompt_token") and letter["status"] != "unknown":
+        # Решение уже на диске. Сбой правки в Telegram не вернёт право на повтор.
+        del letter["prompt_token"]
+        if not save(letter):
+            return
+        await remove_buttons(bot, letter["uid"], letter["prompt"])
+    if _superseded(record, letter):
         return
     if letter["status"] == "resend_requested":
         await fulfill(bot, letter)
@@ -226,8 +248,9 @@ async def clarify(bot):
         return
     uid = letter["uid"]
     prompt = MORE if letter["ids"] else ASK
+    token = secrets.token_hex(8)
     try:
-        sent = await bot.send_message(uid, prompt + CHOICES, reply_markup=ForceReply())
+        sent = await bot.send_message(uid, prompt, reply_markup=_keyboard(token, bool(letter["ids"])))
     except TelegramRetryAfter as exc:
         if due is None:
             letter["question_retry_at"] = time.time() + max(1, exc.retry_after)
@@ -239,10 +262,38 @@ async def clarify(bot):
     except Exception:
         log.warning("delivery clarification unavailable uid=%s", uid)
         return
-    letter["prompt"] = sent.message_id
+    letter.update(prompt=sent.message_id, prompt_token=token)
     save(letter)
     if service := office(bot):
         service.ui.store.remember_service(uid, sent.message_id)
+
+
+def is_choice(query):
+    return (query.data or "").startswith("delivery:")
+
+
+def accept_choice(bot, query):
+    """Сохраняем выбор до следующего offset. За простой досылка ждёт конца очереди."""
+    uid, parent = query.from_user.id, query.message
+    fields = (query.data or "").split(":")
+    if (len(fields) != 3 or fields[0] != "delivery" or fields[1] not in DECISIONS
+            or not isinstance(parent, Message) or not is_private_user_chat(query, uid)
+            or query.from_user.is_bot or (parent.from_user and parent.from_user.id != bot.id)
+            or userctx.root_for(uid).is_symlink() or dialogue_pause.paused(bot.id, uid)):
+        return False
+    with userctx.user_scope(uid):
+        state = journal.load_state()
+        record = journal.bot_state(state, bot.id)
+        letter = record["latest"].get("delivery")
+        key = f"callback:{query.id}"
+        if (not letter or letter["status"] != "unknown" or letter.get("prompt_token") != fields[2]
+                or letter.get("prompt") != parent.message_id or _superseded(record, letter)
+                or journal._seen(record, bot.id, key) or not permitted(bot, letter)):
+            return False
+        letter["status"] = DECISIONS[fields[1]]
+        record["seen"].append(key)
+        journal.save_state(state)
+        return True
 
 
 def addressed(message):
@@ -260,9 +311,9 @@ def addressed(message):
 
 
 def decide(message, letter):
-    """Меняем состояние в памяти. Вызывающий сохраняет его до подтверждения входа."""
+    """Принимаем Reply только для вопросов, отправленных до появления кнопок."""
     parent = message.reply_to_message
-    if (not letter or not parent or parent.chat.id != message.chat.id
+    if (not letter or "prompt_token" in letter or not parent or parent.chat.id != message.chat.id
             or (parent.from_user and parent.from_user.id != message.bot.id)
             or message.chat.id != letter["uid"] or message.from_user.id != letter["uid"]
             or letter.get("prompt") != parent.message_id or letter["status"] != "unknown"

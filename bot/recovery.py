@@ -242,7 +242,7 @@ async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher, *, allowed_u
     from .groups.router import is_revocation
     from .intake import DurableDispatcher
     from .owner.ledger import office
-    from .services import returns
+    from .services import dialogue_pause, private_delivery, returns
 
     service = office(bot)
     active = isinstance(dispatcher, DurableDispatcher) or service is not None
@@ -270,6 +270,9 @@ async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher, *, allowed_u
                 dispatch = True
                 if active and (query := update.callback_query):
                     dispatch = is_revocation(query)
+                    if private_delivery.is_choice(query) and not dialogue_pause.intercept_callback(bot, query):
+                        # Решение пишем до offset. Досылку проверит returns.finish после всех новых сообщений.
+                        private_delivery.accept_choice(bot, query)
                 if active and (msg := update.message) and msg.chat.type == "private":
                     dispatch = not returns.collect(bot, msg.as_(bot))
                 if dispatch:

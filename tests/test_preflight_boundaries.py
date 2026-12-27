@@ -130,7 +130,23 @@ async def test_offline_ask_link(tg, stub_completion):
     assert [e["metadata"].get("ask_event_id") for e in turns] == [ask["event_id"], None]
 
 
-async def uncertain(tg, stub_completion):
+def delivery_tap(tg, mid, action="resend"):
+    letter = private_delivery.current(tg.bot.id)
+    return Update.model_validate({
+        "update_id": mid,
+        "callback_query": {
+            "id": str(mid), "chat_instance": "private", "data": tg.button(action),
+            "from": {"id": tg.uid, "is_bot": False, "first_name": "Читатель"},
+            "message": {
+                "message_id": letter["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"},
+                "from": {"id": tg.bot.id, "is_bot": True, "first_name": "Лиза"},
+                "text": tg.calls[-1].text, "reply_markup": tg.calls[-1].reply_markup,
+            },
+        },
+    })
+
+
+async def uncertain(tg, stub_completion, *, legacy=False):
     stub_completion(AsyncMock(side_effect=[CHOSEN, REACTION]))
 
     async def timeout(bot, method, **kwargs):
@@ -143,17 +159,24 @@ async def uncertain(tg, stub_completion):
     await rr.shutdown()
     letter = private_delivery.current(tg.bot.id)
     assert letter["status"] == "unknown" and letter["prompt"]
+    if legacy:
+        # В журнале версий с ForceReply не было ключа клавиатуры.
+        del letter["prompt_token"]
+        assert private_delivery.save(letter)
     tg.bot.session.side_effect = tg.transport
     return {"message_id": letter["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"}}
 
 
+@pytest.mark.parametrize("offline", [False, True])
 @pytest.mark.parametrize("decision", ["нет", "дошло", "да"])
-async def test_offline_reply_to_prompt(tg, stub_completion, decision):
-    parent = await uncertain(tg, stub_completion)
+async def test_legacy_reply_to_prompt(tg, stub_completion, decision, offline):
+    parent = await uncertain(tg, stub_completion, legacy=True)
     before = len(tg.calls)
-    await backlog(tg, [dm(tg.uid, 2110, decision, parent)])
+    if offline:
+        await backlog(tg, [dm(tg.uid, 2110, decision, parent)])
+    else:
+        await tg.feed({"text": decision, "reply_to_message": parent})
     status = private_delivery.current(tg.bot.id)["status"]
-    print("REPLY after restart", decision, status)
     if decision == "да":
         assert status == "sent" and len(tg.calls) == before + 1
         await backlog(tg, [dm(tg.uid, 2110, decision, parent)])

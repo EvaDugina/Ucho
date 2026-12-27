@@ -182,7 +182,7 @@ async def test_retry_question(tg, calls, scenario):
                 sends.append(method)
                 if len(sends) == 1:
                     raise TimeoutError
-            if private_delivery.CHOICES in method.text:
+            if method.text == private_delivery.ASK:
                 asks.append(method)
                 if len(asks) == 1 or scenario == "exhausted":
                     raise TelegramRetryAfter(method=method, message="rate", retry_after=1)
@@ -285,7 +285,7 @@ async def test_question_pending_and_invalidation(tg, calls, change):
         if isinstance(method, SendMessage):
             if method.text == "Один ответ":
                 raise TimeoutError
-            if private_delivery.CHOICES in method.text:
+            if method.text == private_delivery.ASK:
                 checks.append(method)
                 if len(checks) == 1:
                     raise TelegramRetryAfter(method=method, message="rate", retry_after=45)
@@ -516,7 +516,7 @@ async def test_repaired_receipt_supersedes_question(tg, calls, phase):
     assert not pause.paused(tg.bot.id, tg.uid)
     saved = private_delivery.current(tg.bot.id)
     assert saved["status"] == "sent" and saved.get("recorded") and "question_retry_at" not in saved
-    assert not any(private_delivery.CHOICES in t for t in call_info(tg))
+    assert not {private_delivery.ASK, private_delivery.MORE}.intersection(call_info(tg))
     if phase != "new":
         assert saved["ids"] == confirmed
     assert calls.await_count == 1 + int(phase == "new")

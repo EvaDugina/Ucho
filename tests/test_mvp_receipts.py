@@ -4,15 +4,16 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
-from aiogram.methods import SendMessage
+from aiogram.methods import EditMessageReplyMarkup, SendMessage
+from aiogram.types import Update
 from mvp_harness import call_info, dispatcher, rawstate
 from test_apples import CHOSEN, REACTION
-from test_preflight_boundaries import backlog, dm, drain, uncertain
+from test_preflight_boundaries import backlog, delivery_tap, dm, drain, uncertain
 from test_preflight_boundaries import separate_vault as separate_vault
 from test_preflight_boundaries import tg as tg_fixture
 
 from bot import request_runtime as rr
-from bot import session_log
+from bot import session_log, userctx, users
 from bot.repositories import request_state as journal
 from bot.services import (
     apples,
@@ -28,13 +29,76 @@ tg = tg_fixture
 pytestmark = pytest.mark.asyncio
 
 
+@pytest.mark.parametrize("offline", [False, True])
+@pytest.mark.parametrize("action,status", [
+    ("resend", "sent"), ("received", "confirmed_by_user"), ("decline", "declined"),
+])
+async def test_guest_decides_by_button_only(tg, monkeypatch, stub_completion, offline, action, status):
+    monkeypatch.setattr(users, "is_allowed", lambda uid: False)
+    parent = await uncertain(tg, stub_completion)
+    before = call_info(tg)
+    assert before[-1] == delivery.ASK
+    tap = delivery_tap(tg, 2110, action)
+    other = delivery_tap(tg, 2111)
+    incoming = [dm(tg.uid, 2100 + i, text, parent) for i, text in enumerate(("да", "нет", "дошло", "что"))]
+    if offline:
+        await backlog(tg, incoming)
+    else:
+        for update in incoming:
+            await dispatcher(tg)._process_update(tg.bot, update)
+    assert delivery.current(tg.bot.id)["status"] == "unknown"
+    assert call_info(tg) == before
+    if offline:
+        await backlog(tg, [tap, other])
+        await backlog(tg, [tap])
+    else:
+        for update in (tap, other, tap):
+            await dispatcher(tg)._process_update(tg.bot, update)
+    assert delivery.current(tg.bot.id)["status"] == status
+    sent = [REACTION["text"]] if action == "resend" else []
+    assert call_info(tg) == before + sent
+    assert [e["text"] for e in session_log.iter_events()] == ["Привет"] + sent
+    edits = [c.args[1] for c in tg.bot.session.await_args_list if isinstance(c.args[1], EditMessageReplyMarkup)]
+    assert len(edits) == 1 and edits[0].message_id == parent["message_id"] and edits[0].reply_markup is None
+
+
+async def test_only_current_delivery_button(tg, stub_completion):
+    parent = await uncertain(tg, stub_completion)
+    before = rawstate(tg)
+    sent = call_info(tg)
+    data = tg.button("resend")
+    mid = parent["message_id"]
+    await tg.feed(data, tap=mid + 1)
+    await tg.feed(data + "0", tap=mid)
+    await tg.feed(data.replace("resend", "unexpected"), tap=mid)
+    await tg.feed(data, tap=mid, uid=tg.uid + 1)
+    assert not userctx.root_for(tg.uid + 1).exists()
+    wrong = delivery_tap(tg, 2111).model_dump(by_alias=True)
+    wrong["callback_query"]["message"]["from"]["id"] += 1
+    await backlog(tg, [Update.model_validate(wrong)])
+    assert rawstate(tg) == before and call_info(tg) == sent
+
+
+async def test_choice_survives_failed_keyboard_edit(tg, stub_completion, monkeypatch):
+    parent = await uncertain(tg, stub_completion)
+    before = call_info(tg)
+    data = tg.button("resend")
+    edit = AsyncMock(side_effect=TimeoutError)
+    monkeypatch.setattr(tg.bot, "edit_message_reply_markup", edit)
+    await tg.feed(data, tap=parent["message_id"])
+    await tg.feed(data, tap=parent["message_id"])
+    edit.assert_awaited_once()
+    assert call_info(tg) == before + [REACTION["text"]]
+    assert delivery.current(tg.bot.id)["status"] == "sent"
+
+
 @pytest.mark.parametrize("kind", ["normal", "resend"])
 @pytest.mark.parametrize("timing", ["none", "before", "after"])
 async def test_delivery_store(tg, monkeypatch, stub_completion, kind, timing):
     if kind == "normal":
         stub_completion(AsyncMock(side_effect=[CHOSEN, REACTION]))
     else:
-        parent = await uncertain(tg, stub_completion)
+        await uncertain(tg, stub_completion)
     original = journal.save_state
     trips = []
 
@@ -53,7 +117,7 @@ async def test_delivery_store(tg, monkeypatch, stub_completion, kind, timing):
         await dispatcher(tg)._process_update(tg.bot, dm(tg.uid, 42, "Сообщение"))
         await drain()
     else:
-        await dispatcher(tg)._process_update(tg.bot, dm(tg.uid, 77, "да", parent))
+        await dispatcher(tg)._process_update(tg.bot, delivery_tap(tg, 77))
     monkeypatch.setattr(journal, "save_state", original)
     assert bool(trips) == (timing != "none")
     await rr.shutdown()
@@ -62,7 +126,7 @@ async def test_delivery_store(tg, monkeypatch, stub_completion, kind, timing):
     journal.load_state()
     mode = raw["status"]
     rows = [e for e in session_log.iter_events() if e["role"] == "assistant"]
-    questions = sum(delivery.CHOICES in t for t in call_info(tg))
+    questions = call_info(tg).count(delivery.ASK)
     assert (
         mode == "sent"
         and len(rows) == 1
@@ -98,22 +162,21 @@ async def test_reply_after_confirmation(tg, monkeypatch, stub_completion, failur
     first = [e for e in session_log.iter_events() if e.get("role") == "assistant"]
     assert len(first) == 1 and first[0]["telegram_message_id"]
     if letter.get("prompt"):
-        parent = {"message_id": letter["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"}}
-        await dispatcher(tg)._process_update(tg.bot, dm(tg.uid, 2010, "да", parent))
+        await dispatcher(tg)._process_update(tg.bot, delivery_tap(tg, 2010))
         await drain()
     recorded = [e["telegram_message_id"] for e in session_log.iter_events() if e.get("role") == "assistant"]
     actual = call_info(tg).count(REACTION["text"])
     assert actual == 1 and len(recorded) == 1
 
 
-@pytest.mark.parametrize("decision", ["да", "нет", "дошло", "что"])
+@pytest.mark.parametrize("decision", ["resend", "decline", "received", "что"])
 @pytest.mark.parametrize("slot", ["alone", "before", "after"])
 async def test_decision_priority(tg, monkeypatch, stub_completion, slot, decision):
-    parent = await uncertain(tg, stub_completion)
+    parent = await uncertain(tg, stub_completion, legacy=decision == "что")
     answer = AsyncMock(return_value={"mask": "plain", "text": "Новый ответ"})
     monkeypatch.setattr(apples, "generate", answer)
-    prev = len(tg.calls)
-    msgs = [dm(tg.uid, 2021, decision, parent)]
+    prev = len(call_info(tg))
+    msgs = [dm(tg.uid, 2021, decision, parent) if decision == "что" else delivery_tap(tg, 2021, decision)]
     if slot == "before":
         msgs.insert(0, dm(tg.uid, 2020, "Свежий запрос"))
     if slot == "after":
@@ -123,9 +186,9 @@ async def test_decision_priority(tg, monkeypatch, stub_completion, slot, decisio
     await backlog(tg, msgs)
     outgoing = call_info(tg)[prev:]
     repeat = outgoing.count(REACTION["text"])
-    ask = sum(delivery.CHOICES in t for t in outgoing)
+    ask = outgoing.count(delivery.ASK)
     new = outgoing.count("Новый ответ")
-    assert repeat == int(slot == "alone" and decision == "да")
+    assert repeat == int(slot == "alone" and decision == "resend")
     assert new == int(slot != "alone")
     assert ask == int(slot == "alone" and decision == "что")
 
@@ -166,8 +229,7 @@ async def test_delivery_parts(tg, monkeypatch, fault, styled, old_dialogue_marks
     ads = [r for r in session_log.iter_events() if r["role"] == "assistant"]
     assert ads and ads[0]["telegram_message_id"]
     if letter.get("prompt"):
-        parent = {"message_id": letter["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"}}
-        await backlog(tg, [dm(tg.uid, 2029, "да", parent)])
+        await backlog(tg, [delivery_tap(tg, 2029)])
     await rr.shutdown()
     await backlog(tg, [])
     actual = [parts.index(t) + 1 for t in call_info(tg) if t in parts]
@@ -195,9 +257,8 @@ async def test_confirm_retry_of_direct_quote(tg, stub_completion, lost):
     await rr.shutdown()
     letter = delivery.current(tg.bot.id)
     assert letter["index"] == lost and letter["status"] == "unknown"
-    parent = {"message_id": letter["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"}}
     tg.bot.session.side_effect = tg.transport
-    await backlog(tg, [dm(tg.uid, 2029, "да", parent)])
+    await backlog(tg, [delivery_tap(tg, 2029)])
     sent = [m for m in tg.calls if isinstance(m, SendMessage) and m.text in parts]
     assert [m.text for m in sent] == parts
     assert sent[0].reply_parameters.quote == "Письмо" and sent[0].reply_parameters.message_id == 73

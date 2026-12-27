@@ -118,6 +118,11 @@ def validate_delivery(latest, bot_id):
         if (type(due) not in (int, float) or not 0 < due < 10**12 or item.get("prompt") is not None
                 or item["status"] != "unknown"):
             raise ValueError("invalid question retry")
+    if "prompt_token" in item:
+        token = item["prompt_token"]
+        if (not item.get("prompt") or not isinstance(token, str) or len(token) != 16
+                or any(c not in "0123456789abcdef" for c in token)):
+            raise ValueError("invalid delivery prompt")
     for key in ("prompt", "reply", "decision"):
         value = item.get(key)
         if value is not None and (type(value) is not int or value <= 0):

@@ -12,7 +12,7 @@ from test_admin_expansion import rig as rig_fixture
 from test_apples import CHOSEN, POEM, REACTION
 from test_groups import CHAT
 from test_mvp_telegram import attach
-from test_preflight_boundaries import backlog, dm, uncertain
+from test_preflight_boundaries import backlog, delivery_tap, dm, uncertain
 from test_preflight_boundaries import separate_vault as separate_vault
 from test_preflight_boundaries import tg as tg_fixture
 
@@ -87,7 +87,7 @@ async def test_receipt_recovers_from_raw_without_prompt(tg, stub_completion, leg
 @pytest.mark.parametrize("resend", [False, True])
 async def test_two_store_errors_after_confirmation(tg, monkeypatch, stub_completion, resend):
     if resend:
-        parent = await uncertain(tg, stub_completion)
+        await uncertain(tg, stub_completion)
     else:
         stub_completion(AsyncMock(side_effect=[CHOSEN, REACTION]))
     original = journal.save_state
@@ -103,7 +103,7 @@ async def test_two_store_errors_after_confirmation(tg, monkeypatch, stub_complet
     monkeypatch.setattr(journal, "save_state", refuse)
     try:
         if resend:
-            await dispatcher(tg)._process_update(tg.bot, dm(tg.uid, 2100, "да", parent))
+            await dispatcher(tg)._process_update(tg.bot, delivery_tap(tg, 2100))
         else:
             await tg.feed("Вход")
     except OSError:
@@ -114,7 +114,7 @@ async def test_two_store_errors_after_confirmation(tg, monkeypatch, stub_complet
     await backlog(tg, [])
     assert delivery.current(tg.bot.id)["status"] == "sent"
     assert call_info(tg).count(REACTION["text"]) == 1
-    assert sum(delivery.CHOICES in t for t in call_info(tg)) == int(resend)
+    assert call_info(tg).count(delivery.ASK) == int(resend)
     assert len([r for r in session_log.iter_events() if r["role"] == "assistant"]) == 1
 
 
@@ -147,6 +147,7 @@ async def test_unasked_question_expires_on_new_input(tg, monkeypatch, stub_compl
     record = journal.bot_state(state, tg.bot.id)
     letter = record["latest"]["delivery"]
     letter.pop("prompt")
+    letter.pop("prompt_token")
     record.pop("delivery_prompt")
     letter["status"] = status
     journal.save_state(state)
@@ -327,9 +328,8 @@ async def test_recheck_at_actual_resend(tg, stub_completion, monkeypatch, allowe
     letter = delivery.current(tg.bot.id)
     assert letter["metadata"]["mode"] == "poem" and letter["kind"] == "miniature"
     assert letter["status"] == "unknown" and letter["prompt"]
-    parent = {"message_id": letter["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"}}
     calls = len(tg.calls)
-    returns.collect(tg.bot, dm(tg.uid, 2116, "да", parent).message.as_(tg.bot))
+    assert delivery.accept_choice(tg.bot, delivery_tap(tg, 2116).callback_query)
     assert delivery.current(tg.bot.id)["status"] == "resend_requested"
     monkeypatch.setattr(users, "is_allowed", lambda uid: allowed)
     await backlog(tg, [])

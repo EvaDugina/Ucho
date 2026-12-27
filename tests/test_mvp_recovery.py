@@ -3,7 +3,7 @@ import os
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from aiogram.methods import SendMessage
+from aiogram.methods import EditMessageReplyMarkup, SendMessage
 from test_apples import CHOSEN, REACTION
 from test_apples import tg as apples_fixture
 
@@ -93,8 +93,8 @@ async def test_early_seen(tg, stub_completion, monkeypatch, after):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("choice,status,count", [("да", "sent", 2), ("дошло", "confirmed_by_user", 1),
-                                                 ("нет", "declined", 1)])
+@pytest.mark.parametrize("choice,status,count", [("resend", "sent", 2), ("received", "confirmed_by_user", 1),
+                                                 ("decline", "declined", 1)])
 async def test_uncertain_dm(tg, stub_completion, monkeypatch, choice, status, count):
     model = AsyncMock(side_effect=[CHOSEN, REACTION, REACTION])
     stub_completion(model)
@@ -123,9 +123,17 @@ async def test_uncertain_dm(tg, stub_completion, monkeypatch, choice, status, co
     receipt = record["latest"]["delivery"]
     assert receipt["status"] == "unknown"
     assert sum(m.text == REACTION["text"] for m in tg.calls) == 1
-    parent = {"message_id": receipt["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"}}
-    await tg.feed({"text": choice, "reply_to_message": parent})
-    await tg.feed({"text": "да", "reply_to_message": parent})
+    prompt = tg.calls[-1]
+    assert prompt.text == "Не уверена, дошло ли моё письмо. Прислать его ещё раз?"
+    assert [[b.text for b in row] for row in prompt.reply_markup.inline_keyboard] == [
+        ["Прислать ещё раз"], ["Уже дошло", "Не надо"],
+    ]
+    resend = tg.button("resend")
+    await tg.feed(tg.button(choice), tap=receipt["prompt"])
+    await tg.feed(resend, tap=receipt["prompt"])
+    edits = [c.args[1] for c in tg.bot.session.await_args_list if isinstance(c.args[1], EditMessageReplyMarkup)]
+    assert len(edits) == 1 and edits[0].reply_markup is None
+    assert edits[0].message_id == receipt["prompt"] and edits[0].chat_id == tg.uid
     assert sum(m.text == REACTION["text"] for m in tg.calls) == count
     assert rr.bot_state(rr.load_state(), tg.bot.id)["latest"]["delivery"]["status"] == status
     assert model.await_count == 2
@@ -251,9 +259,12 @@ async def test_partial_uses_confirmed_prefix_once(tg, stub_completion, monkeypat
     await tg.feed("letter")
     receipt = rr.bot_state(rr.load_state(), tg.bot.id)["latest"]["delivery"]
     assert receipt["index"] == 1 and receipt["status"] == "unknown"
-    await tg.feed({"text": "да", "reply_to_message": {
-        "message_id": receipt["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"},
-    }})
+    prompt = tg.calls[-1]
+    assert prompt.text == "Не уверена, дошло ли продолжение. Дослать его?"
+    assert [[b.text for b in row] for row in prompt.reply_markup.inline_keyboard] == [
+        ["Дослать"], ["Уже дошло", "Не надо"],
+    ]
+    await tg.feed(tg.button("resend"), tap=receipt["prompt"])
     assert [m.text for m in tg.calls if m.text in parts] == parts
     assert model.await_count == 2
 

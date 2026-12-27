@@ -454,7 +454,7 @@ async def test_paused_owner_waiting_button(rig, monkeypatch, button_first):
 
 
 async def test_stale_reply_does_not_resend(tg, stub_completion):
-    parent = await uncertain(tg, stub_completion)
+    parent = await uncertain(tg, stub_completion, legacy=True)
     await backlog(tg, [dm(tg.uid, 2110, "нет", parent), dm(tg.uid, 2111, "да", parent)])
     assert private_delivery.current(tg.bot.id)["status"] == "declined"
     assert sum(m.text == REACTION["text"] for m in tg.calls) == 0

@@ -34,12 +34,14 @@ class AccessMiddleware(BaseMiddleware):
         experiment = model_context.experiment.get()
         if uid is None or user.is_bot or not is_private_user_chat(event, uid):
             return
+        from .services.private_delivery import is_choice
+        delivery = self.public_dialogue and isinstance(event, CallbackQuery) and is_choice(event)
         if experiment:
             if uid != experiment.uid:
                 return
             if not experiment.owner and (not self.public_dialogue or isinstance(event, CallbackQuery)):
                 return
-        elif not users.is_allowed(uid) and (not self.public_dialogue or isinstance(event, CallbackQuery)):
+        elif not delivery and not users.is_allowed(uid) and (not self.public_dialogue or isinstance(event, CallbackQuery)):
             from .owner.access import profile
             if not isinstance(event, CallbackQuery) or not self.public_dialogue or not profile(event.bot, uid):
                 if self.public_dialogue and isinstance(event, CallbackQuery):
@@ -50,7 +52,7 @@ class AccessMiddleware(BaseMiddleware):
             if userctx.user_root().is_symlink():
                 log.error("ignored symlinked user directory uid=%s", uid)
                 return
-            if self.public_dialogue and not userctx.user_root().exists():
+            if self.public_dialogue and not delivery and not userctx.user_root().exists():
                 vault.ensure_layout()
             return await self._dispatch(handler, event, data, uid)
 

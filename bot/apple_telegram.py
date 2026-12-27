@@ -374,6 +374,15 @@ async def react(message: Message):
         await message.answer(lisa_lines.SAVE_UNCERTAIN)
 
 
+@router.callback_query(private_delivery.is_choice)
+async def delivery_choice(callback: CallbackQuery):
+    async with request_runtime.admission_lock(callback.bot.id, callback.from_user.id):
+        if not private_delivery.accept_choice(callback.bot, callback):
+            return await acknowledge(callback, lisa_lines.STALE)
+        await acknowledge(callback)
+        await private_delivery.clarify(callback.bot)
+
+
 @router.callback_query(F.data.in_(apples.VARIANTS))
 async def another(callback: CallbackQuery):
     await acknowledge(callback)

@@ -402,7 +402,7 @@ async def test_receipt_question_failure(tg, monkeypatch, outcome):
         if isinstance(method, SendMessage):
             if method.text == "Пробный ответ":
                 raise TimeoutError
-            if private_delivery.CHOICES in method.text:
+            if method.text == private_delivery.ASK:
                 checks.append(method.text)
                 if len(checks) == 1:
                     if outcome == "limit":
