@@ -226,7 +226,8 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
             await r.dp.feed_update(r.bot, update)
         counts.append(len(r.sent) - n)
     print("replay /waiting and /news", counts, "generations", generate.await_count, personal.await_count)
-    assert counts == [1, 1] and generate.await_count == 1 and personal.await_count == 1
+    assert counts == [1, 2] and generate.await_count == 1 and personal.await_count == 1
+    assert [msg.text for msg, _ in r.sent[-2:]] == ["Ленты прочитаны · АСИ", "Тестовая реплика"]
     await r.dp.feed_update(r.bot, dm(802, "/news"))
     assert personal.await_count == 2
 

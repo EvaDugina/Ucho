@@ -29,6 +29,14 @@ def article(**kw):
                      date=datetime.now(timezone.utc).isoformat(), url=URL), **kw)
 
 
+def news_pair(rig, start):
+    (source, _), (reply, _) = rig.sent[start:]
+    assert source.reply_markup is None and ANSWER not in source.text
+    assert reply.text == ANSWER
+    assert buttons(reply) == ["Ещё вариант", "Другой повод"]
+    return source, reply
+
+
 @pytest.fixture
 def model(monkeypatch):
     async def call(task, messages, temperature):
@@ -136,12 +144,20 @@ async def test_feed_choice_variant_and_ready_publication(rig, model, monkeypatch
     await private(rig, "/news")
     menu = await click(rig, "Выбрать новость")
     assert "АиФ" in menu.text
-    reply = await click(rig, "1 · Редакция")
-    assert URL in reply.text and ANSWER in reply.text
-    second = await click(rig, "Ещё вариант")
-    assert reply.text == second.text and collect.await_count == 1
+    start = len(rig.sent)
+    await click(rig, "1 · Редакция")
+    source, reply = news_pair(rig, start)
+    assert URL in source.text and "Ленты прочитаны · АиФ" in source.text
+    start = len(rig.sent)
+    await click(rig, "Ещё вариант", reply)
+    repeated, second = news_pair(rig, start)
+    assert repeated.text == source.text and collect.await_count == 1
     assert [call.args[0] for call in model.await_args_list] == ["war_choice", "lisa_war", "lisa_war"]
     assert json.loads(model.await_args.args[1][1]["content"])["news"]["text"] == TEXT
+    with userctx.user_scope(OWNER):
+        replies = [e for e in session_log.iter_events() if e["role"] == "assistant"]
+    assert sorted(e["telegram_message_id"] for e in replies) == [reply.message_id, second.message_id]
+    assert all(e["metadata"]["war"]["material"] == one for e in replies)
     await private(rig, "/send", second)
     card = await click(rig, "Группа")
     assert card.text == ANSWER and URL in rig.sent[-2][0].text
@@ -170,14 +186,19 @@ async def test_empty_or_selected_unreadable_never_switches_event(rig, model, mon
 async def test_manual_forward_reply_no_dialogue_and_repeat_waits_for_new_input(rig, model):
     await private(rig, "/news")
     await click(rig, "Прислать свою")
+    start = len(rig.sent)
     await rig.text(TEXT, uid=OWNER, chat=OWNER, forward_origin={
         "type": "hidden_user", "date": 1000, "sender_user_name": "Автор",
     })
-    assert "Пересылка" in rig.sent[-1][0].text
+    source, _ = news_pair(rig, start)
+    assert "Пересылка" in source.text
     assert "следующим" in (await private(rig, "/news")).text
     await click(rig, "Отмена")
     original = await rig.text(TEXT, uid=OWNER, chat=OWNER)
+    start = len(rig.sent)
     await private(rig, "/news", original)
+    source, _ = news_pair(rig, start)
+    assert "Материал собеседника" in source.text and rig.sent[-2][1]["reply_parameters"] is None
     assert rig.sent[-1][1]["reply_parameters"].message_id == original.message_id
     assert not rig.sent[-1][1]["reply_parameters"].allow_sending_without_reply
     with userctx.user_scope(OWNER):
@@ -244,8 +265,10 @@ async def test_automatic_reads_missing_article_and_refreshes_without_substitutio
     monkeypatch.setattr(news, "download", get)
     monkeypatch.setattr(news, "collect", collect)
     await private(rig, "/news")
-    reply = await click(rig, "Лиза выберет")
-    assert source["title"] in reply.text and "АСИ, АиФ" in reply.text
+    start = len(rig.sent)
+    await click(rig, "Лиза выберет")
+    details, _ = news_pair(rig, start)
+    assert source["title"] in details.text and "АСИ, АиФ" in details.text
     assert json.loads(model.await_args.args[1][1]["content"])["news"]["text"] == TEXT
     get.return_value = (f"<title>Страница не найдена</title><p>{TEXT}</p>", URL)
     collect.return_value = (["АСИ"], [source])
@@ -302,4 +325,4 @@ async def test_forward_from_channel_keeps_original_publication_time(rig, model):
         "chat": {"id": -10012345, "type": "channel", "title": "Редакция"},
     })
     data = json.loads(model.await_args.args[1][1]["content"])
-    assert data["news"]["date"].startswith("2024-01-01") and "01.01.2024" in rig.sent[-1][0].text
+    assert data["news"]["date"].startswith("2024-01-01") and "01.01.2024" in rig.sent[-2][0].text

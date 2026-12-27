@@ -416,8 +416,10 @@ class WarMenu:
             async with ratelimit.public(uid=self.ui.owner):
                 text = await voice.personal(war)
         self.check(key)
-        details = voice.preview(war)
-        mid = await self.ui.post(text + ("\n\n" + details if details else ""),
+        if details := voice.preview(war):
+            await self.ui.post(details)
+            self.check(key)
+        mid = await self.ui.post(text,
                                  ("Ещё вариант", self.act, key, "again", war),
                                  ("Другой повод", self.act, key, "menu"), widths=(2,), parent=self.parent,
                                  require_parent=True)
