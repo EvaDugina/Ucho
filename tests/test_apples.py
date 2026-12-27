@@ -32,7 +32,7 @@ from bot.services import (
 )
 
 CHOSEN = {"mask": "plain"}
-QUESTION = {"mood": "интерес", "text": "А как зовут твоего кота?"}
+QUESTION = {"mood": "интерес", "text": "Рыжий кот. Как бы его назвать?"}
 # Прежние варианты доступны как сочетания флажков. Старые callback при этом недействительны.
 PRESETS = {
     "liza:none": (), "liza:weather": ("weather",), "liza:time": ("time",), "liza:place": ("place",),
@@ -433,7 +433,7 @@ def test_dialogue_examples_keep_the_other_speaker_out_of_lisas_lines():
         assert not address.search(line), line
 
 
-def test_dialogue_addressing_is_independent_of_examples_and_does_not_apply_to_ask():
+def test_dialogue_and_question_keep_their_own_rules_without_examples():
     edition = apples.baseline()
     for enabled in (True, False):
         edition.reaction_options.examples = enabled
@@ -441,9 +441,26 @@ def test_dialogue_addressing_is_independent_of_examples_and_does_not_apply_to_as
             parts = edition.sections("reaction", disposition=mask, dialogue=True)
             assert ("Примеры" in parts) == enabled
             assert apples.REACTION_VOICE in parts["Формат ответа"]
-        question = edition.sections("question")
-        assert apples.REACTION_VOICE not in "\n".join(question.values())
-        assert "вопросом собеседнику" in question["Формат ответа"]
+            question = edition.sections("question", disposition=mask)
+            assert ("Примеры" in question) == enabled
+            assert "Третьи взять красные?" in question["Вопрос Лизы"]
+            assert "одним коротким вопросом" in question["Формат ответа"]
+
+
+@pytest.mark.parametrize("wartime", [False, True])
+def test_question_hangs_in_the_air_in_both_voices(wartime):
+    edition = apples.baseline()
+    if wartime:
+        edition = edition.in_wartime()
+    chooser = edition.chooser("question")["Выбор настроения"]
+    assert "вопроса собеседнику" not in chooser and "для ответа собеседнику" not in chooser
+    parts = edition.sections("question", sources={})
+    system = "\n".join(parts.values())
+    assert apples.REACTION_VOICE not in system
+    assert "вопросом собеседнику" not in system
+    assert "без обращения к собеседнику" in parts["Вопрос Лизы"]
+    assert "Гречневая крупа. Откуда такая нежность?" in parts["Вопрос Лизы"]
+    assert "Спроси его прямо" not in system and "Задай собеседнику" not in system
 
 
 def test_dialogue_update_preserves_author_edits_and_old_examples(tmp_path):
@@ -1569,7 +1586,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
             answer = CHOSEN if "plain — " in system else {"mask": "faith"}
         elif "# Визуальная поэзия" in system:
             answer = POEM
-        elif "Ты сама заговорила" in system:
+        elif settings["prompts"][apples.QUESTION_FILE].strip() in system:
             answer = QUESTION
         elif isinstance(task_input, list):
             answer = {"items": []}
@@ -2022,12 +2039,12 @@ async def test_all_context_combinations(as_user, stub_completion, weather_http):
 @pytest.mark.asyncio
 async def test_question_owner_menu_retry_variants_and_memory(tg, stub_completion, weather_http):
     calls = []
-    variants = iter([REACTION, QUESTION, {**QUESTION, "text": "А как зовут твою собаку?"}])
+    variants = iter([REACTION, QUESTION, {**QUESTION, "text": "Как бы назвать белую собаку?"}])
 
     async def generate(task, messages, **kwargs):
         calls.append((task, json.loads(messages[1]["content"])))
         if task == "lisa_question":
-            assert "без прямого обращения к читателю" not in messages[0]["content"]
+            assert "без обращения к собеседнику" in messages[0]["content"]
             return next(variants)
         if task == "lisa_memory":
             return {"items": [{"kind": "fact", "topic": "собака", "detail": "Финик", "turn": 0, "keywords": []}]}
@@ -2141,6 +2158,31 @@ async def test_question_saved_sources_redo_and_snapshot(tg, stub_completion, wea
     await tg.feed("/ask")
     assert len(calls) == 8 and calls[-1] == ("lisa_question", {})
     assert not any(task == "lisa_memory" for task, _ in calls)
+
+
+def test_question_upgrade_preserves_history_and_custom_prompts(tmp_path):
+    path = tmp_path / "trials.json"
+    drafts = AppleDrafts(path)
+    original = drafts.data
+    original["prompts"][apples.QUESTION_FILE] = """Ты сама заговорила с собеседником. Что тебе вдруг захотелось о нём узнать? Спроси его прямо, на «ты», о чём-то одном, что тебе и вправду любопытно. Можешь начать с собственной мысли, наблюдения или признания. Закончи вопросом к нему и оставь ему слово.
+
+Посмотри, есть ли в вашем разговоре что-нибудь, к чему хочется вернуться. В history — недавние реплики, в memories — то, что вы уже знаете друг о друге. Если есть reply, обрати внимание на эту цитату. Не приписывай человеку своих догадок, не выдавай выдуманное за общее прошлое. Не переспрашивай то, на что он уже ответил, если тебя не заинтересовала новая подробность.
+
+Если переданы погода, время или место, можешь начать с мелочи из своего Сада. О точном времени и дате умолчи. Если сведений нет, придумай вопрос сама. Без вступительных объявлений, перечня тем и объяснений, зачем ты спрашиваешь."""
+    original["prompts"][apples.DIALOGUE_CHOOSER] = "Мой выбор настроения."
+    with drafts.db:
+        drafts.db.execute("UPDATE versions SET data=? WHERE id=1", (json.dumps(original),))
+    drafts.db.close()
+    for _ in range(2):
+        drafts = AppleDrafts(path)
+        try:
+            assert drafts.revision == 2
+            assert drafts.snapshot(1).edition.prompts == original["prompts"]
+            assert drafts.edition.prompts == {
+                **original["prompts"], apples.QUESTION_FILE: apples._source(apples.QUESTION_FILE),
+            }
+        finally:
+            drafts.db.close()
 
 
 def test_question_prompt_added_to_previous_draft_once(tmp_path):

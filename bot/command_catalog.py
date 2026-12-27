@@ -46,7 +46,7 @@ COMMANDS = (
     ), ("time",), delegated=True,
         publication=PublicationMode("Стихотворение", "Сочинить стихотворение", "текст с сохранением вёрстки", ALL),
         triggers=("telegram", "studio", "draft", "scheduled_draft")),
-    Command("ask", "Хочешь, я задам тебе вопрос?", (
+    Command("ask", "Оставить вопрос в воздухе", (
         Mode("question", "Вопрос Лизы", "apples/question.md", "lisa_question", "reaction"),
     ), ("history", "memory", "time"), delegated=True,
         publication=PublicationMode("Задать вопрос", "Задать вопрос", "текст", ("company", "one")),

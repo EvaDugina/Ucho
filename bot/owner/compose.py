@@ -402,7 +402,7 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer):
                 sections["Дневник"] = "Пиши для себя. В желаниях нет встреч и телесной близости."
         else:
             temperature = 0.75 if mode == "war" else edition.temperature(mode, apples.MASK, 0.85)
-            # Личный вопрос на «ты» заменён инструкцией конкретной беседы.
+            # В /send адресата задаёт автор публикации. Правила личного /ask здесь не действуют.
             sections.pop("Вопрос Лизы", None)
             if mode == "poem" and item.audience != "none":
                 sections["Маска"] = edition.prompts[apples.DIALOGUE].strip()

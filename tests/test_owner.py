@@ -225,6 +225,9 @@ async def test_choice_decline_repeat_same_input_and_edit(bot, monkeypatch):
     assert "не нашла" in (await ask_one(bot)).text
     await click(bot, "Попробовать")
     assert "Купил билет" in bot.sent[-2][0].text
+    system = llm._completion.await_args.args[1][0]["content"]
+    assert "Третьи взять красные?" not in system
+    assert "откликнись именно на него, на «ты»" in system
     await bot.text("Не в первой пробе")
     await click(bot, "Ещё вариант")
     await click(bot, "Озорство")

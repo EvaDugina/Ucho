@@ -35,7 +35,7 @@ class AppleDrafts(Drafts):
                 self.commit(current, "Лиза в яблоках · Место")
             elif apples.DIALOGUE not in previous["prompts"]:
                 self.commit(current, "Лиза в яблоках · Разговор с Лизой")
-            elif apples.QUESTION_FILE not in previous["prompts"]:
+            elif previous["prompts"].get(apples.QUESTION_FILE) != current["prompts"][apples.QUESTION_FILE]:
                 self.commit(current, "Лиза в яблоках · Вопрос Лизы")
             elif not apples.GROUP_FILES.keys() <= previous["prompts"].keys():
                 self.commit(current, "Лиза в яблоках · Публикации в беседах")

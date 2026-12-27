@@ -211,10 +211,12 @@ _PREVIOUS_ACTIVE_DEFAULTS = {
     "apples/format.md": {"2b777e3b48eca3f5e47eb8172b1b5a0dff293bc254286638f6fd56bc0d2d454f"},
     POEM_FILE: {"9c3934da92acca6aec4a9b1e0bda6cc0b21da9c06fca90e2138a49ad71d19577"},
     DIALOGUE_CHOOSER: {
+        "90755002e6a305ee1427ae0f494b36f9a3ba2d519271587eb5210f58a503f126",
         "b35bca6ab690262b5a1fe8444373ca637c13fb791f07238e281a4530380066bc",
         "217f62bf6b43463dbed7043c497c557deec3bbad7fbf50f0a31cf0f0b7928a0c",
     },
     MEMORY: {"614325576b8373eba5d3ffd94246d8e3a5582feefa8b9a84de84a24fdedafb56"},
+    QUESTION_FILE: {"876d70091d4811cc8befc268f1a9e1832aadc037cb8e310a6879dcd1f961daec"},
     DIALOGUE: {
         "ec7ac4fe1fad1375f9e44ec160f99ed0925138d4d279b3b60377ca523621109f",
         "3ca8510904033bbdb903e7ac600e74dfec513a0d4a3054d068179608f2afffad",
@@ -539,7 +541,7 @@ class AppleEdition(Edition):
         if dialogue or mode == "question":
             instruction = self.prompts[DIALOGUE_CHOOSER].strip()
             if mode == "question":
-                instruction += "\n\nЛиза сама начинает разговор. Выбери настроение для её вопроса собеседнику."
+                instruction += "\n\nЛиза заговорила первой. Выбери настроение для её вопроса вслух."
             return {"Выбор настроения": instruction,
                     "Доступные маски": heading + "\n".join(choices)}
         if self.mood_set == "letters":
@@ -571,7 +573,7 @@ class AppleEdition(Edition):
                 for k, v in self.speech_rules(task, MASK, dialogue=dialogue).items() if v
             )
         if dialogue or task == "question":
-            # У разговора и вопроса общая интонация, но разная адресованность.
+            # В обычном отклике нет встречного вопроса. Для /ask вопрос обязателен.
             parts["Маска"] = self.prompts[DIALOGUE].strip()
             if LANGUAGE_FILE in self.prompts:
                 parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
@@ -584,7 +586,7 @@ class AppleEdition(Edition):
             if task == "question":
                 parts["Вопрос Лизы"] = self.prompts[QUESTION_FILE].strip()
                 parts["Формат ответа"] = (
-                    "Верни JSON с полями text (твоя прямая речь с вопросом собеседнику в конце) "
+                    "Верни JSON с полями text (твоя прямая речь с одним коротким вопросом в конце) "
                     "и mood (твоё настроение). Последний знак в text — вопросительный знак «?»."
                 )
                 return {k: v for k, v in parts.items() if v}
