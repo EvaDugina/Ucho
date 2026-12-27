@@ -114,7 +114,7 @@ export function modal(name, ...items) {
 }
 export function close() { $("dialog").close(); }
 export const edition = (s = ui.data) => structuredClone(Object.fromEntries(
-  ["format", "mood_set", "mood_tags", "mood_enabled", "speech_enabled", "reaction_options", "lisa_diary", "prompts", "temperatures", "traits", "speech", "masks", "examples"]
+  ["format", "mood_set", "mood_tags", "mood_enabled", "speech_enabled", "reaction_options", "lisa_diary", "prompts", "temperatures", "traits", "speech", "masks", "examples", "library", "context_defaults"]
     .map(k => [k, s[k]])));
 export const manualReaction = key => ui.data.manualReactions.includes(key);
 export const masks = (data = ui.data, task = "reaction") => Object.fromEntries(Object.entries(data.masks)
@@ -138,6 +138,7 @@ export function update(data) {
   for (const [k, label] of Object.entries(masks())) mask.add(new Option(label, k));
   if (Object.hasOwn(masks(), old)) mask.value = old;
   ui.inputs();
+  document.querySelector('[data-panel="library"]').hidden = !data.library;
   $("revision").textContent = (data.pending ? "Черновик" : data.hasPublication ? "В проекте" : "Исходная") + " · v" + data.revision;
   $("publication").classList.toggle("pending", data.pending);
 }

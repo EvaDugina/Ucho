@@ -24,13 +24,15 @@ class AppleDrafts(Drafts):
             self.revision = row["id"]
             previous = json.loads(row["data"])
             current = self.data
-            if previous["prompts"].get(apples.POEM_FILE) != current["prompts"][apples.POEM_FILE]:
+            if "library" not in previous or "context_defaults" not in previous:
+                self.commit(current, "Лиза в яблоках · Блоки и библиотека реплик")
+            elif previous["prompts"].get(apples.POEM_FILE) != current["prompts"][apples.POEM_FILE]:
                 self.commit(current, "Лиза в яблоках · Визуальная поэзия")
             elif "mood_tags" not in previous:
                 # Проверки прежней версии относятся к автовыбору без тегов.
                 self.commit(current, "Лиза в яблоках · Теги для автовыбора")
             elif apples.PLACE_FILE not in previous["prompts"]:
-                self.commit(current, "Лиза в яблоках · Венеция глазами Лизы")
+                self.commit(current, "Лиза в яблоках · Место")
             elif apples.DIALOGUE not in previous["prompts"]:
                 self.commit(current, "Лиза в яблоках · Разговор с Лизой")
             elif apples.QUESTION_FILE not in previous["prompts"]:
@@ -53,7 +55,8 @@ class AppleDrafts(Drafts):
 
     def view(self):
         project = self.project()
-        count = len(apples.reference_lines(self.edition.prompts[apples.EXAMPLES_FILE]))
+        library = self.edition.library
+        count = len(library.selected("diary", apples.BLOCKS))
         labels = {path: name for path, name in self.labels.items() if path in self.edition.prompts}
         labels[apples.EXAMPLES_FILE] = f"Эталонные реплики · {count}"
         shared = [path for path in labels if path in apples.SHARED or path in apples.MOOD_LABELS]
@@ -72,15 +75,20 @@ class AppleDrafts(Drafts):
         related["/liza"] = [apples.PLACE_FILE, *shared]
         related["/poem"] = [path for path in shared if path in apples.MOOD_LABELS
                             or path in {"core/lisa.md", apples.MASK_FILE}]
+        for name in ("Разговор", "/liza", "/poem", "/ask"):
+            related[name] = list(dict.fromkeys([*related[name], *apples.FILES.values()]))
         versions = [dict(row) for row in self.db.execute(
             "SELECT id,name,comment,created FROM versions ORDER BY id DESC")]
         return {
             "revision": self.revision, "groups": groups,
             "shared": related,
             "chooser": apples.CHOOSER, "dialogueChooser": apples.DIALOGUE_CHOOSER,
-            "contextSources": apples.SOURCES, "contextDefaults": apples.DEFAULT_SOURCES,
-            "dispositions": {k: {"name": name, "path": apples.MOOD_FILES[k], "indices": ids}
-                             for k, (name, _, ids) in self.edition.moods.items()},
+            "contextSources": apples.SOURCES, "contextDefaults": self.edition.context_defaults, "blockLabels": apples.BLOCKS,
+            "dispositions": {k: {
+                "name": name, "path": apples.MOOD_FILES[k],
+                "indices": [int(key[2:]) for key, _, _ in library.selected(k, apples.BLOCKS)
+                            if key.startswith("d:") and key[2:].isdecimal()],
+            } for k, (name, _, _) in self.edition.moods.items()},
             "steps": self.steps, "referenceCount": count, "base": {p: self.base[p] for p in labels},
             "labels": labels, "scales": apples.TRAITS, "fields": fields, "versions": versions,
             "manualReactions": [apples.MASK], "maskFacets": {}, "diaryFacets": {},

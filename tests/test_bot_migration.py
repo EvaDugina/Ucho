@@ -168,7 +168,7 @@ def test_context_and_quote_stay_with_bot_and_selected_version(diary_root, monkey
     state = request_runtime.load_state()
     request_runtime.bot_state(state, 1)["sources"] = {"reaction": []}
     request_runtime.save_state(state)
-    assert answer_context.current(1, "reaction") == []
+    assert answer_context.current(1, "reaction") == ["circumstances"]
     assert answer_context.current(2, "reaction") == list(apples.DEFAULT_SOURCES["reaction"])
     monkeypatch.setattr(telegram_ids, "TELEGRAM_BOT_TOKEN", "2:new")
     sid = session.start().id

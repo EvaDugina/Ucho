@@ -66,7 +66,9 @@ export function setupEditor(close) {
   function showGroup() {
     group = $("group").value;
     const files = [...catalog.groups[group].map(key => catalog.steps[key][1]), ...(catalog.shared[group] || [])];
-    $("file").replaceChildren(...files.map(name => new Option(catalog.labels[name], name)));
+    const separate = ["apples/examples.txt","apples/dialogue-examples.md"];
+    const shown = files.filter(path => !catalog.library || !separate.includes(path));
+    $("file").replaceChildren(...shown.map(name => new Option(catalog.labels[name], name)));
     showFile();
   }
   function showDiff() {
@@ -113,8 +115,11 @@ export function setupEditor(close) {
       modal(catalog.labels[path], note(hint), pre(promptText.value));
       return;
     }
-    if (path === "apples/place.md") {
-      modal(catalog.labels[path], note("При включённом «Месте» Лиза получает этот текст и при выборе настроения, и при написании реплики."), pre({place: promptText.value.trim()}));
+    const block = Object.keys(catalog.blockLabels || {}).find(key=>path==="apples/"+key+".md");
+    if (block) {
+      const hint = block==="dreams" ? "По порядку — Венеция, Верона, Флоренция. " :
+        block==="place" ? "Париж, Лувр. " : "";
+      modal(catalog.labels[path], note(hint+"Включённый блок действует при выборе настроения и написании реплики."), pre({[block]:promptText.value.trim()}));
       return;
     }
     const key = Object.keys(data.masks).find(k => path === "masks/lisa-" + k + ".md");

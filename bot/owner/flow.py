@@ -157,6 +157,8 @@ class Publisher(Review):
         if not item.flags:
             item.flags = preferences.load(self.ui.bot.id, item.mode)
             item.period = "day"
+        elif not SURROUNDINGS.keys() <= item.flags.keys():
+            item.flags = {**preferences.defaults(item.mode), **item.flags}
         was_allowed = item.history_allowed
         hint = await self.history_access(item, refresh=not update)
         if not self.book.current(item) or not self.has(item, "generate"):

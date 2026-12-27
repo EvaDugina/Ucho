@@ -1,4 +1,4 @@
-"""Календарь и свет в Венеции рассчитываются независимо от сводки."""
+"""Календарь и свет в Париже рассчитываются независимо от сводки."""
 from datetime import UTC, datetime
 
 import pytest
@@ -10,12 +10,12 @@ from bot.services import garden_time, waiting_messages
     (4, 59, "ночь"), (5, 0, "утро"), (10, 59, "утро"), (11, 0, "день"),
     (16, 59, "день"), (17, 0, "вечер"), (22, 59, "вечер"), (23, 0, "ночь"),
 ])
-def test_venice_boundaries(hour, minute, expected):
+def test_paris_boundaries(hour, minute, expected):
     instant = datetime(2026, 12, 31, hour, minute, tzinfo=UTC)
     assert garden_time.snapshot(instant)["day_part"] == expected
 
 
-def test_venice_clock_and_light(weather_http):
+def test_paris_clock_and_light(weather_http):
     winter = datetime(2026, 12, 31, 23, 47, tzinfo=UTC)
     assert garden_time.snapshot(winter) == {
         "day_part": "ночь",

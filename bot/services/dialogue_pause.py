@@ -194,6 +194,13 @@ def validate_active(state, bot_id, *, request_id=""):
         for values in sources.values()
     ):
         raise ValueError("invalid dialogue sources")
+    overrides = record.get("source_overrides", {})
+    if not isinstance(overrides, dict) or any(
+        mode not in apples.DEFAULT_SOURCES or not isinstance(values, dict)
+        or any(k not in apples.SOURCES or type(v) is not bool for k, v in values.items())
+        for mode, values in overrides.items()
+    ):
+        raise ValueError("invalid dialogue source overrides")
     journal.check_index(record, bot_id, request_id)
     current = session.read_current()
     latest = record.get("latest", {})

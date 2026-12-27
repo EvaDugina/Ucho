@@ -78,7 +78,7 @@ function scenario(key, config, sources) {
       ["Ответ участнику", "Только цепочка Reply до текущей реплики"],
       ["Оживлённая беседа", "Разрешённые сообщения после последней реплики Лизы"],
       ["Случайный порог", "Разговор с 05:00 по Москве, включая реплики Лизы"],
-      ["Воскресное послание", "Вместо переписки — место, время, свет и доступная погода в Венеции"]
+      ["Воскресное послание", "Базовый состав /liza из студии, без истории, памяти и личных настроек"]
     ];
     return {intro:"На каждый запуск выбирается один сценарий. Личная память и настройки собеседников не используются.",
       steps:[
@@ -110,9 +110,11 @@ function scenario(key, config, sources) {
   const fields = {
     history:["Недавняя история","До 20 реплик, включая вопросы, дневник и стихи. До 12 000 знаков."],
     memory:["Воспоминания","До 10 фактов и эпизодов"],
-    time:["Время в Венеции","Сезон, месяц, число, часы, минуты, часть суток и освещённость"],
+    time:["Время в Париже","Сезон, месяц, число, часы, минуты, часть суток и освещённость"],
     weather:["Погода","Условия, температура, как ощущается, осадки и ветер"],
-    place:["Место","Венеция глазами Лизы · текст из редактора"]
+    place:["Место","Париж, Лувр и внимание посетителей"],
+    circumstances:["Обстоятельства жизни","Неволя, известность, неподвижность и недоступность"],
+    dreams:["Обители мечтаний","Что пробуждают Венеция, Верона и Флоренция"]
   };
   const data = sources.map(source=>fields[source]);
   data.push(["Контекст ответа",key === "reaction"
@@ -149,7 +151,7 @@ function scenario(key, config, sources) {
     config.prompts["apples/language.md"] && ["Язык и пунктуация","Общее правило для всех масок"],
     ["Формат ответа","Обычно одно предложение, иногда два, редко три"],
     mood, ["Задача",ui.data.steps[mode][0]],
-    [ui.data.labels["apples/examples.txt"],"По абзацу на пример"],
+    ["Эталоны речи","Только примеры, для которых включены все нужные блоки"],
     ["Избранные эталоны","Подборка для маски из текущей версии"]];
   return {
     intro:"Лиза выбирает настроение для первой записи и по кнопке «Ещё вариант». Кнопка конкретной маски сразу запускает написание.",
@@ -232,7 +234,7 @@ export function promptMap(config, changed, saveButton, info) {
   }
   const mask = select(Object.fromEntries(Object.entries(ui.data.dispositions).map(([id,m])=>[id,m.name])), "plain");
   mask.setAttribute("aria-label","Маска для предпросмотра");
-  const output=pre(""), preview=details("Системный промпт реакции",output);
+  const output=pre(""), preview=details("Оба запроса",output);
   const builder=group("pm-builder",
     group("pm-caption",el("h2","","Состав разговора"),
       group("line",action("Без дополнений","button",()=>preset(false)),
@@ -243,10 +245,14 @@ export function promptMap(config, changed, saveButton, info) {
   async function showPrompt() {
     const id=++request;
     try {
-      const sections=await ui.api("sections","POST",{edition:config,task:key,mask:"apples",disposition:mask.value});
+      const sources=[...selections[key]];
+      const task=key==="liza" ? (sources.includes("weather") ? "weather" : "free") : key;
+      const [first,last]=await Promise.all([true,false].map(chooser=>ui.api("sections","POST",{
+        edition:config,task,mask:"apples",disposition:mask.value,chooser,sources
+      })));
       if (id===request) {
-        output.textContent=Object.values(sections).join("\n\n");
-        preview.querySelector("summary").textContent="Системный промпт · "+Object.keys(sections).join(" → ");
+        output.textContent="Выбор настроения\n\n"+Object.values(first).join("\n\n")+"\n\nНаписание реплики\n\n"+Object.values(last).join("\n\n");
+        preview.querySelector("summary").textContent="Оба запроса · "+mask.selectedOptions[0].text;
       }
     } catch (error) {
       if (id===request) output.textContent=error.message;
@@ -254,13 +260,17 @@ export function promptMap(config, changed, saveButton, info) {
   }
   mask.onchange=showPrompt;
   const choice = group("pm-context");
-  const selections = Object.fromEntries(Object.entries(ui.data.contextDefaults).map(([mode,values])=>
+  const selections = Object.fromEntries(Object.entries(config.context_defaults || ui.data.contextDefaults).map(([mode,values])=>
     [mode==="free" ? "liza" : mode,new Set(values)]));
-  choice.setAttribute("aria-label","Источники для примера");
+  choice.setAttribute("aria-label",saveButton ? "Базовый состав команды" : "Источники для примера");
   for (const [id,label] of Object.entries(ui.data.contextSources)) {
     const control = action(label,"pm-tab",()=>{
       const values = selections[key];
       if (values.has(id)) values.delete(id); else values.add(id);
+      if (saveButton) {
+        config.context_defaults[key==="liza"?"free":key]=Object.keys(ui.data.contextSources).filter(k=>values.has(k));
+        changed?.();
+      }
       selected = undefined;
       draw();
     });
@@ -280,15 +290,20 @@ export function promptMap(config, changed, saveButton, info) {
     tabs.append(tab);
   }
   const hint = el("p","pm-sub",saveButton
-    ? "Схема меняется сразу. Сохрани версию для следующих запросов в студии."
+    ? "Здесь задаётся базовый состав каждой команды. В чате можно переопределить отдельные блоки. Сохрани версию, чтобы применить изменения."
     : "Переключатели меняют только эту схему. Сохранить настройки можно в студии в разделе «Состав запроса».");
   const retry = el("p","pm-foot","Ограничение в три предложения действует только для дневника. При ошибке JSON бот напоминает схему. На каждом шаге допускается один повтор. При повторе записи настроение сохраняется. Реплика не обрезается.");
   root.append(el("strong","","Общие настройки версии"),settings, hint, tabs, builder, intro, options, flow, detail, foot, retry);
   detail.setAttribute("aria-live","polite");
   function draw() {
-    builder.hidden = key !== "reaction" && key !== "question";
+    builder.hidden = !selections[key];
+    const dialogue = key==="reaction" || key==="question";
+    parts.hidden = !dialogue;
+    builder.querySelector(".pm-caption .line").hidden = !dialogue;
+    builder.querySelector(".pm-hint").textContent = dialogue ? "Личность, разговорная маска, настроение и формат ответа остаются всегда." :
+      key==="liza" ? "Воскресная запись использует этот состав без переписки и памяти." : "Время, погода и три блока Лизы включаются независимо.";
     if (!builder.hidden) {
-      builder.querySelector("h2").textContent = key==="question" ? "Состав вопроса" : "Состав разговора";
+      builder.querySelector("h2").textContent = key==="question" ? "Состав вопроса" : key==="liza" ? "Состав дневника" : key==="poem" ? "Состав стихотворения" : "Состав разговора";
       for (const [field,{control,hint,description}] of switches) {
         const locked = (field==="mood" && !config.mood_enabled) || (field==="speech" && !config.speech_enabled);
         control.disabled = locked;
@@ -297,6 +312,7 @@ export function promptMap(config, changed, saveButton, info) {
       }
       showPrompt();
     }
+    if (builder.hidden) ++request;
     choice.hidden = !selections[key];
     const values = selections[key] || new Set();
     for (const node of choice.children) node.setAttribute("aria-pressed",String(values.has(node.dataset.source)));

@@ -60,11 +60,16 @@ router.callback_query.outer_middleware(AccessMiddleware(public_dialogue=True))
 def _keyboard(editor):
     # Старая разметка той же реплики тоже может прийти повторно от Telegram.
     token = editor["token"] = secrets.token_hex(6)
-    options = [_button(("✓ " if key in editor["sources"] else "○ ") + label, f"ctx:{key}:{token}")
-               for key, label in apples.SOURCES.items()]
+    options = []
+    for key, label in apples.SOURCES.items():
+        custom = editor["overrides"]
+        enabled = custom.get(key, key in editor["base"])
+        origin = " · студия" if key not in custom else ""
+        state = "✓" if enabled else "○"
+        options.append(_button(f"{state} {label}{origin}", f"ctx:{key}:{token}"))
     actions = ([_button("Написать", f"ctx:write:{token}")] if editor["initial"] else
                [_button("Сохранить", f"ctx:save:{token}"), _button("Отмена", f"ctx:cancel:{token}")])
-    rows = [options[:2], options[2:], actions]
+    rows = [options[:2], options[2:4], [options[4]], [options[5]], [options[6]], actions]
     if not model_context.experiment.get():
         rows.append([InlineKeyboardButton(text="Open-Meteo", url="https://open-meteo.com/"),
                      InlineKeyboardButton(text="CC BY 4.0", url="https://creativecommons.org/licenses/by/4.0/")])
@@ -77,7 +82,8 @@ async def _menu(message, mode, old_button, reply):
     version = _command_version(message.bot, mode)
     if not version:
         return
-    editor = dict(mode=mode, command_version=version, sources=answer_context.current(message.bot.id, mode), initial=True,
+    record = request_runtime.bot_state(request_runtime.load_state(), message.bot.id)
+    editor = dict(**answer_context.editor_state(record, mode), command_version=version, initial=True,
                   order=message.message_id, reply=reply)
     sent = await message.answer(lisa_lines.CONTEXT[mode], reply_markup=_keyboard(editor))
     request_runtime.check()
@@ -103,7 +109,7 @@ async def _edit(callback, record):
                 or not _can_write(callback.bot, last[1]["metadata"]["mode"], last[1]["metadata"])):
             return False
         mode = answer_context.group(last[1]["metadata"]["mode"])
-        editor = dict(id=mid, mode=mode, sources=answer_context.selected(record, mode), initial=False,
+        editor = dict(id=mid, **answer_context.editor_state(record, mode), initial=False,
                       command_version=last[1]["metadata"].get("command_version", "owner"))
         record["context_editor"] = editor
     elif not _matches(editor, mid, value) or not _can_write(callback.bot, editor["mode"], editor):
@@ -114,15 +120,16 @@ async def _edit(callback, record):
     elif not last or mid != last[0] or answer_context.group(last[1]["metadata"]["mode"]) != editor["mode"]:
         return False
     action = value.split(":")[1]
+    if "overrides" not in editor:
+        editor.update(answer_context.editor_state({"sources": {editor["mode"]: editor["sources"]}}, editor["mode"]))
     if action in apples.SOURCES:
-        toggled = set(editor["sources"]) ^ {action}
-        editor["sources"] = [k for k in apples.SOURCES if k in toggled]
+        answer_context.toggle(editor, action)
     elif value != "ctx:open" and (editor["initial"] or action not in {"save", "cancel"}):
         return False
     if action in {"save", "cancel"}:
         record.pop("context_editor")
         if action == "save":
-            record.setdefault("sources", {})[editor["mode"]] = editor["sources"]
+            answer_context.remember(record, editor)
             record["context_offer"] = mid
         details = last[1]["metadata"]
         markup = variant_buttons(details["lisa_mask"], details["mode"], offer=record.get("context_offer") == mid)
@@ -187,7 +194,7 @@ async def command(message: Message, command: CommandObject):
             return
         record = request_runtime.bot_state(request_runtime.load_state(), message.bot.id)
         reply = answer_context.quote(message)
-        if not retry and mode not in record.get("sources", {}):
+        if not retry and mode not in record.get("sources", {}) and mode not in record.get("source_overrides", {}):
             await _menu(message, mode, old, reply)
             return
         await _write(message.bot, mode=mode, old_button=old, order=message.message_id, reply=reply)
@@ -225,7 +232,9 @@ async def select_context(callback: CallbackQuery):
         if (not _matches(editor, mid, callback.data) or not _can_write(callback.bot, editor["mode"], editor) or not editor["initial"]
                 or record["latest"].get("context_menu") != mid):
             return False
-        record.setdefault("sources", {})[editor["mode"]] = editor["sources"]
+        if "overrides" not in editor:
+            editor.update(answer_context.editor_state({"sources": {editor["mode"]: editor["sources"]}}, editor["mode"]))
+        answer_context.remember(record, editor)
         target.update(editor)
         return True
 

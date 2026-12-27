@@ -417,8 +417,10 @@ class Maintenance:
                     with request_runtime.require_context(valid):
                         request_runtime.check()
                         history = await group_history(runtime.store, chat, reversed(rows))
+                        edition = apples.active_edition()
                         result = await apples.generate(
-                            "reaction", context={"history": history}, returning="group"
+                            "reaction", context={"history": history, **edition.surroundings(edition.defaults("reaction"))},
+                            returning="group"
                         )
                 except request_runtime.ContextExpired:
                     return self.book.status(key, "skipped")

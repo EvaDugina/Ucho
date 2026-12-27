@@ -1,6 +1,7 @@
 import {ui, $, el, group, title, row, grid, note, details, pre, button, field, input, select,
   checkbox, advanced, validate, modal, close, edition, masks, manualReaction, fillMasks, versions, update, save, scales, maskText, versionDiff} from "./controls.js";
 import {info} from "./help.js";
+import {libraryEditor, references, restoreUses, extraFor, removeExtra} from "./library.js";
 import {promptMap} from "./prompt-map.js";
 import {historyPage} from "./history.js";
 import {diaryEditor} from "./books.js";
@@ -11,13 +12,13 @@ function identifier() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), x=>x.toString(16).padStart(2,"0")).join("");
 }
 const names = {
-  composition:"Состав запроса", diary:"Дневник Лизы",
+  library:"Библиотека реплик", composition:"Состав запроса", diary:"Дневник Лизы",
   history:"История", character:"Характер", masks:"Маски", speech:"Речевые привычки",
   preferences:"Предпочтения", versions:"Версии", publish:"Публикация", arena:"Сравнение", tests:"Тестирование"
 };
 export async function page(name, opts = {}) {
   const body = group("page-body");
-  $("content").className = ["arena","tests","composition"].includes(name) ? "wide" : "";
+  $("content").className = ["arena","tests","composition","library"].includes(name) ? "wide" : "";
   $("content").replaceChildren(group("spread heading", el("h1","",names[name]),
     button("В чат", () => ui.go("workspace"), "link")), body);
   if (name === "history") return historyPage(body);
@@ -27,6 +28,7 @@ export async function page(name, opts = {}) {
   if (name === "versions") return history(body);
   if (name === "publish") return publication(body);
   const config = edition();
+  if (name === "library") return libraryEditor(body, config, opts, preview);
   if (name === "composition") {
     const submit = button("Сохранить версию", async () => {
       body.inert = true;
@@ -162,6 +164,11 @@ function facetControls(mask, catalog, article="masks") {
 }
 
 function referenceExamples(config) {
+  if (config.library) {
+    const entries = references(config,"diary");
+    return details("Эталонные реплики · "+entries.length, button("Открыть библиотеку",()=>ui.go("library"),"link"),
+      pre(entries.map(([,line])=>line.text).join("\n\n")));
+  }
   const corpus = config.prompts["apples/examples.txt"].trim();
   const sections = corpus.split(/^## /m).filter(Boolean).map(part => {
     const [heading, ...entries] = part.trim().split(/\n\n+/);
@@ -175,7 +182,7 @@ function moodEditor(config) {
     diary:{name:"Выбор настроения · дневник и стихи",path:ui.data.chooser}, ...ui.data.dispositions};
   const selectMood = select(Object.fromEntries(Object.entries(options).map(([id,item])=>[id,item.name])));
   const pane = group("");
-  const entries = config.prompts["apples/examples.txt"].trim().split(/\r?\n\r?\n/).filter(s=>!s.startsWith("## "));
+
   const draw = () => {
     const key = selectMood.value;
     const {path,indices} = options[key];
@@ -197,8 +204,12 @@ function moodEditor(config) {
     prompt.className="large";
     prompt.oninput=()=>{config.prompts[path]=prompt.value;};
     pane.append(field(indices ? "Промпт настроения" : "Как Лиза выбирает настроение",prompt));
-    if (indices) pane.append(details("Эталоны для дневника · "+indices.length,
-      pre(indices.map(i=>entries[i-1]).join("\n\n"))));
+    if (indices) {
+      const linked=references(config,key);
+      pane.append(details("Эталоны для дневника · "+linked.length,
+        button("Править в библиотеке",()=>ui.go("library",{target:key}),"link"),
+        pre(linked.map(([,line])=>line.text).join("\n\n"))));
+    }
     pane.append(row(button("Сохранить",()=>save(config,"Лиза · "+options[selectMood.value].name),"primary"),
       button("Предпросмотр",()=>key==="diary" ? preview(config,"apples","free","choose") : preview(config,"apples","reaction",key)),
       button("Исходный текст",()=>{
@@ -276,10 +287,11 @@ function maskEditor(body, config, key="apples", task="reaction") {
     examples.replaceChildren();
     for (const ex of config.examples.filter(x => x.mask === key && x.task === task)) {
       const remove = button("Убрать из промпта", () => {
-        config.examples = config.examples.filter(x=>x.id !== ex.id); ui.dirty = true; renderExamples();
+        removeExtra(config,ex.id); ui.dirty = true; renderExamples();
       }, "link");
       remove.disabled=addExample.disabled;
-      examples.append(group("entry",note(ex.input),el("p","",ex.answer),remove));
+      const example=extraFor(config,ex.id);
+      examples.append(group("entry",note(example?.uses.extra.cue ?? ex.input),el("p","",example?.text ?? ex.answer),remove));
     }
   };
   const addExample = button("+ Добавить пример", () => {
@@ -417,6 +429,7 @@ async function history(body) {
     const path = select({"":"Вся конфигурация", ...Object.fromEntries(available)});
     modal("Восстановить v" + id, field("Компонент",path),note("Будет создана новая версия. История сохранится."),
       button("Восстановить",async () => {
+        const restored = path.value && ui.data.library && restoreUses(path.value, result.edition);
         const game = ui.data.manualReactions.find(key=>path.value==="masks/lisa-"+key+".md");
         if (path.value==="lisa_diary") {
           const data = edition();
@@ -427,6 +440,8 @@ async function history(body) {
           maskText(data,game,result.edition.prompts[path.value]);
           data.masks[game].facets = result.edition.masks[game].facets;
           await save(data,data.masks[game].name+" из v" + id);
+        } else if (restored) {
+          await save(restored,"Инструкция и её реплики из v" + id);
         } else if (path.value) {
           const step = Object.keys(ui.data.steps).find(k=>ui.data.steps[k][1] === path.value);
           const temp = step ? result.edition.temperatures[step] ?? ui.data.steps[step][2] : null;
@@ -460,13 +475,16 @@ async function history(body) {
 async function publication(body) {
   const preview = await ui.api("publication");
   const data = preview.edition, report = preview.report;
+  const extras=data.library ? references(data,"extra").map(([,line])=>({
+    mask:"apples",input:line.uses.extra.cue,answer:line.text
+  })) : data.examples;
   body.append(note("Версия v" + ui.data.revision + " будет записана в prompts/published/apples.json. Telegram получит её после следующего деплоя через Git."),
     note("Анализ настроения " + (data.mood_enabled ? "включён" : "выключен") +
       " · Речевые привычки " + (data.speech_enabled ? "включены" : "выключены")),
     title("Последняя проверка"),note(report ? report.status + " · пройдено " + report.passed + " из " + report.total : "Для этой версии ещё нет отчёта."),
     title("Изменения относительно проекта"), versionDiff(preview.diff),
-    referenceExamples(data),title("Дополнительные примеры · " + data.examples.length));
-  for (const ex of data.examples) body.append(group("entry",note(data.masks[ex.mask].name + " · " + ex.input),el("p","answer",ex.answer)));
+    referenceExamples(data),title("Дополнительные примеры · " + extras.length));
+  for (const ex of extras) body.append(group("entry",note(data.masks[ex.mask].name + " · " + ex.input),el("p","answer",ex.answer)));
   body.append(row(button("Посмотреть JSON",()=>modal("Файл публикации",pre(data)))));
   if (!preview.diff) return;
   const [label, approval] = checkbox("Я проверил изменения и примеры, которые попадут в историю Git.",false);

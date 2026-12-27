@@ -79,7 +79,9 @@ async def test_start_conversation_memory_restart_and_isolation(tmp_path, monkeyp
         assert len(again["steps"]) == 3
         second = await (await client.post("/api/chats", json={})).json()
         fresh = await send(second, "Как меня зовут?")
-        assert set(json.loads(fresh["steps"][1]["input"][0]["content"])) == {"message", "day_part", "time"}
+        assert set(json.loads(fresh["steps"][1]["input"][0]["content"])) == {
+            "message", "day_part", "time", "circumstances",
+        }
 
         # Сравнение воспроизводит ровно снимок выбранного хода, включая давний факт.
         response = await client.post("/api/jobs", json={
@@ -140,7 +142,7 @@ async def test_variants_after_restart_and_failed_entry(tmp_path, monkeypatch, we
         menu = await send(client, {"text": "/liza"})
         mid = menu["messages"][0]["id"]
         assert not menu["steps"]
-        for key in ("weather", "time", "place"):
+        for key in ("weather", "time", "place", "circumstances", "dreams"):
             buttons = menu["messages"][0]["buttons"]
             value = next(b["value"] for b in buttons if b["value"].startswith(f"ctx:{key}:"))
             changed = await send(client, {"menu": mid, "value": value})
@@ -216,7 +218,9 @@ async def test_context_retry_after_weather_failure_and_restart(tmp_path, monkeyp
         menu = await send({"text": "/liza"})
         selection = {"menu": menu["messages"][0]["id"], "value": menu["messages"][0]["buttons"][-1]["value"]}
         failed = await send(selection)
-        assert failed["retryable"] and set(failed["context"]) == {"day_part", "time", "place"}
+        assert failed["retryable"] and set(failed["context"]) == {
+            "day_part", "time", "place", "circumstances", "dreams",
+        }
     weather_http.response.status = 200
     async with TestClient(TestServer(create_app("local", tmp_path))) as client:
         await client.post("/api/login", json={"key": "local"})

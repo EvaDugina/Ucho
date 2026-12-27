@@ -478,10 +478,17 @@ class Studio:
             if data["task"] not in apples.MODES:
                 raise ValueError("Выберите режим Лизы.")
             dialogue = data["task"] == "reaction"
+            sources = data.get("sources", edition.defaults(data["task"]))
+            if not isinstance(sources, list) or any(not isinstance(k, str) or k not in apples.SOURCES for k in sources):
+                raise ValueError("Неизвестный источник контекста.")
             if data.get("chooser"):
-                return web.json_response(edition.chooser(data["task"], dialogue=dialogue))
-            return web.json_response(edition.sections(data["task"], data["mask"],
-                                                      disposition=data.get("disposition", "plain"), dialogue=dialogue))
+                parts = edition.chooser(data["task"], dialogue=dialogue, sources=sources)
+            else:
+                parts = edition.sections(data["task"], data["mask"], sources=sources,
+                                         disposition=data.get("disposition", "plain"), dialogue=dialogue)
+            for key, value in edition.surroundings(sources).items():
+                parts["Контекст · " + apples.BLOCKS[key]] = value
+            return web.json_response(parts)
         return web.json_response(edition.sections(data["task"], data["mask"]))
 
     async def publication(self, request):
@@ -644,7 +651,7 @@ def create_app(key, draft_path, publication=None, *, wifi="", history_path=None,
             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
         })
     app.on_response_prepare.append(headers)
-    for name in ("", "app.css", "app.js", "phone.js", "history.js", "editor.js", "studio.js", "lab.js", "lisa-gothic.woff",
+    for name in ("", "app.css", "app.js", "phone.js", "history.js", "editor.js", "studio.js", "library.js", "lab.js", "lisa-gothic.woff",
                  "controls.js", "guide.js", "articles.js", "help.js", "parameters.js", "studio.css", "guide.css",
                  "prompt-map.js", "prompt-map.css", "books.js", "books.css", "icons.svg", "simulation.js",
                  *MIRROR_IMAGES):

@@ -168,7 +168,7 @@ async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
     await rig.text("Что-то о поездах")
     await click(rig, "Отправить сообщение", await card(rig))
     first = await click(rig, "Стихотворение")
-    assert sum(label.endswith("✅") for label in buttons(first)) == 5
+    assert sum(label.endswith("✅") for label in buttons(first)) == 6
     await click(rig, "За неделю")
     await click(rig, "Погода")
     await click(rig, "Реплики Лизы")
@@ -185,10 +185,10 @@ async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
     await click(rig, "Отмена")
     assert "Погода  ⬜" in buttons(await menu(rig, "Стихотворение"))
     for mode in ("Дневник", "Задать вопрос"):
-        assert sum(label.endswith("✅") for label in buttons(await menu(rig, mode))) == 5
+        assert sum(label.endswith("✅") for label in buttons(await menu(rig, mode))) == (7 if mode == "Дневник" else 6)
     with userctx.user_scope(OWNER):
         assert not (userctx.user_root() / "_request.json").exists()
-        assert all(preferences.load(2, "poem").values())
+        assert preferences.load(2, "poem") == preferences.defaults("poem")
 
 
 async def test_lisa_alone_is_not_a_candidate_and_broadcast_keeps_hidden_switches(rig, monkeypatch):
@@ -228,7 +228,7 @@ async def test_deselected_sources_stay_empty_for_repeats_and_corrections(rig):
         "lisa_choose", "lisa_entry", "lisa_entry", "lisa_choose", "lisa_entry",
     ]
     for data in inputs():
-        assert not {"history", "time", "day_part", "weather", "place", "reply"} & data.keys()
+        assert not {"history", "time", "day_part", "weather", "place", "reply", "circumstances", "dreams"} & data.keys()
     garden_weather.current.assert_not_awaited()
 
 

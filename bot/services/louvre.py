@@ -1,4 +1,4 @@
-"""Город Сада задаётся при разработке вместе с prompts/apples/place.md."""
+"""Единая точка расчётов. Переключатели текстовых блоков не меняют географию."""
 from dataclasses import dataclass
 
 
@@ -10,4 +10,4 @@ class City:
     timezone: str
 
 
-CITY = City("Венеция", 45.44, 12.33, "Europe/Rome")
+CITY = City("Париж", 48.86, 2.34, "Europe/Paris")

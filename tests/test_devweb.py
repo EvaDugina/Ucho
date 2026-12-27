@@ -972,7 +972,7 @@ async def test_context_edits_preserve_turn_trace_and_replay(tmp_path, monkeypatc
         mid = turn["messages"][-1]["id"]
         replay = chat.replay(turn["id"])
         trace = json.dumps({k: v for k, v in turn.items() if k != "messages"}, sort_keys=True)
-        for action in ("open", "time", "memory", "history", "save"):
+        for action in ("open", "time", "memory", "history", "circumstances", "save"):
             message = turn["messages"][-1]
             value = next(b["value"] for b in message["buttons"] if b["value"].startswith("ctx:"+action))
             assert await chat.edit_context(studio.dispatcher, drafts, turn, message, value)
@@ -982,7 +982,7 @@ async def test_context_edits_preserve_turn_trace_and_replay(tmp_path, monkeypatc
         restored = Studio("key", drafts, history=storage)
         chat = restored.chats[str(chat.uid)]
         with userctx.user_scope(other.uid):
-            assert answer_context.current(other.bot.id, "reaction") == ["history", "memory", "time"]
+            assert answer_context.current(other.bot.id, "reaction") == ["history", "memory", "time", "circumstances"]
         with userctx.user_scope(chat.uid):
             assert answer_context.current(chat.bot.id, "reaction") == []
         assert chat.replay(turn["id"]) == replay

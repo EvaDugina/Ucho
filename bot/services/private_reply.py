@@ -209,7 +209,7 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
         metadata["day_part"] = context["day_part"]
     # Только окружение, без копий личной истории и извлечённых фактов.
     if not event:
-        metadata["context"] = {k: v for k, v in context.items() if k in {"day_part", "time", "weather", "place"}}
+        metadata["context"] = {k: v for k, v in context.items() if k in {"day_part", "time", "weather", *apples.BLOCKS}}
     kind = "reaction" if event else "question" if mode == "question" else "miniature"
     if service and service.book.epoch and not _can_manage():
         return

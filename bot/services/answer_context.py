@@ -10,10 +10,48 @@ def group(mode):
     return "free" if mode == "weather" else mode
 
 
-def selected(record, mode):
+def overrides(record, mode):
+    """Старую запись сравниваем с прежней базой, независимо от открытой редакции."""
     key = group(mode)
-    saved = record.get("sources", {}).get(key, apples.DEFAULT_SOURCES[key])
-    return [k for k in apples.SOURCES if k in saved]
+    custom = record.get("source_overrides", {}).get(key)
+    if custom is not None:
+        return dict(custom)
+    old = record.get("sources", {}).get(key)
+    if old is None:
+        return {}
+    base = apples.LEGACY_SOURCES[key]
+    return {k: k in old for k in apples.SOURCES if k not in {"circumstances", "dreams"}
+            and (k in base) != (k in old)}
+
+
+def selected(record, mode):
+    base = apples.active_edition().defaults(mode)
+    custom = overrides(record, mode)
+    return [key for key in apples.SOURCES if custom.get(key, key in base)]
+
+
+def editor_state(record, mode):
+    return {"mode": group(mode), "overrides": overrides(record, mode),
+            "base": list(apples.active_edition().defaults(mode))}
+
+
+def toggle(editor, key):
+    # Первое нажатие сразу меняет значение. Затем его можно закрепить или вернуть наследование.
+    changes = editor["overrides"]
+    default = key in editor["base"]
+    if key not in changes:
+        changes[key] = not default
+    elif changes[key] != default:
+        changes[key] = default
+    else:
+        del changes[key]
+
+
+def remember(record, editor):
+    key = group(editor["mode"])
+    # Даже пустая карта означает, что первое меню уже пройдено.
+    record.setdefault("source_overrides", {})[key] = dict(editor["overrides"])
+    record.get("sources", {}).pop(key, None)
 
 
 def current(bot_id, mode):
@@ -62,8 +100,7 @@ async def capture(bot_id, mode, sources, event, *, before=None, reply=None, reco
     if event:
         before = event["event_id"]
     data = garden_time.snapshot() if "time" in sources else {}
-    if "place" in sources:
-        data["place"] = edition.prompts[apples.PLACE_FILE].strip()
+    data.update(edition.surroundings(sources))
     conversation, complete = await dialogue_memory.collect(
         bot_id, event, edition, sources, before, reply, recover=recover,
     )

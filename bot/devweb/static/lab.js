@@ -1,6 +1,8 @@
 import {ui, el, group, title, row, grid, note, details, pre, button, field, input, select, checkbox, advanced, validate,
   modal, close, edition, masks, manualReaction, fillMasks, versions, save, scales} from "./controls.js";
 
+import {extraFor, removeExtra} from "./library.js";
+
 const modes = {reaction:"Разговор"};
 const labels = ["В характере", "Слишком ИИ", "Банально", "Многословно", "Слишком грубо", "Исправить"];
 const model = id => ui.studio.models[id] || id;
@@ -367,9 +369,10 @@ export async function preferences(body) {
     for (const f of feedback.filter(f=>filters.every(match=>match(f)))) {
       const id = "feedback-" + f.id;
       const included = ui.data.examples.some(ex=>ex.id===id);
+      const example = extraFor(ui.data,id);
       const chosen = button(included ? "Убрать из промпта" : "Включить в промпт",async () => {
         const data = edition();
-        if (included) data.examples = data.examples.filter(ex=>ex.id!==id);
+        if (included) removeExtra(data,id);
         else data.examples.push({id,input:f.input,answer:f.corrected || f.answer,mask:f.mask,task:f.task});
         await save(data,"Эталонные примеры");
         render();
@@ -377,6 +380,8 @@ export async function preferences(body) {
       list.append(group("entry",title(f.label),note([model(f.model),ui.data.masks[f.mask]?.name || f.mask,
         modes[f.task],"v"+f.revision].join(" · ")),pre(f.input),el("p","answer",f.answer),
         f.corrected ? group("correction",title("Твой вариант"),el("p","answer",f.corrected)) : null,
+        example ? group("correction",title("В библиотеке"),el("p","answer",example.text),
+          button("Править в библиотеке",()=>ui.go("library",{id:"x:"+id}),"link")) : null,
         row(chosen,button("В тесты",()=>saveCase(f),"link"),button("Удалить",async () => {
           if (included) throw Error("Сначала убери пример из промпта.");
           if (!confirm("Удалить оценку и реплики из библиотеки? Сохранённые версии не изменятся.")) return;

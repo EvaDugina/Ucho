@@ -5,10 +5,11 @@ import json
 
 from .. import userctx
 from ..atomic import atomic_write_json
+from ..services import apples
 
 PERIODS = {"day": "За весь день", "visit": "После визита", "week": "За неделю"}
 HISTORY = {"people": "Переписка участников", "lisa": "Реплики Лизы"}
-SURROUNDINGS = {"time": "Время суток", "place": "Место", "weather": "Погода"}
+SURROUNDINGS = {"time": "Время суток", "weather": "Погода", **apples.BLOCKS}
 SWITCHES = {**HISTORY, **SURROUNDINGS}
 
 
@@ -22,10 +23,17 @@ def _read():
         return path, {}
 
 
+def defaults(mode):
+    edition = apples.active_edition()
+    keys = edition.defaults("free" if mode == "war" else mode)
+    # У публикаций свой выбор переписки. Раньше окружение включалось целиком.
+    return {key: key in HISTORY or key in {"time", "place", "weather"} or key in keys for key in SWITCHES}
+
+
 def load(bot_id, mode):
     _, data = _read()
     saved = data.get(str(bot_id), {}).get(mode, {})
-    return {key: saved.get(key, True) is True for key in SWITCHES}
+    return {key: saved.get(key, default) is True for key, default in defaults(mode).items()}
 
 
 def confirm(bot_id, item):
@@ -33,5 +41,10 @@ def confirm(bot_id, item):
     path, data = _read()
     saved = data.setdefault(str(bot_id), {}).setdefault(item.mode, {})
     keys = SWITCHES if item.history_allowed else SURROUNDINGS
-    saved.update({key: item.flags[key] for key in keys})
+    baseline = defaults(item.mode)
+    for key in keys:
+        if key in item.flags and item.flags[key] != baseline[key]:
+            saved[key] = item.flags[key]
+        else:
+            saved.pop(key, None)
     atomic_write_json(path, data)

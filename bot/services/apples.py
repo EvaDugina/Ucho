@@ -7,22 +7,33 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
-from pydantic import ConfigDict, TypeAdapter, ValidationInfo, create_model, model_validator
+from pydantic import ConfigDict, Field, TypeAdapter, ValidationInfo, create_model, model_validator
 
 from .. import command_catalog, formatting
 from ..groups import authors
 from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
 from . import garden_time
+from .lisa_library import BLOCKS, FILES, Library
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
 COMMAND_MODES = command_catalog.ENTRIES
 MODES = ("reaction", *command_catalog.MODES)
-SOURCES = {"history": "История", "memory": "Память", "weather": "Погода", "time": "Время", "place": "Место"}
-DEFAULT_SOURCES = {
+SOURCES = {"history": "История", "memory": "Память", "weather": "Погода", "time": "Время", **BLOCKS}
+LEGACY_SOURCES = {
     "reaction": ("history", "memory", "time"),
     **{c.modes[0].key: c.sources for c in command_catalog.COMMANDS if c.modes},
 }
+DEFAULT_SOURCES = {
+    key: (*values, "circumstances", *(("dreams",) if key == "free" else ()))
+    for key, values in LEGACY_SOURCES.items()
+}
+
+
+def initial_sources():
+    return {mode: list(values) for mode, values in DEFAULT_SOURCES.items()}
+
+
 WEATHER_FIELDS = ("condition", "temperature_c", "feels_like_c", "precipitation_mm", "wind_m_s")
 PLACE_FILE = "apples/place.md"
 DIALOGUE = "masks/lisa-dialogue.md"
@@ -90,7 +101,7 @@ _HOUSE_MOODS = {
                 (66, 31, 79, 93, 28, 77)),
     "mischief": ("Озорство", "Вольности с собственной репутацией, невозмутимые небылицы",
                  (1, 24, 2, 17, 29, 18, 21, 19, 34)),
-    "isolation": ("Тоска", "Неволя стала невыносимой. Пропущенная жизнь, бессонница, ужас и отчаяние",
+    "isolation": ("Тоска", "Пропущенная жизнь, бессонница, ужас и отчаяние",
                   (8, 58, 42, 63, 54, 41, 44, 46)),
     "happiness": ("Счастье", "Восторг оттого, что жива, радость от собственного общества",
                   (57, 23, 60, 35, 61, 20, 64, 104, 37)),
@@ -124,7 +135,7 @@ DEFAULT_MOOD_TAGS = {
     "artist": ("затея", "вдохновение", "самовластие", "нетерпение", "размах", "пустяк", "расчёт"),
     "romance": ("приличия", "любопытство", "нескромность", "сплетня", "исповедь", "грех", "удовольствие"),
     "mischief": ("самоирония", "брань", "самолюбование", "досада", "небылица", "невозмутимость"),
-    "isolation": ("неволя", "ожидание", "надежда", "утрата", "одиночество", "бессонница", "отчаяние"),
+    "isolation": ("ожидание", "надежда", "утрата", "одиночество", "бессонница", "отчаяние"),
     "happiness": ("восторг", "испуг", "упоение", "стыд", "недоверие", "облегчение", "жизнелюбие"),
     "pride": ("любование", "обида", "тщеславие", "стыд", "гордость", "жалость", "унижение"),
     "appetite": ("аппетит", "чувственность", "нежность", "вкус", "расточительство", "укор", "упрямство"),
@@ -143,7 +154,7 @@ MOOD_FILES = {key: f"apples/moods/{key}.md" for key in MOODS}
 MOOD_LABELS = {CHOOSER: "Выбор настроения", **{path: MOODS[k][0] for k, path in MOOD_FILES.items()}}
 SHARED = {"core/lisa.md": "Личность Лизы", MASK_FILE: "Лиза в яблоках", LANGUAGE_FILE: "Язык и пунктуация",
           "apples/format.md": "Формат ответа", EXAMPLES_FILE: "Эталонные реплики"}
-LABELS = {**SHARED, **MOOD_LABELS, **DIALOGUE_FILES, **GROUP_FILES, PLACE_FILE: "Венеция глазами Лизы",
+LABELS = {**SHARED, **MOOD_LABELS, **DIALOGUE_FILES, **GROUP_FILES, **{FILES[key]: label for key, label in BLOCKS.items()},
           **{path: title for title, path, _ in STEPS.values()}}
 _LEGACY_MOOD_PATHS = (CHOOSER, *(MOOD_FILES[key] for key in _HOUSE_MOODS))
 _LEGACY_PATHS = (LABELS.keys() - MOOD_LABELS.keys() - {LANGUAGE_FILE}) | set(_LEGACY_MOOD_PATHS)
@@ -176,7 +187,13 @@ TRAITS = {
 # в любом другом поле той же версии остаются на месте.
 # При просмотре истории оставляем исходную интонацию каждой версии.
 _PREVIOUS_ACTIVE_DEFAULTS = {
-    CHOOSER: {"4990c6d3ea6878556be9ec0ec5a3a666921c546d6021450bf24e536471e56ff2"},
+    "core/lisa.md": {"d464a6c700da5cd9d59ecf1365d612ff6a65ed5410ea18eecb0ea8da45fe9c6b"},
+    PLACE_FILE: {"279fb10cf28266c9e8d4366d9414a944b6fafed6b2328c628b124e51d290af07"},
+    "apples/free.md": {"ee2912bee4ae8e429b6cbe869bfe403d6da4002ba4e70c7a4e0f46f554850066"},
+    "apples/moods/holiday.md": {"99bdbce1ce1e400e009c6c8ed283f2f0f32731d609bd673aef8e63cd106ceea8"},
+    "apples/moods/isolation.md": {"48c9a7301cf5e9e960ffc007daa2ddda16462864cb3d9bc5a209c4b8799e3ded"},
+    CHOOSER: {"d1f1064a731b3fad2c756f8cf3005f578ef61dedb2ea3f372d28ba14f8089882",
+              "4990c6d3ea6878556be9ec0ec5a3a666921c546d6021450bf24e536471e56ff2"},
     "apples/format.md": {"2b777e3b48eca3f5e47eb8172b1b5a0dff293bc254286638f6fd56bc0d2d454f"},
     POEM_FILE: {"9c3934da92acca6aec4a9b1e0bda6cc0b21da9c06fca90e2138a49ad71d19577"},
     DIALOGUE_CHOOSER: {
@@ -306,6 +323,7 @@ def reference_prompt(text):
         "## На волю, в гости, на чужую свадьбу":
             "Только интонация. Не переноси в свою запись мечты о встречах, гостях и совместных занятиях.",
     }
+    guidance["## В гости, на чужую свадьбу"] = guidance["## На волю, в гости, на чужую свадьбу"]
     blocks = ["# Эталоны речи Лизы в яблоках"]
     for block in text.strip().replace("\r\n", "\n").split("\n\n"):
         line = paragraph(block)
@@ -320,6 +338,14 @@ class AppleEdition(Edition):
     # В старых снимках и экспортах студии такого поля ещё не было.
     mood_set: Literal["diary", "house", "letters"] = "diary"
     mood_tags: dict[str, list[str]]
+    context_defaults: dict[str, list[str]] = Field(default_factory=initial_sources)
+    library: Library = Field(default_factory=Library)
+
+    def defaults(self, mode):
+        return self.context_defaults["free" if mode == "weather" else mode]
+
+    def surroundings(self, sources):
+        return {key: self.prompts[path].strip() for key, path in FILES.items() if key in sources}
 
     @property
     def moods(self):
@@ -375,7 +401,7 @@ class AppleEdition(Edition):
                 data = {**data, "prompts": prompts}
             extensions = (m.prompt for m in command_catalog.MODES.values()
                           if m.key not in {"free", "weather", "question", "poem"})
-            for path in (POEM_FILE, PLACE_FILE, QUESTION_FILE, *GROUP_FILES, *extensions):
+            for path in (POEM_FILE, *FILES.values(), QUESTION_FILE, *GROUP_FILES, *extensions):
                 if path not in prompts:
                     prompts = {**prompts, path: _source(path)}
                     data = {**data, "prompts": prompts}
@@ -388,7 +414,11 @@ class AppleEdition(Edition):
         paths = LABELS.keys() if self.mood_set == "letters" else _LEGACY_PATHS
         if self.masks.keys() != {MASK} or self.prompts.keys() != paths or self.temperatures.keys() - STEPS.keys():
             raise ValueError("Доступна только редакция «Лиза в яблоках».")
-        if not self.prompts[PLACE_FILE].strip():
+        if (self.context_defaults.keys() != DEFAULT_SOURCES.keys() or
+                any(len(keys) != len(set(keys)) or set(keys) - SOURCES.keys()
+                    for keys in self.context_defaults.values())):
+            raise ValueError("Проверьте состав контекста каждой команды.")
+        if not all(self.prompts[path].strip() for path in FILES.values()):
             raise ValueError("Заполните описание места.")
         if any(not self.prompts[path].strip() for path in GROUP_FILES):
             raise ValueError("Заполните инструкции публикации в беседу.")
@@ -434,6 +464,7 @@ class AppleEdition(Edition):
                 text = self.prompts[path].replace("\r\n", "\n").strip()
                 if sha256(text.encode()).hexdigest() in _PREVIOUS_ACTIVE_DEFAULTS[path]:
                     self.prompts[path] = _source(path)
+        self.library.sync(self, self.prompts[EXAMPLES_FILE], self.prompts[SAMPLES])
         m.text = self.prompts[MASK_FILE]
         if m.description == "Лиза сама выбирает настроение и форму отклика.":
             m.description = DESCRIPTION
@@ -464,11 +495,13 @@ class AppleEdition(Edition):
         # Один и тот же набор определяет подсказки и допустимые значения ответа.
         return {k: mood for k, mood in self.moods.items() if k != exclude}
 
-    def chooser(self, mode, exclude=None, *, dialogue=False):
-        choices = [
-            f"{k} — {name}. {hint}. Теги — {', '.join(self.mood_tags[k])}."
-            for k, (name, hint, _) in self.choices(exclude).items()
-        ]
+    def chooser(self, mode, exclude=None, *, dialogue=False, sources=None):
+        enabled = BLOCKS if sources is None else sources
+        choices = []
+        for k, (name, hint, _) in self.choices(exclude).items():
+            # В прежних редакциях «неволя» входила в теги самой «Тоски».
+            tags = [t for t in self.mood_tags[k] if t.casefold() != "неволя" or "circumstances" in enabled]
+            choices.append(f"{k} — {name}. {hint}." + (f" Теги — {', '.join(tags)}." if tags else ""))
         heading = "## Доступные маски\n"
         if dialogue or mode == "question":
             instruction = self.prompts[DIALOGUE_CHOOSER].strip()
@@ -482,11 +515,19 @@ class AppleEdition(Edition):
         return {"Выбор настроения": self.prompts[CHOOSER].strip(), "Режим": "## " + STEPS[mode][0],
                 "Доступные маски": heading + "\n".join(choices)}
 
-    def sections(self, task, mask=MASK, *, disposition="plain", dialogue=False):
+    def sections(self, task, mask=MASK, *, disposition="plain", dialogue=False, sources=None):
         moods = self.moods
         if mask not in self.available(task=task) or disposition not in moods:
             raise ValueError("Выберите действие Лизы.")
         parts = {"Личность Лизы": self.prompts["core/lisa.md"].strip(), "Маска": self.masks[MASK].text.strip()}
+        # При генерации тексты блоков уже находятся в зафиксированном контексте обоих шагов.
+        enabled = BLOCKS if sources is None else sources
+        if sources is None:
+            parts.update({BLOCKS[k]: v for k, v in self.surroundings(enabled).items()})
+        parts["Названия мест"] = ("Не называй города, страны, учреждения, достопримечательности и другие "
+                                  "конкретные места. Не выдавай адрес узнаваемым описанием. "
+                                  "Даже если название встретилось в примере, оставь его за пределами реплики.")
+        extras = self.library.selected("extra", enabled) if self.reaction.examples else []
         if self.reaction.traits:
             parts["Характер"] = "\n".join(filter(None, (v[3][self.traits[k]-1] for k, v in TRAITS.items())))
         if self.reaction.speech:
@@ -501,10 +542,10 @@ class AppleEdition(Edition):
                 parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
             parts["Расположение духа"] = f"## {moods[disposition][0]}\n\n" + self.prompts[MOOD_FILES[disposition]]
             if self.reaction.examples:
-                parts["Примеры"] = self.prompts[SAMPLES]
-                if self.examples:
+                parts["Примеры"] = self.library.dialogue(self.prompts[SAMPLES], enabled)
+                if extras:
                     parts["Дополнительные примеры"] = json.dumps(
-                        [{"ситуация": x.input, "реплика": x.answer} for x in self.examples], ensure_ascii=False)
+                        [{"ситуация": use.cue, "реплика": line.text} for _, line, use in extras], ensure_ascii=False)
             if task == "question":
                 parts["Вопрос Лизы"] = self.prompts[QUESTION_FILE].strip()
                 parts["Формат ответа"] = (
@@ -521,12 +562,15 @@ class AppleEdition(Edition):
             if LANGUAGE_FILE in self.prompts:
                 parts[SHARED[LANGUAGE_FILE]] = self.prompts[LANGUAGE_FILE].strip()
             parts["Формат ответа"] = self.prompts["apples/format.md"].strip()
-        name, _, indices = moods[disposition]
+        name = moods[disposition][0]
         parts["Расположение духа"] = f"## {name}\n\n" + self.prompts[MOOD_FILES[disposition]].strip()
         instruction = self.prompts[STEPS[task][1]].strip()
         if task == "poem":
             # В миниатюре пустые строки значимы. Дневниковый разбор эталонов их уничтожит.
             parts["Визуальная поэзия"] = instruction
+            examples = self.library.selected("poem", enabled)
+            if examples:
+                parts["Примеры"] = "\n\n".join(line.text for _, line, _ in examples)
             parts["Формат ответа"] = (
                 "Верни только JSON с полями text (произведение без заголовка, пояснений и разметки) "
                 "и mood (твоё состояние к концу миниатюры). В строке text передай переносы через \\n, "
@@ -537,8 +581,7 @@ class AppleEdition(Edition):
             instruction += (
                 "\n\nУчитывай только переданные сведения об окружении. "
                 "В time могут быть дата, часы и свет за окном. "
-                "Поле place передаёт твоё ощущение города. Можно взять одну подробность. "
-                "Не цитируй описание и не превращай запись в экскурсию."
+                "Тебе достаточно одной подробности. Можешь вовсе не упоминать своё окружение."
             )
         # Общие границы остаются и в авторских редакциях отдельных инструкций.
         parts["Задача"] = (
@@ -556,17 +599,18 @@ class AppleEdition(Edition):
             "Один абзац без переносов строк. Обычная запись — одно предложение, иногда два, изредка три. "
             "Верни только JSON с полями text и mood."
         )
-        if task == "reaction" and self.reaction.examples and self.examples:
+        if task == "reaction" and extras:
             parts["Примеры"] = "Дополнительные образцы стиля\n" + json.dumps(
-                [{"ситуация": x.input, "реплика": paragraph(x.answer)} for x in self.examples], ensure_ascii=False)
-        # Последнее слово за авторскими репликами. Подборка сохраняет текст текущей версии.
-        parts["Эталоны речи"] = reference_prompt(self.prompts[EXAMPLES_FILE])
-        entries = reference_lines(self.prompts[EXAMPLES_FILE])
-        parts["Избранные эталоны"] = (
-            "Эти записи особенно близки по интонации. Послушай, о чём ты умолчала и где остановилась. "
-            "Оговорки о желаниях, времени и длине действуют и здесь.\n\n"
-            + "\n\n".join(paragraph(entries[n - 1]) for n in indices)
-        )
+                [{"ситуация": use.cue, "реплика": paragraph(line.text)} for _, line, use in extras], ensure_ascii=False)
+        corpus, favorites = self.library.diary(self.prompts[EXAMPLES_FILE], disposition, enabled)
+        if corpus:
+            parts["Эталоны речи"] = reference_prompt(corpus)
+        if favorites:
+            parts["Избранные эталоны"] = (
+                "Эти записи особенно близки по интонации. Послушай, о чём ты умолчала и где остановилась. "
+                "Оговорки о желаниях, времени и длине действуют и здесь.\n\n"
+                + "\n\n".join(favorites)
+            )
         return {k: v for k, v in parts.items() if v}
 
 
@@ -658,6 +702,7 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
     active = model_context.experiment.get()
     studio = active if isinstance(getattr(active, "edition", None), AppleEdition) else None
     edition = active_edition()
+    sources = data if context is not None else None
 
     async def call(step, sections, temperature, **kwargs):
         if returning == "group":
@@ -673,14 +718,14 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
     if studio and studio.prepare_only:
         chosen = "plain"
     if not chosen:
-        choice = await call(CHOOSE_TASK, edition.chooser(mode, exclude, dialogue=dialogue is not None),
+        choice = await call(CHOOSE_TASK, edition.chooser(mode, exclude, dialogue=dialogue is not None, sources=sources),
                             1.0, schema=choice_schema(edition, exclude))
         chosen = choice["mask"]
         if on_choice:
             on_choice(chosen)
     if studio:
         studio.turn.update(disposition=chosen, dispositionName=edition.moods[chosen][0])
-    sections = edition.sections(mode, disposition=chosen, dialogue=dialogue is not None)
+    sections = edition.sections(mode, disposition=chosen, dialogue=dialogue is not None, sources=sources)
     if mode != "poem":
         sections["Оформление"] = formatting.instruction(mode)
     constraints = {}

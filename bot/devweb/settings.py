@@ -160,9 +160,9 @@ class Drafts:
         previous = None
         for row in self.db.execute("SELECT * FROM versions ORDER BY id"):
             # Миграция подставляет новое поле только при открытии, его истории ещё не было.
-            if name in {apples.PLACE_FILE, apples.QUESTION_FILE, *apples.DIALOGUE_FILES, *apples.GROUP_FILES} and name not in json.loads(row["data"])["prompts"]:
+            if name in {*apples.FILES.values(), apples.QUESTION_FILE, *apples.DIALOGUE_FILES, *apples.GROUP_FILES} and name not in json.loads(row["data"])["prompts"]:
                 continue
-            data = self.edition_type.model_validate_json(row["data"]).model_dump()
+            data = self.edition_type.model_validate_json(row["data"], context={"historical": True}).model_dump()
             if name not in data["prompts"]:
                 continue
             content = (data["prompts"][name], data["temperatures"].get(step))

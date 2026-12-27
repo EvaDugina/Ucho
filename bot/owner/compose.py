@@ -89,12 +89,25 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
 
 
-def _budget(edition, mode):
+def _surroundings(edition, item):
+    if item.context_ready:
+        return {key: item.context[key] for key in apples.BLOCKS if key in item.context}
+    base = edition.defaults("free" if item.mode == "war" else item.mode)
+    return edition.surroundings({k for k in apples.BLOCKS if item.flags.get(k, k in base)})
+
+
+def _budget(edition, mode, surroundings=None):
+    if surroundings is None:
+        surroundings = edition.surroundings(edition.defaults(mode))
     # Бюджет оставляет место для инструкций всех масок, как при автономном ответе.
-    reserve = max(len("\n\n".join(edition.sections(mode, disposition=k).values()).encode())
-                  for k in edition.choices()) + len(edition.prompts[apples.GROUP_PUBLICATION].encode())
+    def size(key):
+        parts = edition.sections(mode, disposition=key, dialogue=mode == "reaction", sources=surroundings)
+        return len("\n\n".join(parts.values()).encode())
+
+    reserve = max(map(size, edition.choices())) + len(edition.prompts[apples.GROUP_PUBLICATION].encode())
     reserve = max(reserve, len(edition.prompts[apples.GROUP_CHOICE].encode()),
-                  len("\n\n".join(edition.chooser(mode).values()).encode()))
+                  len("\n\n".join(edition.chooser(mode, sources=surroundings).values()).encode()))
+    reserve += len(_json(surroundings).encode())
     return config.GROUP_CONTEXT_BYTES - reserve - len(HISTORY_FORMAT.encode()) - 8192
 
 
@@ -184,11 +197,12 @@ def history(runtime, room, item):
     if not item.flags["people"] and (not item.flags["lisa"] or item.period == "visit"):
         return [], 0
     edition = group_edition()
-    budget = _budget(edition, "free" if item.mode == "war" else item.mode)
+    surroundings = _surroundings(edition, item)
+    budget = _budget(edition, "free" if item.mode == "war" else item.mode, surroundings)
     if item.mode == "war":
         budget -= len(_json(war_voice.context(item.war)).encode()) + len(war_voice.rules().encode())
     if item.mode == "free" and item.flags["weather"]:
-        budget = min(budget, _budget(edition, "weather"))
+        budget = min(budget, _budget(edition, "weather", surroundings))
     return _fit(_period_rows(runtime, room, item), budget, count_all=True,
                 allow_reply="one" in COMMANDS[item.mode].audiences)
 
@@ -257,8 +271,7 @@ async def prepare(runtime, item, edition):
     context = {}
     if item.flags["time"]:
         context.update(garden_time.snapshot(datetime.fromtimestamp(runtime.now(), MOSCOW)))
-    if item.flags["place"]:
-        context["place"] = edition.prompts[apples.PLACE_FILE].strip()
+    context.update(_surroundings(edition, item))
     if item.flags["weather"]:
         weather = await garden_weather.current()
         if weather:
@@ -364,7 +377,7 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
         if mask is None:
             # При правке можно сохранить тон. Для автоматического варианта нужна другая маска.
             exclude = None if item.edit else item.mask
-            chooser = edition.chooser("free" if mode == "war" else mode, exclude, dialogue=mode == "reaction")
+            chooser = edition.chooser("free" if mode == "war" else mode, exclude, dialogue=mode == "reaction", sources=data)
             if item.edit:
                 chooser["Выбор настроения"] = EDIT_CHOICE
                 if item.mask:
@@ -377,12 +390,15 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
             mood = await call(apples.CHOOSE_TASK, chooser, 1.0, apples.choice_schema(edition, exclude))
             mask = mood["mask"]
         sections = (war_voice.sections(edition, mask) if mode == "war" else
-                    edition.sections(mode, disposition=mask, dialogue=mode == "reaction"))
+                    edition.sections(mode, disposition=mask, dialogue=mode == "reaction", sources=data))
         if item.edit:
             # Предыдущая маска нужна лишь для выбора. Эталоны и задание сочинить текст отвлекают от правки.
             data.pop("current_mask", None)
             temperature = 0.2
-            sections = {key: sections[key] for key in ("Личность Лизы", "Расположение духа")}
+            sections = {key: sections[key] for key in ("Личность Лизы", "Расположение духа", "Названия мест")
+                        if key in sections}
+            if mode in {"free", "weather"}:
+                sections["Дневник"] = "Пиши для себя. В желаниях нет встреч и телесной близости."
         else:
             temperature = 0.75 if mode == "war" else edition.temperature(mode, apples.MASK, 0.85)
             # Личный вопрос на «ты» заменён инструкцией конкретной беседы.

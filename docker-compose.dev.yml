@@ -30,7 +30,7 @@ services:
       GROUP_KEYS_PATH: /tmp/group-keys
     read_only: true
     tmpfs:
-      - /vault
+      - /vault:uid=10001,gid=10001,mode=0700
       - /tmp
     logging:
       driver: none
@@ -56,7 +56,7 @@ services:
     read_only: true
     tmpfs:
       - /tmp
-      - /vault
+      - /vault:uid=10001,gid=10001,mode=0700
     volumes:
       - web-drafts:/drafts
       - web-history:/history

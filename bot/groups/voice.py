@@ -14,7 +14,7 @@ PURPOSES = {
     "reply": "В беседе к тебе обратились. Повод для твоей мысли вслух — последнее сообщение в этой цепочке.",
     "burst": "После оживлённого разговора наступила пауза. Выскажи одно своё наблюдение о самом разговоре.",
     "random": "Беседа затихла. Выбери одну зацепившую тебя деталь из разговора за день и откликнись.",
-    "sunday": "Поделись самостоятельной короткой историей из своей жизни в Венеции.",
+    "sunday": "Поделись самостоятельной короткой историей из своей жизни.",
 }
 
 
@@ -64,7 +64,9 @@ def for_group(edition):
         # владельца совместимы с обеими редакциями, подмена их базовыми теряла правки.
         base = apples.baseline()
         prompts = {**base.prompts, **{path: edition.prompts[path] for path in apples.GROUP_FILES}}
-        return base.model_copy(update={"prompts": prompts})
+        for path in apples.FILES.values():
+            prompts[path] = edition.prompts[path]
+        return base.model_copy(update={"prompts": prompts, "context_defaults": edition.context_defaults})
     return edition
 
 
@@ -79,21 +81,26 @@ async def generate(store, room, job, now, valid, *, virtual=False):
     data = {}
     mode = "reaction"
     if not dialogue:
-        data = garden_time.snapshot(datetime.fromtimestamp(now, MOSCOW))
-        data["place"] = edition.prompts[apples.PLACE_FILE].strip()
+        # База дневника не даёт группе доступ к памяти, цитатам или истории.
+        sources = edition.defaults("free")
+        if "time" in sources:
+            data = garden_time.snapshot(datetime.fromtimestamp(now, MOSCOW))
+        data.update(edition.surroundings(sources))
         # Для перемотанного дня текущая сводка Open-Meteo была бы ложной.
-        weather = None if virtual else await garden_weather.current()
+        weather = None if virtual or "weather" not in sources else await garden_weather.current()
         if weather:
             data["weather"] = {k: weather[k] for k in apples.WEATHER_FIELDS}
         mode = "weather" if weather else "free"
+    else:
+        data.update(edition.surroundings(edition.defaults(mode)))
     purpose = PURPOSES[kind]
-    chooser = edition.chooser(mode, dialogue=dialogue)
+    chooser = edition.chooser(mode, dialogue=dialogue, sources=data)
     chooser["Ситуация"] = purpose
     if dialogue:
         chooser["Авторы"] = authors.RULE
 
     def sections(mask):
-        parts = edition.sections(mode, disposition=mask, dialogue=dialogue)
+        parts = edition.sections(mode, disposition=mask, dialogue=dialogue, sources=data)
         if dialogue:
             parts["Авторы"] = authors.RULE
             parts["Формат ответа"] = (
@@ -112,7 +119,7 @@ async def generate(store, room, job, now, valid, *, virtual=False):
         # Маску ещё не выбрали. Один и тот же фрагмент должен поместиться с любой из 15.
         sizes = [len("\n\n".join(sections(k).values()).encode()) for k in edition.choices()]
         sizes.append(len("\n\n".join(chooser.values()).encode()))
-        data["history"] = history(store, room, job, config.GROUP_CONTEXT_BYTES - max(sizes) - 8192)
+        data["history"] = history(store, room, job, config.GROUP_CONTEXT_BYTES - max(sizes) - len(_json(data).encode()) - 8192)
         if not data["history"]:
             return None
 

@@ -36,7 +36,7 @@ QUESTION = {"mood": "интерес", "text": "А как зовут твоего
 # Прежние варианты доступны как сочетания флажков. Старые callback при этом недействительны.
 PRESETS = {
     "liza:none": (), "liza:weather": ("weather",), "liza:time": ("time",), "liza:place": ("place",),
-    "liza:weather_time": ("weather", "time"), "liza:all": ("weather", "time", "place"),
+    "liza:weather_time": ("weather", "time"), "liza:all": ("weather", "time", "place", "circumstances", "dreams"),
 }
 DIARY_MODES = ("reaction", "free", "weather")
 POEM = {"mood": "озорство", "text": "  ┌───┐\n  │ я │\n  └───┘\n\n      с̶т̶ы̶д̶н̶о̶ <>& 🍎"}
@@ -99,8 +99,9 @@ def test_reference_corpus_is_complete_in_every_mode_and_legacy_drafts():
         assert "нет встреч, взаимодействия с людьми и телесной близости" in sections["Задача"]
         assert "чтобы на мне кто-нибудь уснул" not in prompt and "трёх строк" not in prompt
         assert "Пиши, пока обида ещё свежа." not in prompt
-        assert "видишь издали" in sections["Личность Лизы"]
-        assert "ни одна оброненная вещь до тебя не докатится" in sections["Личность Лизы"]
+        assert "видишь их издали" in sections["Обстоятельства жизни"]
+        assert "ни одна оброненная вещь до тебя не докатится" in sections["Обстоятельства жизни"]
+        assert "издали" not in sections["Личность Лизы"]
         assert "## Будничность\n" in sections["Расположение духа"]
         assert "direct" not in prompt and '"form"' not in prompt
         for detail in (
@@ -235,7 +236,7 @@ def test_mood_prompts_and_anchors():
         "Прихоть", "Искушение", "Озорство", "Тоска", "Счастье", "Зависть", "Жажда", "Вера",
         "Будничность", "Услада", "Щедрость", "Наваждение", "Злорадство", "Трепет", "Сумятица",
     ]
-    assert sum(map(len, edition.mood_tags.values())) == 102
+    assert sum(map(len, edition.mood_tags.values())) == 101
     assert len(set(edition.prompts[path] for path in apples.MOOD_FILES.values())) == 15
     assert {k: apples.MOODS[k][2] for k in list(apples.MOODS)[9:]} == {
         "holiday": (20, 23, 28, 60, 61, 64, 104, 105),
@@ -543,7 +544,7 @@ async def test_house_snapshot_keeps_nine_choices_and_its_speech(tmp_path, stub_c
         assert model.await_count == 3
         drafts.commit(apples.baseline().model_dump(), "Письма")
         assert len(drafts.view()["dispositions"]) == 15
-        assert drafts.snapshot(2).edition.model_dump() == data
+        assert drafts.snapshot(2).edition.model_dump() == house.model_dump()
         assert [v["id"] for v in drafts.prompt_history(apples.MOOD_FILES["shade"])] == [1]
     finally:
         drafts.db.close()
@@ -1007,7 +1008,7 @@ async def test_poem_preserves_layout_and_offers_context_without_manual_mood(tg, 
     await tg.feed(tg.button("write"), tap=1000 + len(tg.calls))
     assert [call.args[0] for call in model.await_args_list] == ["lisa_choose", "lisa_poem", "lisa_poem"]
     for call in model.await_args_list:
-        assert set(json.loads(call.args[1][1]["content"])) == {"time", "day_part"}
+        assert set(json.loads(call.args[1][1]["content"])) == {"time", "day_part", "circumstances"}
     sent = tg.calls[-1]
     assert sent.text == POEM["text"] and sent.parse_mode is None
     entity, = sent.entities
@@ -1172,8 +1173,9 @@ async def test_owner_dialogue_stale_buttons_and_history(tg, stub_completion, wea
     await tg.feed("Вторая")
     first = tg.bot.session.await_args_list[before].args[1]
     assert isinstance(first, SendMessage) and first.disable_notification is True
-    assert steps == [("lisa_dialogue", {"message": "Первая", "day_part": "утро", "time": {"hour": 7}}),
-                     ("lisa_dialogue", {"message": "Вторая", "day_part": "утро", "time": {"hour": 7}, "history": [
+    circumstances = apples._source(apples.FILES["circumstances"]).strip()
+    assert steps == [("lisa_dialogue", {"message": "Первая", "circumstances": circumstances, "day_part": "утро", "time": {"hour": 7}}),
+                     ("lisa_dialogue", {"message": "Вторая", "circumstances": circumstances, "day_part": "утро", "time": {"hour": 7}, "history": [
                          {"role": "user", "text": "Первая"}, {"role": "assistant", "text": REACTION["text"]},
                      ]})]
     assert len([e for e in session_log.iter_events() if e["role"] == "user"]) == 2
@@ -1278,7 +1280,7 @@ async def test_manual_variant_skips_choice_and_preserves_input(tg, stub_completi
 @pytest.mark.parametrize("choice,fields", [
     ("liza:none", set()), ("liza:weather", {"weather"}), ("liza:time", {"day_part", "time"}),
     ("liza:place", {"place"}), ("liza:weather_time", {"weather", "day_part", "time"}),
-    ("liza:all", {"weather", "day_part", "time", "place"}),
+    ("liza:all", {"weather", "day_part", "time", "place", "circumstances", "dreams"}),
 ])
 async def test_liza_contexts(tg, stub_completion, weather_http, choice, fields):
     model = AsyncMock(side_effect=[CHOSEN, ENTRY])
@@ -1288,7 +1290,8 @@ async def test_liza_contexts(tg, stub_completion, weather_http, choice, fields):
     rows = menu.reply_markup.inline_keyboard
     assert rows[-1][0].url == "https://open-meteo.com/" and rows[-1][1].text == "CC BY 4.0"
     assert [[b.text for b in row] for row in rows[:-1]] == [
-        ["○ История", "○ Память"], ["✓ Погода", "✓ Время", "✓ Место"], ["Написать"]]
+        ["○ История · студия", "○ Память · студия"], ["✓ Погода · студия", "✓ Время · студия"],
+        ["✓ Место · студия"], ["✓ Обстоятельства жизни · студия"], ["✓ Обители мечтаний · студия"], ["Написать"]]
     mid = 1000 + len(tg.calls)
     await tg.feed(choice, tap=mid, uid=tg.uid + 1)
     await tg.feed("liza:unknown", tap=mid)
@@ -1302,20 +1305,20 @@ async def test_liza_contexts(tg, stub_completion, weather_http, choice, fields):
     assert first == second == session_log.iter_events()[-1]["metadata"]["context"]
     assert set(first) == fields
     if "weather" in fields:
-        assert weather_http.get.call_args.kwargs["params"]["latitude"] == "45.44"
+        assert weather_http.get.call_args.kwargs["params"]["latitude"] == "48.86"
         assert set(first["weather"]) == {"temperature_c", "feels_like_c", "condition", "precipitation_mm", "wind_m_s"}
         assert first["weather"]["temperature_c"] == -2.4
     if "time" in fields:
         assert set(first["time"]) == {"season", "month", "day", "hour", "minute", "light"}
     if "place" in fields:
-        assert "Венеции" in first["place"]
-    assert "45.44" not in str(session_log.iter_events()) + str(model.await_args)
+        assert first["place"] == apples._source(apples.PLACE_FILE).strip()
+    assert "48.86" not in str(session_log.iter_events()) + str(model.await_args)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("choice,remaining", [
     ("liza:weather", set()), ("liza:weather_time", {"time", "day_part"}),
-    ("liza:all", {"time", "day_part", "place"}),
+    ("liza:all", {"time", "day_part", "place", "circumstances", "dreams"}),
 ])
 async def test_missing_weather_saves_actual_context(tg, stub_completion, weather_http, choice, remaining):
     weather_http.response.status = 503
@@ -1398,7 +1401,9 @@ async def test_recovery_before_choice_uses_part_from_raw(tg, stub_completion, mo
     await apple_telegram.restore_reaction(tg.bot)
     assert not session.get().pending_answer_event_id and model.await_count == 4
     for call in model.await_args_list:
-        assert json.loads(call.args[1][1]["content"]) == {"message": text, "day_part": "вечер", "time": {"hour": 20}}
+        assert json.loads(call.args[1][1]["content"]) == {
+            "message": text, "day_part": "вечер", "time": {"hour": 20},
+            "circumstances": apples._source(apples.FILES["circumstances"]).strip()}
 
 
 @pytest.mark.asyncio
@@ -1419,7 +1424,8 @@ async def test_pending_uses_only_original_message(tg, stub_completion, bad, monk
     assert not session.get().pending_answer_event_id
     assert model.await_count == 4
     assert model.await_args.args[0] == "lisa_dialogue"
-    assert json.loads(model.await_args.args[1][1]["content"]) == {"message": "Невеста", "day_part": "вечер", "time": {"hour": 20}}
+    assert json.loads(model.await_args.args[1][1]["content"]) == {"message": "Невеста", "day_part": "вечер", "time": {"hour": 20},
+        "circumstances": apples._source(apples.FILES["circumstances"]).strip()}
     assert tg.calls[-1].text == REACTION["text"]
 
 
@@ -1458,6 +1464,7 @@ async def test_edit_tags_preview_compare_publish_and_reload(tmp_path):
         assert (await (await client.get("/api/versions/1")).json())["edition"] == original
         assert (await (await client.get("/api/versions/2")).json())["edition"] == edited
         published = apples.load_project(tmp_path / "published" / "apples.json")
+        assert listing.pop("Контекст · Обстоятельства жизни") == published.prompts[apples.FILES["circumstances"]].strip()
         assert published.chooser("reaction", dialogue=True) == listing
 
 
@@ -1678,7 +1685,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert stale.status == 409
         assert (await client.put("/api/place", json={"latitude": 45, "longitude": 12})).status == 404
         assert apples.PLACE_FILE in settings["shared"]["/liza"]
-        assert apples.PLACE_FILE not in settings["shared"]["Разговор"]
+        assert apples.PLACE_FILE in settings["shared"]["Разговор"]
         assert "/telo" not in html and "/mylouvre" not in html and "leaflet" not in html
         update = {"revision": settings["revision"], "path": apples.PLACE_FILE, "text": "Моя любимая дверь."}
         settings = await (await client.put("/api/settings", json=update)).json()
@@ -1686,7 +1693,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         menu = await send(text="/liza")
         assert not menu["steps"]
         mid = menu["messages"][0]["id"]
-        assert len(menu["messages"][0]["buttons"]) == 6
+        assert len(menu["messages"][0]["buttons"]) == 8
         action = {"menu": mid, "value": apples.ANOTHER}
         assert (await client.post(url + "/messages", json=action)).status == 409
         action["value"] = menu["messages"][0]["buttons"][-1]["value"]
@@ -1695,14 +1702,14 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert len(entry["steps"]) == 2
         for step in entry["steps"]:
             data = json.loads(step["input"][0]["content"])
-            assert set(data) == {"weather", "time", "day_part", "place"}
+            assert set(data) == {"weather", "time", "day_part", "place", "dreams", "circumstances"}
             assert "latitude" not in str(step) and "Альбом" not in str(step)
             assert update["text"] in str(step)
         assert entry["steps"][-1]["result"] == ENTRY
         weather_http.response.status = 503
         fallback = await send(text="/liza")
         assert fallback["answerContext"]["states"]["weather"] == "недоступно"
-        assert set(fallback["context"]) == {"place", "time", "day_part"}
+        assert set(fallback["context"]) == {"place", "time", "day_part", "dreams", "circumstances"}
         completed = model.await_count
         monkeypatch.setattr(start_caption, "choice", min)
         welcome = await send(text="/start")
@@ -1718,7 +1725,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         output, = menu["messages"]
         ask = await send(menu=output["id"], value=output["buttons"][-1]["value"])
         assert [s["task"] for s in ask["steps"]][-2:] == ["lisa_choose", "question"]
-        assert ask["answerContext"]["sources"] == ["history", "memory", "time"]
+        assert ask["answerContext"]["sources"] == ["history", "memory", "time", "circumstances"]
         assert ask["steps"][-1]["sections"]["Вопрос Лизы"] == settings["prompts"][apples.QUESTION_FILE].strip()
         assert ask["messages"][0]["text"] == QUESTION["text"]
         assert len(ask["messages"][0]["buttons"]) == 17
@@ -1728,7 +1735,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         menu = await send(text="/poem")
         poem = await send(menu=menu["messages"][0]["id"], value=menu["messages"][0]["buttons"][-1]["value"])
         assert [s["task"] for s in poem["steps"]] == ["lisa_choose", "poem"]
-        assert set(json.loads(poem["steps"][-1]["input"][0]["content"])) == {"day_part", "time"}
+        assert set(json.loads(poem["steps"][-1]["input"][0]["content"])) == {"day_part", "time", "circumstances"}
         assert poem["steps"][-1]["sections"]["Визуальная поэзия"] == settings["prompts"][apples.POEM_FILE].strip()
         output, = poem["messages"]
         assert output["preformatted"] and output["text"] == POEM["text"]
@@ -1779,7 +1786,10 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         comparison, = job["variants"]
         assert comparison["status"] == "готово"
         for step in comparison["steps"]:
-            assert json.loads(step["input"][0]["content"]) == {"message": "Альбом", "day_part": "утро", "time": {"hour": 7}}
+            assert json.loads(step["input"][0]["content"]) == {
+                "message": "Альбом", "day_part": "утро", "time": {"hour": 7},
+                **apples.baseline().surroundings(["circumstances"]),
+            }
         monkeypatch.setattr("bot.devweb.server.now_ms", lambda: chat["lastAt"] + 31 * 86_400_000)
         assert not (await (await client.get("/api/catalog")).json())["chats"]
 
@@ -1890,10 +1900,11 @@ async def test_saved_context_explicit_redo_quotes_and_old_buttons(tg, stub_compl
     await tg.feed(old, tap=first)
     await tg.feed(tg.button("history"), tap=first)
     await tg.feed(tg.button("time"), tap=first)
+    await tg.feed(tg.button("circumstances"), tap=first)
     await tg.feed(tg.button("save"), tap=first)
     assert tg.button("redo") == "ctx:redo"
     assert len(inputs) == 2 and len(session_log.iter_events()) == 2
-    assert session.get().dialogue_input["sources"] == ["history", "memory", "time"]
+    assert session.get().dialogue_input["sources"] == ["history", "memory", "time", "circumstances"]
     session.restore_all(only_uid=tg.uid, restore_voice=False)
     await tg.feed("ctx:redo", tap=first)
     await tg.feed("ctx:redo", tap=first)
@@ -1938,7 +1949,7 @@ async def test_backlog_on_next_trigger_and_separate_commands(tg, stub_completion
     await tg.feed(action, tap=mid)
     await tg.feed(action, tap=mid)
     await tg.feed("/poem")
-    assert calls[-1][0] == "lisa_poem" and set(calls[-1][1]) == {"day_part", "time"}
+    assert calls[-1][0] == "lisa_poem" and set(calls[-1][1]) == {"day_part", "time", "circumstances"}
     await tg.feed("Шаг 6")
     assert len(calls) == 22 and len(calls[-1][1]["history"]) == 16
     mid = 1000 + len(tg.calls)
@@ -1981,9 +1992,9 @@ async def test_all_context_combinations(as_user, stub_completion, weather_http):
     record["future"] = True
     for mode, task in (("reaction", "lisa_dialogue"), ("poem", "lisa_poem"),
                        ("free", "lisa_entry"), ("question", "lisa_question")):
-        for flags in itertools.product([False, True], repeat=5):
+        for flags in itertools.product([False, True], repeat=len(apples.SOURCES)):
             sources = [k for k, enabled in zip(apples.SOURCES, flags) if enabled]
-            record.setdefault("sources", {})[mode] = sources
+            record.setdefault("source_overrides", {})[mode] = dict(zip(apples.SOURCES, flags))
             request_runtime.save_state(state)
             selected = answer_context.current(bot_id, mode)
             assert selected == sources
@@ -2000,7 +2011,7 @@ async def test_all_context_combinations(as_user, stub_completion, weather_http):
             await apples.generate(actual, context=data, text=current["text"] if request else "")
             payload = {**data, "message": current["text"]} if request else data
             assert requests[-2:] == [("lisa_choose", payload), (task, payload)]
-    assert len(requests) == 257 and weather_http.get.call_count == 64
+    assert len(requests) == 2 ** len(apples.SOURCES) * 8 + 1 and weather_http.get.call_count == 256
     assert request_runtime.bot_state(request_runtime.load_state(), bot_id)["future"]
 
 
@@ -2030,11 +2041,11 @@ async def test_question_owner_menu_retry_variants_and_memory(tg, stub_completion
     await tg.feed(write, tap=first)
     assert [task for task, _ in calls] == ["lisa_choose", "lisa_question", "lisa_question"]
     assert calls[0][1] == calls[1][1] == calls[2][1]
-    assert set(calls[0][1]) == {"time", "day_part"} and not weather_http.get.called
+    assert set(calls[0][1]) == {"time", "day_part", "circumstances"} and not weather_http.get.called
     sent = tg.calls[-1]
     assert sent.text == QUESTION["text"]
     assert sent.reply_markup == apple_telegram.variant_buttons("plain")
-    assert session.get().dialogue_input["sources"] == ["history", "memory", "time"]
+    assert session.get().dialogue_input["sources"] == ["history", "memory", "time", "circumstances"]
     mid = 1000 + len(tg.calls)
     await tg.feed("apples:mood:faith", tap=mid)
     variant = tg.calls[-1].text
@@ -2107,7 +2118,7 @@ async def test_question_saved_sources_redo_and_snapshot(tg, stub_completion, wea
     stub_completion(respond)
     await tg.feed("/ask")
     mid = 1000 + len(tg.calls)
-    for source in ("history", "memory", "time", "weather"):
+    for source in ("history", "memory", "time", "weather", "circumstances"):
         await tg.feed(tg.button(source), tap=mid)
     await tg.feed(tg.button("write"), tap=mid)
     assert set(calls[-1][1]) == {"weather"}
@@ -2184,4 +2195,5 @@ async def test_pending_question_survives_failed_variant_and_delayed_memory(tg, s
     await tg.feed("Давай о другом.")
     assert calls[-3] == ("lisa_memory", [{"turn": 0, "user": "У меня нет кота.",
                                          "question": QUESTION["text"], "assistant": REACTION["text"]}])
-    assert calls[-1][1] == {"message": "Давай о другом."}
+    assert calls[-1][1] == {"message": "Давай о другом.",
+                             "circumstances": apples._source(apples.FILES["circumstances"]).strip()}
