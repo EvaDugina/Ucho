@@ -1,12 +1,16 @@
 """Один журнал на принятое /waiting. Новый вызов не затирает предыдущий."""
 
 import json
+from uuid import uuid4
 
 from .. import request_runtime, session_log, userctx
 from ..atomic import atomic_write_json, sync_directory
 from ..errors import LLMError
 from ..services import dialogue_pause, waiting_messages
 from .ledger import safe, track
+
+# В одном процессе на путь приходится одна выполняемая попытка.
+_running = set()
 
 
 def valid(actor, item):
@@ -57,6 +61,8 @@ async def review(actor):
     if dialogue_pause.paused(ui.bot.id, ui.owner):
         return
     for path, item in pending_items(ui.bot.id, ui.owner):
+        if path in _running:
+            continue
         if not valid(actor, item):
             close(path)
             continue
@@ -75,9 +81,13 @@ async def review(actor):
 
 
 async def choose(actor, path, item, retry):
-    if not path.exists() or not valid(actor, item) or json.loads(path.read_text("utf-8")) != item:
+    if (path in _running or not path.is_file() or path.is_symlink() or not valid(actor, item)
+            or json.loads(path.read_text("utf-8")) != item):
         return
     if retry:
+        # Все экраны прежней попытки теряют силу до первого await.
+        item = dict(item, step="accepted", attempt=uuid4().hex)
+        atomic_write_json(path, item)
         await run(actor, path, item)
     else:
         close(path)
@@ -129,4 +139,14 @@ async def run(actor, path, item, text="/waiting"):
         )
         close(path)
 
-    await request_runtime.after_admission(generate)
+    async def guarded():
+        if (path in _running or not path.is_file() or path.is_symlink()
+                or json.loads(path.read_text("utf-8")) != item):
+            return
+        _running.add(path)
+        try:
+            await generate()
+        finally:
+            _running.discard(path)
+
+    await request_runtime.after_admission(guarded)

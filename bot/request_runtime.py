@@ -171,7 +171,9 @@ async def _execute(request: Request, work: Callable[[], Awaitable], gate: asynci
     except Exception:
         status = "failed"
         log.exception("manual request failed uid=%s", request.uid)
-        if not request.superseded:
+        # Сбой закрытия очереди после записи полного ответа требует сверки
+        # на диске. Сообщать человеку, что ответа нет, уже нельзя.
+        if not request.superseded and request.recorded != request.id:
             with suppress(Exception):
                 await finish_waiting()
                 check()

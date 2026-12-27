@@ -1,9 +1,11 @@
 """Маршрут до личного AccessMiddleware. Действия группы не становятся личными ходами."""
 from __future__ import annotations
 
+import logging
 import re
 
 from aiogram import F, Router
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
 
 from .. import config
@@ -124,10 +126,15 @@ async def _participate(runtime, room, uid, action, nonce, mid, update_id):
     if action == "revoke" and key in room.grants:
         runtime.interrupt(room)
         runtime.store.revoke(room, uid)
-        if current:
-            await _panel(runtime, room, uid, view="revoked")
-        else:
-            await _notice(runtime, room, uid, lines.REVOKED)
+        try:
+            if current:
+                await _panel(runtime, room, uid, view="revoked")
+            else:
+                await _notice(runtime, room, uid, lines.REVOKED)
+        except (TelegramAPIError, TimeoutError) as exc:
+            # Отзыв уже сохранён. Ошибка подтверждения не должна прервать
+            # приём следующего чата или отменить сам отзыв.
+            logging.getLogger(__name__).warning("revoke receipt unavailable: %s", type(exc).__name__)
         return True
     if not current:
         return False
@@ -181,6 +188,17 @@ async def callback(runtime, query, update_id=0):
                 return False
             return await _owner(runtime, room, action, nonce, msg.message_id)
         return await _participate(runtime, room, uid, action, nonce, msg.message_id, update_id)
+
+
+def is_revocation(query):
+    # Только маршрутизация. Участник, приглашение, nonce и экран проверяются в callback.
+    parts = (query.data or "").split(":")
+    return len(parts) == 4 and parts[0] == "grp" and parts[-1] == "revoke"
+
+
+def mine(text):
+    match = LINK.fullmatch(text or "")
+    return bool(match and match.group(1) == "mine")
 
 
 def _direct(runtime, room, message):
@@ -296,7 +314,7 @@ def make_router(runtime):
         uid = message.chat.id
         if not message.from_user or message.from_user.id != uid or message.from_user.is_bot:
             return
-        room = runtime.room_for(LINK.fullmatch(message.text).group(1))
+        room = None if mine(message.text) else runtime.room_for(LINK.fullmatch(message.text).group(1))
         # У старых снимков нет соответствия между устаревшей ссылкой и группой.
         # По такой ссылке и по /start g_mine доступны только собственные отзывы.
         candidates = [room] if room else [r for r in runtime.rooms.values() if str(uid) in r.grants]

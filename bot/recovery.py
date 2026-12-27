@@ -239,6 +239,7 @@ async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher, *, allowed_u
     """Принять накопленные updates без ожидания генерации каждого старого ответа."""
     from uuid import uuid4
 
+    from .groups.router import is_revocation
     from .intake import DurableDispatcher
     from .owner.ledger import office
     from .services import returns
@@ -268,7 +269,7 @@ async def process_offline_backlog(bot: Bot, dispatcher: Dispatcher, *, allowed_u
             for update in updates:
                 dispatch = True
                 if active and (query := update.callback_query):
-                    dispatch = (query.data or "").startswith("grp:") and query.data.endswith(":revoke")
+                    dispatch = is_revocation(query)
                 if active and (msg := update.message) and msg.chat.type == "private":
                     dispatch = not returns.collect(bot, msg.as_(bot))
                 if dispatch:

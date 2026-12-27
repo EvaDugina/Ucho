@@ -170,15 +170,18 @@ class Admin(Dashboard):
         await self.ui.listing("Требуют решения" if entries else "Ожидающих решений нет.", entries,
                               footer=[("Назад", self.home)])
 
-    async def review_dialogue(self, uid, confirmed=False):
+    async def review_dialogue(self, uid, expected=None):
         self.require_owner()
-        if not confirmed:
+        if expected is None:
+            incident = dialogue_pause.incident_id(self.ui.bot.id, uid)
+            if not incident:
+                return await self.ui.post("Этот инцидент уже закрыт.")
             return await self.ui.post(
                 f"Диалог {uid}. Сначала восстанови журнал и состояние, сверь права и спорные отправки. "
                 "После проверки сохранённые сообщения будут разобраны как за время простоя.",
-                ("Данные сверены · продолжить", self.review_dialogue, uid, True), ("Назад", self.queue))
+                ("Данные сверены · продолжить", self.review_dialogue, uid, incident), ("Назад", self.queue))
         try:
-            ok = await dialogue_pause.reopen(self.ui.bot, uid)
+            ok = await dialogue_pause.reopen(self.ui.bot, uid, expected=expected)
         except (*dialogue_pause.STATE_ERRORS, sqlite3.Error):
             ok = False
         await self.ui.post("Диалог возобновлён." if ok else "Не удалось подтвердить готовность диалога.")

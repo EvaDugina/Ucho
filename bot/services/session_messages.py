@@ -145,6 +145,8 @@ async def send_question(
         if current is not None and delivered:
             complete = len(delivered) == len(parts)
             delivered_text = text if complete else "".join(parts[:len(delivered)])
+            if letter:
+                details["delivery_request"] = letter["request"]
             if not complete:
                 details.pop("voice", None)
                 details.pop("exhibit", None)

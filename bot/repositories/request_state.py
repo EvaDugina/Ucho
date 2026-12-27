@@ -31,6 +31,12 @@ def load_state() -> dict:
             raise ValueError("invalid request index flag")
         if not isinstance(record.get("returns", []), list):
             raise ValueError("invalid return queue")
+        notices = record.get("return_notices", {})
+        if not isinstance(notices, dict) or any(
+            not key.isalnum() or type(due) not in (int, float) or not 0 < due < 10**12
+            for key, due in notices.items()
+        ):
+            raise ValueError("invalid return notice")
         delayed = record.get("delayed_commands", [])
         if not isinstance(delayed, list) or not all(
             isinstance(item, str) and item.startswith("message:") for item in delayed
@@ -50,6 +56,8 @@ def load_state() -> dict:
                     or not isinstance(batch.get("messages"), list)
                     or not all(isinstance(k, str) for k in batch["messages"])):
                 raise ValueError("invalid backlog")
+            if "writing" in batch and (type(batch["writing"]) is not int or batch["writing"] <= 0):
+                raise ValueError("invalid pending append")
             if "retry_at" in batch and (type(batch["retry_at"]) not in (float, int)
                                         or not 0 < batch["retry_at"] < 10**12
                                         or not math.isfinite(batch["retry_at"])):
@@ -81,19 +89,33 @@ def validate_delivery(latest, bot_id):
     if (not isinstance(item, dict) or str(item.get("bot")) != bot_id
             or item.get("uid") != userctx.current_uid() or item.get("version") != 1
             or not isinstance(item.get("request"), str) or item["request"] != latest.get("id")
-            or not isinstance(item.get("session"), str) or not item["session"]
+            or not isinstance(item.get("session"), str) or not session_log.SESSION_ID_RE.fullmatch(item["session"])
             or not {"q_num", "kind", "reply"} <= item.keys()
             or type(item.get("recorded", False)) is not bool
-            or not isinstance(item.get("metadata"), dict) or not item["metadata"].get("mode")
+            or not isinstance(item.get("metadata"), dict)
+            or item["metadata"].get("mode") not in ("reaction", *command_catalog.MODES)
+            or not isinstance(item["kind"], str) or not item["kind"]
             or not isinstance(item.get("parts"), list) or not item["parts"]
             or not all(isinstance(p, str) for p in item["parts"])
-            or not isinstance(item.get("ids"), list) or not all(type(i) is int for i in item["ids"])
+            or not isinstance(item.get("ids"), list) or not all(type(i) is int and i > 0 for i in item["ids"])
             or len(set(item["ids"])) != len(item["ids"])
-            or item.get("index") != len(item["ids"]) or len(item["ids"]) > len(item["parts"])
+            or type(item.get("index")) is not int or item["index"] != len(item["ids"])
+            or len(item["ids"]) > len(item["parts"])
             or item.get("status") not in ("sending", "unknown", "sent", "resend_requested", "ask_again",
                                          "resending", "resend_unknown", "confirmed_by_user", "declined")
             or (item["status"] == "sent") != (len(item["parts"]) == len(item["ids"]))):
         raise ValueError("invalid delivery journal")
+    meta = item["metadata"]
+    source = meta.get("answer_to")
+    if meta["mode"] == "reaction":
+        if item["kind"] != "reaction" or not isinstance(source, str) or not source:
+            raise ValueError("invalid reaction source")
+    elif source is not None or item["kind"] != ("question" if meta["mode"] == "question" else "miniature"):
+        raise ValueError("invalid command delivery")
+    for key in ("prompt", "reply", "decision"):
+        value = item.get(key)
+        if value is not None and (type(value) is not int or value <= 0):
+            raise ValueError("invalid message reference")
 
 
 def bot_state(state: dict, bot_id: int) -> dict:
@@ -138,6 +160,10 @@ def interrupted_event(key):
     prefix, _, mid = key.partition(":")
     if prefix != "message" or not mid.isdecimal():
         return None
-    return next((e for e in reversed(session_log.iter_events(strict=True))
-                 if e.get("role") == "user" and e.get("telegram_message_id") == int(mid)
-                 and e.get("telegram_bot_id") == telegram_ids.current_bot_id()), None)
+    # Не применяем строгую проверку к несвязанным старым сессиям.
+    matches = [e for e in session_log.iter_events()
+               if e.get("role") == "user" and e.get("telegram_message_id") == int(mid)
+               and e.get("telegram_bot_id") == telegram_ids.current_bot_id()]
+    if len(matches) > 1:
+        raise ValueError("ambiguous interrupted request")
+    return matches[0] if matches else None

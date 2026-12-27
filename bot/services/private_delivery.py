@@ -53,34 +53,104 @@ def confirm(letter, mid):
     letter["index"] = len(letter["ids"])
     if letter["index"] == len(letter["parts"]):
         letter["status"] = "sent"
-    save(letter)
+    try:
+        stored = save(letter)
+    except OSError:
+        # replace мог пройти до ошибки fsync каталога. Повторяем только запись
+        # журнала и только для той же попытки, никогда не вызываем sendMessage.
+        disk = current(letter["bot"])
+        if not disk or disk["request"] != letter["request"] or disk["session"] != letter["session"]:
+            raise
+        stored = disk == letter or (disk["ids"] == letter["ids"][:-1] and save(letter))
+    if not stored:
+        raise ValueError("delivery changed during confirmation")
 
 
-def reconcile(bot_id, latest):
-    """Подтверждённый ответ можно дописать в журнал без повторной отправки."""
-    letter = latest.get("delivery")
-    if not letter or letter["status"] != "sent" or letter.get("recorded"):
-        return
+def _record_prefix(letter):
     ids = letter["ids"]
-    if (not ids or len(ids) != len(letter["parts"]) or letter["bot"] != bot_id
-            or letter["uid"] != userctx.current_uid() or latest["id"] != letter["request"]):
-        raise ValueError("invalid confirmed delivery")
+    metadata = dict(letter["metadata"], delivery_request=letter["request"])
+    if len(ids) < len(letter["parts"]):
+        metadata["partial"] = True
+    session_log.append_required(
+        session_id=letter["session"], role="assistant", kind=letter["kind"],
+        text="".join(letter["parts"][:len(ids)]), message_ids=ids, message_id=ids[0],
+        q_num=letter["q_num"], reply_to_message_id=letter["reply"], metadata=metadata,
+    )
+
+
+def confirmed_prefix(letter, events=None):
+    """Сопоставляем префиксы, а не складываем частичную и полную строки."""
     sid = letter["session"]
-    text = "".join(letter["parts"])
-    for row in session_log.iter_events(strict=True, sessions={sid}):
-        if (row["session_id"] != sid or row.get("telegram_bot_id") != bot_id
-                or row["role"] != "assistant" or row["metadata"].get("partial")):
+    parts = letter["parts"]
+    known = letter["ids"]
+    complete = False
+    source = letter["metadata"].get("answer_to")
+    sessions = {sid}
+    if source:
+        sessions.add(source.rsplit(":", 1)[0])
+    if events is None:
+        events = session_log.iter_events(strict=True, sessions=sessions)
+    if source:
+        originals = [e for e in events if e["event_id"] == source]
+        if (len(originals) != 1 or originals[0]["role"] != "user"
+                or originals[0].get("telegram_bot_id") != letter["bot"]
+                or originals[0]["session_id"] != source.rsplit(":", 1)[0]
+                or (letter["reply"] is not None and originals[0].get("telegram_message_id") != letter["reply"])):
+            raise ValueError("invalid delivery source")
+    for row in events:
+        if row["session_id"] not in sessions and not row["event_id"].startswith(sid + ":"):
             continue
-        if row.get("telegram_message_ids", [row.get("telegram_message_id")]) == ids:
-            if row["text"] != text:
-                raise ValueError("conflicting delivery")
-            break
-    else:
-        session_log.append_required(session_id=sid, role="assistant", kind=letter["kind"],
-                                    text=text, message_ids=ids, message_id=ids[0], q_num=letter["q_num"],
-                                    reply_to_message_id=letter["reply"], metadata=letter["metadata"])
-    letter["recorded"] = True
-    save(letter)
+        meta = row["metadata"]
+        ids = row.get("telegram_message_ids", [row.get("telegram_message_id")])
+        request = meta.get("delivery_request")
+        if row["session_id"] != sid or row.get("telegram_bot_id") != letter["bot"] or row["role"] != "assistant":
+            if request == letter["request"]:
+                raise ValueError("invalid delivery address")
+            continue
+        matches = (row["kind"] == letter["kind"] and row.get("q_num") == letter["q_num"]
+                   and row.get("reply_to_message_id") == letter["reply"]
+                   and all(meta.get(k) == letter["metadata"].get(k) for k in ("mode", "answer_to", "variant_of")))
+        # Старые события без ключа запроса узнаём по ID или исходному ходу.
+        if request != letter["request"] and not set(known).intersection(ids):
+            if request or not matches or not source or meta.get("variant_of"):
+                continue
+        count = len(ids)
+        prefix = min(count, len(known))
+        if (not matches or (request and request != letter["request"])
+                or not 0 < count <= len(parts) or not all(type(mid) is int and mid > 0 for mid in ids)
+                or len(set(ids)) != count or ids[:prefix] != known[:prefix]
+                or ids[0] != row.get("telegram_message_id")
+                or row["text"] != "".join(parts[:count])
+                or bool(meta.get("partial")) != (count < len(parts))):
+            raise ValueError("conflicting delivery")
+        if count > len(known):
+            known = ids
+        if count == len(parts):
+            if complete:
+                raise ValueError("duplicate delivery")
+            complete = True
+    return known, complete
+
+
+def reconcile(bot_id, latest, *, verify=False):
+    """Восстанавливаем обе стороны записи только по подтверждённым Telegram ID."""
+    letter = latest.get("delivery")
+    if not letter or (letter["status"] == "sent" and letter.get("recorded") and not verify):
+        return
+    if (letter["bot"] != bot_id or letter["uid"] != userctx.current_uid()
+            or latest["id"] != letter["request"]):
+        raise ValueError("invalid confirmed delivery")
+    ids, complete = confirmed_prefix(letter)
+    changed = ids != letter["ids"]
+    if changed:
+        letter.update(ids=ids, index=len(ids))
+    if len(ids) == len(letter["parts"]):
+        if not complete:
+            _record_prefix(letter)
+        letter.update(status="sent", recorded=True)
+        changed = True
+    if changed:
+        save(letter)
 
 
 def permitted(bot, letter):
@@ -100,9 +170,12 @@ async def clarify(bot):
     letter = latest.get("delivery")
     if not letter:
         return
+    # Своя незавершённая серия может ещё стоять в голове очереди. Любой
+    # другой принятый текст уже заменил запрос, в том числе до первого вопроса.
+    pending = [record.get("backlog", {}), *record.get("returns", [])]
+    if any(b.get("messages") and b["sid"] != letter["session"] for b in pending):
+        return
     if letter["status"] == "resend_requested":
-        if record.get("backlog", {}).get("messages") or any(b["messages"] for b in record.get("returns", [])):
-            return
         await fulfill(bot, letter)
         return
     if letter["status"] not in {"sending", "resending", "resend_unknown", "ask_again"}:
@@ -183,17 +256,23 @@ async def respond(message):
 async def resend(bot, letter):
     from .session_messages import pre_entity
 
-    try:
-        for part in letter["parts"][letter["index"]:]:
-            if not permitted(bot, letter):
-                return
+    for part in letter["parts"][letter["index"]:]:
+        if not permitted(bot, letter):
+            return
+        try:
             if letter["metadata"]["mode"] == "poem":
                 sent = await bot.send_message(letter["uid"], part, entities=[pre_entity(part)])
             else:
                 sent = await bot.send_message(letter["uid"], safe_chat_html(part), parse_mode="HTML")
+        except (Exception, asyncio.CancelledError):
+            letter["status"] = "resend_unknown"
+            save(letter)
+            raise
+        try:
             confirm(letter, sent.message_id)
-    except (Exception, asyncio.CancelledError):
-        letter["status"] = "resend_unknown"
-        save(letter)
-        raise
-    reconcile(bot.id, journal.bot_state(journal.load_state(),bot.id)["latest"])
+        except OSError:
+            # Сеть уже подтвердила часть. Сохраняем подтверждение в raw даже
+            # при повторном отказе хранилища журнала запросов.
+            _record_prefix(letter)
+            raise
+    reconcile(bot.id, journal.bot_state(journal.load_state(), bot.id)["latest"])

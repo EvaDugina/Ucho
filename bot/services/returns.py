@@ -4,7 +4,8 @@ import logging
 import time
 from uuid import uuid4
 
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
+from aiogram.types import Message
 
 from .. import ratelimit, session, session_log, userctx, users, vault
 from .. import request_runtime as requests
@@ -69,48 +70,109 @@ def collect(bot, message, *, reviewed=False, live=False):
                 return True
             if not reviewed and service and service.book.epoch and not users.is_allowed(uid):
                 return False  # ручное отсутствие имеет собственную очередь
-        # Старый формат мог сохранить активную серию прямо в backlog.
-        pending = record.get("backlog")
-        latest = record["latest"]
-        if pending and (latest.get("session_id") == pending["sid"]
-                        or latest.get("delivery", {}).get("session") == pending["sid"]):
-            seal(record)
-        batch = record.setdefault("backlog", {"sid": uuid4().hex, "messages": []})
-        if live:
-            batch["live"] = True
-        if not text.startswith("/"):
-            sid = batch["sid"]
-            # ID сессии известен до append, даже при обрыве между записью и seen.
-            if batch.get("writing") != mid:
-                batch["writing"] = mid
-                journal.save_state(state)
-                event = None
-            else:
-                event = next((e for e in session_log.session_events(sid)
-                              if e["telegram_message_id"] == mid), None)
-            if not event and record["latest"].get("id") == identity:
-                event = journal.interrupted_event(identity)
-            if not event:
-                quote = answer_context.quote(message) if parent else None
-                if quote and quote["text"].lstrip().startswith("/"):
-                    quote = None
-                metadata = {"dialogue": True, "reply": quote, "offline": not live}
-                if parent or not batch["messages"]:
-                    answer_context.attach_question(message, metadata)
-                event = session_log.append_required(
-                    session_id=sid, role="user", kind="note", text=text, message_id=mid,
-                    at=message.date, metadata=metadata,
-                    reply_to_message_id=parent.message_id if parent else None,
-                )
-            batch.pop("writing", None)
-            batch["messages"].append(event["event_id"])
-            if service:
-                safe(service.book.private, uid, mid, "message", at=message.date.timestamp())
-        if live:
-            seal(record)
-        record["seen"].append(identity)
-        journal.save_state(state)
+        _enqueue(bot, message, text, state, live=live)
     return True
+
+
+def accept_war(bot, uid, key):
+    """Переносим только конкретный сохранённый материал по принятому решению."""
+    saved = pending_input(bot.id, uid)
+    if (not saved or saved["step"] != "dialogue" or saved["key"] != key
+            or uid != userctx.current_uid() or dialogue_pause.paused(bot.id, uid)):
+        raise ValueError("invalid dialogue handoff")
+    message = Message.model_validate(saved["material"]["message"], context={"bot": bot})
+    text, truncated = safe_user_text(message.text or "")
+    if (message.message_id != saved["origin"] or not is_private_user_chat(message, uid)
+            or not message.from_user or message.from_user.id != uid or message.from_user.is_bot
+            or not text or truncated or text.startswith("/")):
+        raise ValueError("invalid dialogue material")
+    state = journal.load_state()
+    record = journal.bot_state(state, bot.id)
+    if not journal._seen(record, bot.id, f"message:{message.message_id}"):
+        _enqueue(bot, message, text, state, live=True)
+
+
+def _recover_writing(record, bot_id):
+    """Восстанавливаем запись даже без повторной выдачи исходного update."""
+    batch = record.get("backlog")
+    if not batch or "writing" not in batch:
+        return
+    mid = batch.pop("writing")
+    sid = batch["sid"]
+    identity = f"message:{mid}"
+    rows = [row for row in session_log.iter_events(strict=True, sessions={sid})
+            if row["session_id"] == sid and row.get("telegram_bot_id") == bot_id
+            and row["role"] == "user" and row.get("telegram_message_id") == mid]
+    if len(rows) > 1:
+        raise ValueError("ambiguous pending append")
+    event = rows[0] if rows else None
+    if not event and record["latest"].get("id") == identity:
+        event = journal.interrupted_event(identity)
+    if event:
+        if event["event_id"] not in batch["messages"]:
+            batch["messages"].append(event["event_id"])
+        if not journal._seen(record, bot_id, identity):
+            record["seen"].append(identity)
+    elif not batch["messages"] and not batch.get("commands"):
+        # Оборвались до append. Пустая заготовка не означает команду за простой.
+        record.pop("backlog")
+        return
+    if batch.get("live"):
+        seal(record)
+
+
+def _enqueue(bot, message, text, state, *, live):
+    uid, mid = message.chat.id, message.message_id
+    service = office(bot)
+    parent = message.reply_to_message
+    identity = f"message:{mid}"
+    record = journal.bot_state(state, bot.id)
+    if "writing" in record.get("backlog", {}):
+        _recover_writing(record, bot.id)
+        if journal._seen(record, bot.id, identity):
+            journal.save_state(state)
+            return
+    if live and record.get("backlog"):
+        seal(record)
+    # Старый формат мог сохранить активную серию прямо в backlog.
+    pending = record.get("backlog")
+    latest = record["latest"]
+    if pending and (latest.get("session_id") == pending["sid"]
+                    or latest.get("delivery", {}).get("session") == pending["sid"]):
+        seal(record)
+    batch = record.setdefault("backlog", {"sid": uuid4().hex, "messages": []})
+    if live:
+        batch["live"] = True
+    if text.startswith("/"):
+        batch["commands"] = True
+    if not text.startswith("/"):
+        sid = batch["sid"]
+        # ID сессии известен до append, даже при обрыве между записью и seen.
+        batch["writing"] = mid
+        journal.save_state(state)
+        event = None
+        if record["latest"].get("id") == identity:
+            event = journal.interrupted_event(identity)
+        if not event:
+            quote = answer_context.quote(message) if parent else None
+            if quote and quote["text"].lstrip().startswith("/"):
+                quote = None
+            metadata = {"dialogue": True, "reply": quote, "offline": not live}
+            if parent or not batch["messages"]:
+                answer_context.attach_question(message, metadata)
+            event = session_log.append_required(
+                session_id=sid, role="user", kind="note", text=text, message_id=mid,
+                at=message.date, metadata=metadata,
+                reply_to_message_id=parent.message_id if parent else None,
+            )
+        batch.pop("writing", None)
+        batch["messages"].append(event["event_id"])
+        if service:
+            safe(service.book.private, uid, mid, "message", at=message.date.timestamp())
+    if live:
+        seal(record)
+    record["seen"].append(identity)
+    journal.save_state(state)
 
 
 def seal(record):
@@ -123,6 +185,17 @@ def close(bot_id, sid):
     record = journal.bot_state(state, bot_id)
     queue = record.get("returns", [])
     if queue and queue[0]["sid"] == sid:
+        # Только очередь доказывает, что вход из более ранней сессии относится
+        # к этой серии. До удаления ссылки закрываем pending на диске.
+        messages = queue[0]["messages"]
+        if messages and messages[-1].rsplit(":", 1)[0] != sid:
+            current = session.get()
+            if not current or current.id != sid:
+                current = session.read_current()
+            if current and current.id == sid and current.pending_answer_event_id == messages[-1]:
+                current.pending_answer = current.pending_answer_event_id = current.pending_voice = None
+                session.activate(current)
+                session.persist_required()
         queue.pop(0)
         if not queue:
             record.pop("returns")
@@ -137,11 +210,13 @@ def seal_pending(bot_id):
     state = journal.load_state()
     dialogue_pause.validate_active(state, bot_id)
     record = journal.bot_state(state, bot_id)
+    recovering = "writing" in record.get("backlog", {})
+    _recover_writing(record, bot_id)
     if commands := record.pop("delayed_commands", []):
         # После остановки намерение уже устарело. Применяем правило команд за простой.
         record["seen"].extend(commands)
         record.setdefault("backlog", {"sid": uuid4().hex, "messages": []})
-    if record.get("backlog"):
+    if recovering or record.get("backlog"):
         seal(record)
         journal.save_state(state)
 
@@ -188,6 +263,9 @@ async def finish_ready(bot, uid):
 
 async def finish_user(bot, uid):
     from . import private_delivery
+    notices = journal.bot_state(journal.load_state(), bot.id).get("return_notices", {})
+    for sid, due in notices.items():
+        await _plan_notice(bot, uid, sid, due)
     await private_delivery.clarify(bot)
     state = journal.load_state()
     record = journal.bot_state(state, bot.id)
@@ -196,6 +274,34 @@ async def finish_user(bot, uid):
         return
     if item := await next_batch(bot, uid):
         await schedule(bot, uid, *item)
+
+
+async def _plan_notice(bot, uid, sid, due):
+    """Один отложенный повтор определённого отказа без исполнения команды."""
+    async def retry():
+        await asyncio.sleep(max(0, due - time.time()))
+        if dialogue_pause.paused(bot.id, uid):
+            return
+        state = journal.load_state()
+        record = journal.bot_state(state, bot.id)
+        notices = record.get("return_notices", {})
+        if notices.get(sid) != due:
+            return
+        del notices[sid]
+        if not notices:
+            del record["return_notices"]
+        # До сети снимаем право на повтор. После тайм-аута исход неизвестен.
+        journal.save_state(state)
+        try:
+            await bot.send_message(uid, "Я вернулась.")
+        except (TelegramAPIError, TimeoutError):
+            log.warning("return notice retry unavailable uid=%s", uid)
+
+    if due <= time.time():
+        await retry()
+    else:
+        with requests.defer():
+            await requests.after_admission(retry)
 
 
 async def next_batch(bot, uid):
@@ -212,6 +318,13 @@ async def next_batch(bot, uid):
             close(bot.id, sid)
             try:
                 await bot.send_message(uid, "Я вернулась.")
+            except TelegramRetryAfter as exc:
+                state = journal.load_state()
+                record = journal.bot_state(state, bot.id)
+                due = time.time() + max(1, exc.retry_after)
+                record.setdefault("return_notices", {})[sid] = due
+                journal.save_state(state)
+                await _plan_notice(bot, uid, sid, due)
             except (TelegramAPIError, TimeoutError):
                 log.warning("return notice unavailable uid=%s", uid)
             continue

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from .. import request_runtime, userctx
+from ..validation import safe_user_text
 from . import apples, dialogue_memory, garden_time, garden_weather
 
 
@@ -41,6 +42,10 @@ def quote(message):
         return None
     author = original.from_user
     if author and author.id not in {message.bot.id, userctx.current_uid()}:
+        return None
+    # В выделенном фрагменте может остаться только аргумент команды.
+    parent_text, _ = safe_user_text(original.text or original.caption or "")
+    if parent_text.startswith("/"):
         return None
     text = message.quote.text if message.quote else original.text or original.caption
     if text and author:

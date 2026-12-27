@@ -18,6 +18,7 @@ from .atomic import atomic_write_text, sync_directory
 from .errors import VaultError
 
 log = logging.getLogger(__name__)
+_BAD_BYTE = re.compile("[\udc80-\udcff]")
 SESSION_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,80}")
 UUID_HEX_RE = re.compile(r"[0-9a-f]{32}")
 SESSION_FILE_RE = re.compile(r"\d{8}T\d{6}_([0-9a-f]{32})")
@@ -197,6 +198,24 @@ def rebuild_views() -> int:
     return count
 
 
+def _readable_event(row):
+    # Старые строки участвуют в сортировке, в поиске ответа и в группировке ходов.
+    if not isinstance(row, dict) or not isinstance(row.get("metadata"), dict):
+        return False
+    if not all(isinstance(row.get(k), str) for k in ("event_id", "session_id", "kind", "role", "text")):
+        return False
+    if "telegram_message_ids" in row:
+        ids = row["telegram_message_ids"]
+        if (not isinstance(ids, list) or not ids
+                or not all(type(mid) is int and mid > 0 for mid in ids)
+                or len(set(ids)) != len(ids) or ids[0] != row.get("telegram_message_id")):
+            return False
+    meta = row["metadata"]
+    return (all(meta.get(k) is None or isinstance(meta[k], str)
+                for k in ("answer_to", "variant_of", "mode", "lisa_mask"))
+            and all(n is None or type(n) is int for n in (meta.get("order"), row.get("telegram_message_id"))))
+
+
 def iter_events(*, strict: bool = False, sessions: set[str] | None = None) -> list[dict]:
     """Все события текущего пользователя по порядку файлов/строк."""
     d = _sessions_dir()
@@ -210,21 +229,32 @@ def iter_events(*, strict: bool = False, sessions: set[str] | None = None) -> li
     for path in sorted(d.glob("*.jsonl")):
         if suffixes and not path.name.endswith(suffixes):
             continue
-        if strict and path.is_symlink():
-            raise ValueError("raw session is a symlink")
+        if path.is_symlink():
+            if strict:
+                raise ValueError("raw session is a symlink")
+            continue
         try:
-            for idx, line in enumerate(path.read_text(encoding="utf-8").split("\n"), 1):
+            # Декодируем по физическим строкам. Оборванный UTF-8 в хвосте
+            # старого файла не делает нечитаемой всю предыдущую переписку.
+            try:
+                content = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                if strict:
+                    raise
+                content = path.read_bytes().decode("utf-8", errors="surrogateescape")
+            for idx, line in enumerate(content.split("\n"), 1):
                 if not line.strip():
                     continue
                 try:
+                    if _BAD_BYTE.search(line):
+                        raise ValueError("invalid UTF-8")
                     row = json.loads(line)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError) as exc:
                     if strict:
-                        raise
+                        raise ValueError("invalid raw line") from exc
                     log.warning("bad session log json in %s:%s", path, idx)
                     continue
-                if (not isinstance(row, dict) or not isinstance(row.get("metadata", {}), dict)
-                        or not isinstance(row.get("text", ""), str)):
+                if not _readable_event(row):
                     if strict:
                         raise ValueError("invalid raw event")
                     continue

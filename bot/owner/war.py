@@ -4,8 +4,6 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-from aiogram.types import Message
-
 from .. import ratelimit, request_runtime, session_log, userctx
 from ..atomic import atomic_write_json
 from ..errors import LLMError
@@ -63,7 +61,7 @@ def pending_input(bot_id, uid):
     state = json.loads(path.read_text("utf-8"))
     if not isinstance(state, dict) or state and (
             (state["bot"], state["uid"], state["chat"]) != (bot_id, uid, uid)
-            or state["step"] not in ("source", "accepted", "started")
+            or state["step"] not in ("source", "accepted", "started", "dialogue")
             or not {"key", "target", "prompt", "material", "origin", "version"} <= state.keys()
             or (state["material"] and len(state["material"]["source"]) != 3)):
         raise ValueError("Неверное состояние /war.")
@@ -126,6 +124,8 @@ class WarMenu:
         self.check(self.pending)
         if self.running == self.pending:
             raise Unavailable("Обрабатываю материал /war.")
+        if self.step == "dialogue":
+            return self.transfer_dialogue()
         if self.step != "source":
             sid = f"war-{self.ui.bot.id}-{self.pending}"
             rows = session_log.iter_events(strict=True, sessions={sid})
@@ -142,6 +142,12 @@ class WarMenu:
                            ("Для разговора", self.decide, self.pending, "dialogue"),
                            ("Отмена", self.decide, self.pending, "cancel"))
 
+    def transfer_dialogue(self):
+        from ..services import returns
+
+        returns.accept_war(self.ui.bot, self.ui.owner, self.pending)
+        self.reset()
+
     async def decide(self, key, choice):
         self.check(key)
         if not self.material or key != self.pending:
@@ -149,11 +155,18 @@ class WarMenu:
         saved = self.material
         if choice == "war":
             return await self.act(key, "input", saved["source"])
-        self.reset()
         if choice == "dialogue":
-            from ..apple_telegram import react
-            message = Message.model_validate(saved["message"], context={"bot": self.ui.bot})
-            return await react(message)
+            from ..services import returns
+
+            # Старый callback после остановки не повторяется. Сохраняем принятое
+            # решение до появления устойчивой ссылки в очереди разговора.
+            self.step = "dialogue"
+            self.persist()
+            self.transfer_dialogue()
+            if not request_runtime.returning(self.ui.bot.id, self.ui.owner):
+                await returns.finish_user(self.ui.bot, self.ui.owner)
+            return
+        self.reset()
         await self.ui.post("Выбор отменён.")
 
     async def receive(self, message):
