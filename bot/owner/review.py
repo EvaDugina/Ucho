@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from copy import deepcopy
 
-from .. import config
+from .. import config, lisa_mode
 from ..groups.state import token
 from ..services import war_voice
 from . import compose, delivery
@@ -27,7 +27,7 @@ class Review:
         if not item.identity:
             return None
         grant = profile(self.ui.bot, item.owner)
-        if grant and grant.identity == item.identity and (item.mode != "war" or grant.allows("war")):
+        if grant and grant.identity == item.identity and item.mode != "war":
             return grant
         return None
 
@@ -216,6 +216,7 @@ class Review:
             f"📩 На согласовании · {delivery.identity(item)}",
             f"✍️ {grant.name} · ID {grant.uid}",
         ]
+        header.append(lisa_mode.preview(item.wartime))
         if details := war_voice.preview(item.war):
             header.append(details)
         for target in item.recipients:

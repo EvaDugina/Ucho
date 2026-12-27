@@ -13,7 +13,7 @@ from test_delegates import buttons, dm, grant, tap, update
 from test_groups import CHAT, OWNER
 from test_owner import click, mount, private
 
-from bot import commands, llm, session_log, userctx
+from bot import commands, lisa_mode, llm, session_log, userctx
 from bot.llm_schema import GROUP_SCHEMAS, Completion
 from bot.services import war_news as news
 from bot.services import war_voice
@@ -38,7 +38,7 @@ def model(monkeypatch):
             payload = {"choice": 1}
         else:
             assert task == "lisa_war"
-            assert "Ты ненавидишь войну" in messages[0]["content"]
+            assert "Единственное основание для новости" in messages[0]["content"]
             payload = {"text": ANSWER, "mood": "тихо"}
         return Completion(json.dumps(payload), "stub")
     stub = AsyncMock(side_effect=call)
@@ -105,16 +105,25 @@ def test_war_limit_and_no_links():
 
 
 @pytest.mark.asyncio
-async def test_private_free_one_message_remembers_mode_between_restarts(rig, model, monkeypatch):
+async def test_owner_mode_is_explicit_persistent_and_independent_of_news(rig, model, monkeypatch):
+    from bot.owner.war import preference
+
     fetch = AsyncMock()
     monkeypatch.setattr(news, "collect", fetch)
-    menu = await private(rig, "/war")
-    assert len(buttons(menu)) == 5
-    result = await click(rig, "Без новости")
-    assert result.text == ANSWER and model.await_count == 1
+    with userctx.user_scope(OWNER):
+        preference(rig.bot.id, "free")
+    assert "Обычный" in (await private(rig, "/war")).text
+    assert not lisa_mode.current()
+    await click(rig, "Включить")
     mount(rig)
-    assert (await private(rig, "/war")).text == ANSWER
-    assert model.await_count == 2
+    assert lisa_mode.current()
+    menu = await private(rig, "/news")
+    assert set(buttons(menu)) == {"Лиза выберет", "Выбрать новость", "Прислать свою", "Отмена"}
+    assert lisa_mode.current()
+    await private(rig, "/war")
+    await click(rig, "Выключить")
+    assert not lisa_mode.current()
+    model.assert_not_awaited()
     fetch.assert_not_awaited()
 
 
@@ -124,7 +133,7 @@ async def test_feed_choice_variant_and_ready_publication(rig, model, monkeypatch
     one = article()
     collect = AsyncMock(return_value=(["АиФ"], [one]))
     monkeypatch.setattr(news, "collect", collect)
-    await private(rig, "/war")
+    await private(rig, "/news")
     menu = await click(rig, "Выбрать новость")
     assert "АиФ" in menu.text
     reply = await click(rig, "1 · Редакция")
@@ -139,7 +148,7 @@ async def test_feed_choice_variant_and_ready_publication(rig, model, monkeypatch
     await click(rig, "Отправить")
     assert [x["text"] for x in rig.rows()[1:]] == [ANSWER]
     assert model.await_count == 3
-    await private(rig, "/war")
+    await private(rig, "/news")
     assert collect.await_count == 2
 
 
@@ -147,7 +156,7 @@ async def test_feed_choice_variant_and_ready_publication(rig, model, monkeypatch
 async def test_empty_or_selected_unreadable_never_switches_event(rig, model, monkeypatch):
     collect = AsyncMock(return_value=([], []))
     monkeypatch.setattr(news, "collect", collect)
-    await private(rig, "/war")
+    await private(rig, "/news")
     assert "нет доступных" in (await click(rig, "Лиза выберет")).text
     await click(rig, "Другой повод")
     collect.return_value = (["АиФ"], [article(text=""), article(title="Другое событие")])
@@ -159,16 +168,16 @@ async def test_empty_or_selected_unreadable_never_switches_event(rig, model, mon
 
 @pytest.mark.asyncio
 async def test_manual_forward_reply_no_dialogue_and_repeat_waits_for_new_input(rig, model):
-    await private(rig, "/war")
+    await private(rig, "/news")
     await click(rig, "Прислать свою")
     await rig.text(TEXT, uid=OWNER, chat=OWNER, forward_origin={
         "type": "hidden_user", "date": 1000, "sender_user_name": "Автор",
     })
     assert "Пересылка" in rig.sent[-1][0].text
-    assert "следующим" in (await private(rig, "/war")).text
+    assert "следующим" in (await private(rig, "/news")).text
     await click(rig, "Отмена")
     original = await rig.text(TEXT, uid=OWNER, chat=OWNER)
-    await private(rig, "/war", original)
+    await private(rig, "/news", original)
     assert rig.sent[-1][1]["reply_parameters"].message_id == original.message_id
     assert not rig.sent[-1][1]["reply_parameters"].allow_sending_without_reply
     with userctx.user_scope(OWNER):
@@ -179,26 +188,21 @@ async def test_manual_forward_reply_no_dialogue_and_repeat_waits_for_new_input(r
 
 
 @pytest.mark.asyncio
-async def test_command_off_even_for_admin_then_revoked(rig, model):
+async def test_legacy_grant_never_authorizes_mode_or_news(rig, model):
     await rig.active()
     g = grant(rig, role="admin")
-    assert "war" not in {cmd.command for cmd in commands.delegate_commands(g)}
-    n = len(rig.sent)
-    await rig.text("/war", uid=g.uid, chat=g.uid)
-    assert n == len(rig.sent)
-    await dm(rig, "/send")
-    assert not any("/war" in label for label in buttons(await tap(rig, "Группа")))
-    g.options["war"] = True
-    update(rig, g)
-    assert "war" in {cmd.command for cmd in commands.delegate_commands(g)}
-    await dm(rig, "/war")
-    reply = await tap(rig, "Без новости")
-    assert reply.text == ANSWER
-    g.options["war"] = False
-    update(rig, g)
-    await tap(rig, "Ещё вариант", msg=reply)
-    assert model.await_count == 1
-    assert "доступ" in (await dm(rig, "/send", parent=reply)).text
+    for enabled in (False, True):
+        g.options["war"] = enabled
+        update(rig, g)
+        assert not {"war", "news"}.intersection(cmd.command for cmd in commands.delegate_commands(g))
+        n = len(rig.sent)
+        for command in ("/war", "/news", "/news " + TEXT):
+            await rig.text(command, uid=g.uid, chat=g.uid)
+        assert n == len(rig.sent)
+        await dm(rig, "/send")
+        assert "Новости" not in buttons(await tap(rig, "Группа"))
+    assert not lisa_mode.current()
+    model.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -206,7 +210,7 @@ async def test_publication_with_own_material_and_edits(rig, model):
     await rig.active()
     await private(rig, "/send")
     await click(rig, "Группа")
-    await click(rig, "О войне")
+    await click(rig, "Новости")
     await click(rig, "Прислать свою")
     await private(rig, TEXT)
     await click(rig, "Продолжить")
@@ -239,39 +243,37 @@ async def test_automatic_reads_missing_article_and_refreshes_without_substitutio
     get = AsyncMock(return_value=(f"<title>Статья</title><article><p>{TEXT}</p></article>", URL))
     monkeypatch.setattr(news, "download", get)
     monkeypatch.setattr(news, "collect", collect)
-    await private(rig, "/war")
+    await private(rig, "/news")
     reply = await click(rig, "Лиза выберет")
     assert source["title"] in reply.text and "АСИ, АиФ" in reply.text
     assert json.loads(model.await_args.args[1][1]["content"])["news"]["text"] == TEXT
     get.return_value = (f"<title>Страница не найдена</title><p>{TEXT}</p>", URL)
     collect.return_value = (["АСИ"], [source])
-    assert "не создана" in (await private(rig, "/war")).text
+    assert "не создана" in (await private(rig, "/news")).text
     assert get.await_count == collect.await_count == 2 and model.await_count == 2
 
 
 @pytest.mark.asyncio
-async def test_war_without_room_generation_can_only_transfer_ready_reply(rig, model):
+async def test_delegate_cannot_transfer_old_personal_news(rig, model):
     await rig.active()
     g = grant(rig, role="observer", options={"war": True, "publish": True})
-    await dm(rig, "/war")
-    original = await tap(rig, "Без новости")
-    assert original.text == ANSWER and model.await_count == 1
     assert not g.allows("generate", CHAT)
-    await dm(rig, "/send", parent=original)
-    card = await tap(rig, "Группа")
-    assert card.text == ANSWER
-    g.options["war"] = False
-    update(rig, g)
-    await tap(rig, "Отправить", msg=card)
-    assert len(rig.rows()) == 1 and model.await_count == 1
+    msg = rig.send(g.uid, ANSWER)
+    with userctx.user_scope(g.uid):
+        session_log.append_required(session_id="old-news", role="assistant", kind="war", text=ANSWER,
+                                    message_id=msg.message_id, metadata={"mode": "war",
+                                    "war": {"kind": "own", "material": article()}})
+    assert "доступ" in (await dm(rig, "/send", parent=msg)).text
+    assert len(rig.rows()) == 1
+    model.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_pending_own_accepts_visible_reply(rig, model):
     original = await rig.text(TEXT, uid=OWNER, chat=OWNER)
-    await private(rig, "/war")
+    await private(rig, "/news")
     await click(rig, "Прислать свою")
-    await private(rig, "/war", original)
+    await private(rig, "/news", original)
     assert rig.sent[-1][1]["reply_parameters"].message_id == original.message_id
     assert model.await_count == 2
 
@@ -281,7 +283,7 @@ async def test_browse_pages_and_pick_one_material(rig, model, monkeypatch):
     rows = [article(title=f"Заголовок {i}") for i in range(6)]
     fetch = AsyncMock(return_value=(["АиФ"], rows))
     monkeypatch.setattr(news, "collect", fetch)
-    await private(rig, "/war")
+    await private(rig, "/news")
     page = await click(rig, "Выбрать новость")
     assert rows[0]["title"] in page.text and rows[-1]["title"] not in page.text
     page = await click(rig, "Ещё →")
@@ -293,7 +295,7 @@ async def test_browse_pages_and_pick_one_material(rig, model, monkeypatch):
 
 @pytest.mark.asyncio
 async def test_forward_from_channel_keeps_original_publication_time(rig, model):
-    await private(rig, "/war")
+    await private(rig, "/news")
     await click(rig, "Прислать свою")
     await rig.text(TEXT, uid=OWNER, chat=OWNER, forward_origin={
         "type": "channel", "date": 1704067200, "message_id": 7,

@@ -9,6 +9,7 @@ from .. import (
     command_catalog,
     formatting,
     lisa_lines,
+    lisa_mode,
     model_context,
     ratelimit,
     request_runtime,
@@ -106,7 +107,14 @@ async def _write(bot: Bot, **kwargs):
     label = "/" + command_catalog.BY_MODE[mode].name if mode in command_catalog.BY_MODE else "Разговор"
     if kwargs.get("returning") or kwargs.get("offline"):
         label = "Возвращение в личку"
-    with track(bot, label, _can_manage()):
+    entry = kwargs.get("previous") or kwargs.get("event")
+    if entry:
+        wartime = entry["metadata"].get("wartime", False)
+    elif kwargs.get("snapshot") is not None:
+        wartime = kwargs["snapshot"].get("wartime", False)
+    else:
+        wartime = lisa_mode.current()
+    with track(bot, label, _can_manage()), lisa_mode.using(wartime):
         if not _can_manage() and mode != "reaction":
             if not _can_write(bot, mode):
                 return
@@ -143,11 +151,15 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
     if old_button:
         await remove_buttons(bot, uid, old_button)
     series = offline or (service.away.series(returning[1]) + [event] if returning else [])
+    if series:
+        series = [row for row in series if row["metadata"].get("wartime", False) == lisa_mode.current()]
     if snapshot is None:
         snapshot = await answer_context.capture(
             bot.id, mode, sources, series[0] if series else event, before=root,
             reply=details.get("reply", reply), recover=recover or bool(series),
         )
+    if lisa_mode.current():
+        snapshot["wartime"] = True
     context = snapshot["data"]
     if mode == "free" and "weather" in context:
         mode = "weather"
@@ -201,7 +213,8 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
             await bot.send_message(uid, exc.lisa_reply)
         return
     await request_runtime.finish_waiting()
-    metadata = {"mode": mode, "lisa_mask": result["mask"], "sources": sources}
+    metadata = {"mode": mode, "lisa_mask": result["mask"], "sources": sources,
+                "wartime": lisa_mode.current()}
     if entities := formatting.for_result(result, mode):
         metadata["entities"] = entities
     if event:

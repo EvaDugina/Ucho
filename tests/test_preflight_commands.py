@@ -27,9 +27,9 @@ async def test_interrupt_after_material(rig, monkeypatch, draft):
         await rig.active()
         await private(rig, "/send")
         await click(rig, "Группа")
-        await click(rig, "О войне")
+        await click(rig, "Новости")
     else:
-        await private(rig, "/war")
+        await private(rig, "/news")
     await click(rig, "Прислать свою")
     started = asyncio.Event()
 

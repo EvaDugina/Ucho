@@ -52,8 +52,9 @@ COMMANDS = (
         publication=PublicationMode("Задать вопрос", "Задать вопрос", "текст", ("company", "one")),
         triggers=("telegram", "studio", "draft")),
     Command("pebble", "Бросить камень", public=True, triggers=("telegram", "studio")),
-    Command("war", "О войне и судьбах мирных людей", delegated=True,
-            publication=PublicationMode("О войне · /war", "Написать о войне и мирных людях", "текст", ALL),
+    Command("war", "Военное положение Лизы"),
+    Command("news", "Отклик Лизы на новость о войне",
+            publication=PublicationMode("Новости", "Откликнуться на новость о войне", "текст", ALL),
             triggers=("telegram", "draft")),
     Command("send", "Подготовить публикацию в беседы"),
     Command("admin", "Управление беседами и состояние бота"),
@@ -80,5 +81,6 @@ ENTRIES = {c.name: c.modes[0].key for c in COMMANDS if c.modes and "telegram" in
 MODES = {m.key: m for c in COMMANDS for m in c.modes}
 ROUTES = {m.task: m.route for m in MODES.values()}
 DELEGATED = tuple(c.name for c in COMMANDS if c.delegated)
-PUBLICATIONS = {c.modes[0].key if c.modes else c.name: c.publication for c in COMMANDS
+# В сохранённых черновиках и журнале жанр новостной записи по-прежнему называется war.
+PUBLICATIONS = {c.modes[0].key if c.modes else ("war" if c.name == "news" else c.name): c.publication for c in COMMANDS
                 if "draft" in c.triggers and c.publication}

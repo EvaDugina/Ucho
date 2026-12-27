@@ -7,7 +7,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, Message
 
-from .. import config, lisa_lines, request_runtime, userctx, vault
+from .. import config, lisa_lines, lisa_mode, request_runtime, userctx, vault
 from ..callbacks import acknowledge
 from ..errors import LLMError, LLMFormatError, VaultError
 from ..groups.store import Store
@@ -120,10 +120,26 @@ def make_router(bot, runtime):
         if actor := actor_for(uid):
             await waiting.review(actor)
 
+    async def mode_menu(version=None, enabled=None):
+        if version is not None and not lisa_mode.change(enabled, version):
+            await ui.post("Режим уже изменился. Показываю текущую настройку.")
+        active, version = lisa_mode.state()
+        label = "Выключить военное положение" if active else "Включить военное положение"
+        await ui.post("Режим Лизы · " + lisa_mode.label(active) +
+                      "\nОдин режим для личных диалогов, групп и рассылок.\nНовости — /news.",
+                      (label, mode_menu, version, not active))
+
     @router.message(F.chat.type == "private", F.content_type == "text", Command("war"))
-    async def war_command(message: Message, command):
+    async def war_command(message: Message):
+        if authorized(message) is not admin or store.is_service(ui.owner, message.message_id):
+            return
+        await run(admin, mode_menu)
+        store.remember_service(ui.owner, message.message_id)
+
+    @router.message(F.chat.type == "private", F.content_type == "text", Command("news"))
+    async def news_command(message: Message, command):
         actor = authorized(message)
-        if not actor or not actor.can("war") or (not actor.chief and actor.service.book.epoch):
+        if actor is not admin:
             return
         if store.is_service(actor.ui.owner, message.message_id):
             return
@@ -147,7 +163,7 @@ def make_router(bot, runtime):
             if command.command == "admin":
                 await run(actor, actor.review_dialogue, panel.owner)
             return
-        # Панель, черновик и /waiting не отменяют уже принятый материал /war.
+        # Панель, черновик и /waiting не отменяют уже принятый материал /news.
         if command.command == "waiting" and (not actor.can("waiting") or
                 (not actor.chief and actor.service.book.epoch)):
             return
@@ -238,7 +254,7 @@ def make_router(bot, runtime):
             if actor:
                 actor.war.reset()
             store.remember_service(uid, message.message_id)
-            await Panels(bot, store, uid).post("Права изменились. Старое приглашение /war закрыто.")
+            await Panels(bot, store, uid).post("Права изменились. Старое приглашение /news закрыто.")
             return
         await run(actor, actor.war.receive, message)
 
@@ -261,7 +277,7 @@ def make_router(bot, runtime):
         atomic_write_json(input_path(bot.id, uid), {})
         if actor:
             actor.war.reset()
-        await Panels(bot, store, uid).post("Доступ к /war или адресат изменился. Старый выбор закрыт.")
+        await Panels(bot, store, uid).post("Доступ к /news или адресат изменился. Старый выбор закрыт.")
 
     if admin.service:
         admin.service.review_input = review_input

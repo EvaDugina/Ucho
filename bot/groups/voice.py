@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from .. import config, formatting, llm
+from .. import config, formatting, lisa_mode, llm
 from ..llm_schema import GROUP_SCHEMAS
 from ..services import apples, garden_time, garden_weather, reply_quote
 from . import authors
@@ -34,7 +34,7 @@ def _rows(store, room, job):
     after = room.reset if kind == "burst" else 0
     start = day_start(room.reached) if kind == "random" else 0
     parent = job.get("mid")
-    for row in store.events(room, after=after, until=job["seq"]):
+    for row in lisa_mode.history(store.events(room, after=after, until=job["seq"])):
         if row["at"] < start:
             break
         if kind == "reply":
@@ -75,7 +75,8 @@ def for_group(edition):
         prompts = {**base.prompts, **{path: edition.prompts[path] for path in apples.GROUP_FILES}}
         for path in apples.FILES.values():
             prompts[path] = edition.prompts[path]
-        return base.model_copy(update={"prompts": prompts, "context_defaults": edition.context_defaults})
+        base = base.model_copy(update={"prompts": prompts, "context_defaults": edition.context_defaults})
+        return base.in_wartime() if edition._wartime else base
     return edition
 
 
@@ -84,6 +85,11 @@ def group_edition():
 
 
 async def generate(store, room, job, now, valid, *, virtual=False):
+    with lisa_mode.using(job.setdefault("wartime", lisa_mode.current())):
+        return await _generate(store, room, job, now, valid, virtual=virtual)
+
+
+async def _generate(store, room, job, now, valid, *, virtual):
     kind = job["kind"]
     edition = group_edition()
     dialogue = kind != "sunday"

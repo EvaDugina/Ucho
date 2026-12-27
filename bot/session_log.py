@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import telegram_ids, userctx
+from . import lisa_mode, telegram_ids, userctx
 from .atomic import atomic_write_text, sync_directory
 from .errors import VaultError
 
@@ -132,6 +132,8 @@ def append(
             "source": "telegram",
             "metadata": dict(metadata or {}),
         }
+        if "wartime" not in entry["metadata"] and lisa_mode.current():
+            entry["metadata"]["wartime"] = True
         if message_ids and len(message_ids) > 1:
             entry["telegram_message_ids"] = message_ids
         if domain is not None:

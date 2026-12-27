@@ -150,7 +150,7 @@ async def test_reopen_empty_war(rig, monkeypatch, step):
     r = rig
     await rr.shutdown()
     attach(r, monkeypatch)
-    await private(r, "/war")
+    await private(r, "/news")
     await click(r, "Прислать свою")
     state = pending_input(r.bot.id, OWNER)
     old = state["key"]

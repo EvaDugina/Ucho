@@ -251,7 +251,7 @@ async def test_war_input_unusable(rig, monkeypatch, choice):
     r = rig
     await rr.shutdown()
     attach(r, monkeypatch)
-    await private(r, "/war")
+    await private(r, "/news")
     await click(r, "Прислать свою")
     mount(r)
     attach(r, monkeypatch)
@@ -285,7 +285,7 @@ async def test_war_input_unusable(rig, monkeypatch, choice):
     r.bot.get_updates = AsyncMock(return_value=[])
     assert await recovery.process_offline_backlog(r.bot, r.dp)
     await drain()
-    await private(r, "/war")
+    await private(r, "/news")
     state = pending_input(r.bot.id, OWNER)
 
     assert not state or state["step"] != "dialogue"

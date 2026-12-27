@@ -6,7 +6,7 @@ import pytest
 from aiogram.types import Update
 from test_admin_expansion import flush
 from test_admin_expansion import rig as rig_fixture
-from test_delegates import dm, grant, tap, update
+from test_delegates import grant, update
 from test_groups import CHAT, OWNER, channel, user
 from test_owner import click, mount, private
 from test_war import ANSWER, TEXT
@@ -26,7 +26,7 @@ async def test_war_send_resume(rig, model):
     await rig.active()
     await private(rig, "/send")
     await click(rig, "Группа")
-    await click(rig, "О войне")
+    await click(rig, "Новости")
     await click(rig, "Прислать свою")
     assert pending_input(rig.bot.id, OWNER)["target"]
     mount(rig)
@@ -44,24 +44,20 @@ async def test_revoked_before_source(rig, model):
     g = grant(rig, role="admin")
     g.options["war"] = True
     update(rig, g)
-    await dm(rig, "/war")
-    await tap(rig, "Прислать свою")
-    assert pending_input(rig.bot.id, g.uid)
-    g.options["war"] = False
-    update(rig, g)
     mount(rig)
-    await dm(rig, TEXT)
+    before = len(rig.sent)
+    await rig.text("/news", uid=g.uid, chat=g.uid)
+    assert len(rig.sent) == before
     assert not pending_input(rig.bot.id, g.uid)
     assert not model.await_count
     with userctx.user_scope(g.uid):
         assert not [row for row in session_log.iter_events() if row["text"] == TEXT]
-    print("WAR revoked OK")
 
 
 async def test_old_link(rig, model, monkeypatch):
     read = AsyncMock(side_effect=war_news.Unreadable)
     monkeypatch.setattr(war_news, "manual", read)
-    await private(rig, "/war")
+    await private(rig, "/news")
     await click(rig, "Прислать свою")
     mount(rig)
     await private(rig, "https://example.org/event")

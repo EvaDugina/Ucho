@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, create_model
 from .. import (
     config,
     formatting,
+    lisa_mode,
     llm,
     ratelimit,
     request_runtime,
@@ -325,10 +326,11 @@ class Maintenance:
             await self.dm_return(uid, key, data["epoch"])
 
     async def dm_return(self, uid, key, epoch):
-        events = self.series(epoch)
+        wartime = lisa_mode.current()
+        events = [e for e in self.series(epoch) if e["metadata"].get("wartime", False) == wartime]
         if not events:
             return self.book.status(key, "skipped")
-        with track(self.bot, "Возвращение в личку"):
+        with track(self.bot, "Возвращение в личку"), lisa_mode.using(wartime):
             async with ratelimit.public(uid=uid):
                 sources = answer_context.current(self.bot.id, "reaction")
                 snapshot = await answer_context.capture(
@@ -361,6 +363,7 @@ class Maintenance:
                 "dialogue": True,
                 "mode": "reaction",
                 "answer_to": last["event_id"],
+                "wartime": last["metadata"].get("wartime", False),
                 "lisa_mask": result["mask"],
                 "returned": epoch,
             },
@@ -393,7 +396,7 @@ class Maintenance:
                 after = self.floor(db, room, data["epoch"])
             rows = [
                 r
-                for r in runtime.store.events(room, after=after)
+                for r in lisa_mode.history(runtime.store.events(room, after=after))
                 if r.get("maintenance") == data["epoch"]
             ]
             if not any(r["kind"] in {"away_tag", "away_direct"} for r in rows):

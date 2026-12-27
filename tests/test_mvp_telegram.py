@@ -160,7 +160,7 @@ async def test_callback_ack_matrix(full, uid, data, expected):
 
 async def test_war_source_after_router_restart(full, monkeypatch):
     r = full
-    await private(r, "/war")
+    await private(r, "/news")
     await click(r, "Прислать свою")
     assert "следующим" in r.sent[-1][0].text
     # Новое меню после потери оперативной памяти. Хранилище и bot_id те же.
@@ -211,20 +211,23 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
     monkeypatch.setattr(waiting_messages, "generate_finding", generate)
     personal = AsyncMock(return_value="Тестовая реплика")
     monkeypatch.setattr(war_voice, "personal", personal)
-    await private(r, "/war")
-    await click(r, "Без новости")
+    await private(r, "/news")
+    monkeypatch.setattr("bot.services.war_news.collect", AsyncMock(return_value=(["АСИ"], [{"text": "Новость"}])))
+    monkeypatch.setattr("bot.services.war_news.candidates", AsyncMock(return_value=[{"text": "Новость"}]))
+    monkeypatch.setattr(war_voice, "choose", AsyncMock(return_value={"text": "Новость"}))
+    await click(r, "Лиза выберет")
     personal.assert_awaited_once()
     personal.reset_mock()
     counts = []
-    for mid, cmd in [(800, "/waiting"), (801, "/war")]:
+    for mid, cmd in [(800, "/waiting"), (801, "/news")]:
         n = len(r.sent)
         update = dm(mid, cmd)
         for _ in range(2):
             await r.dp.feed_update(r.bot, update)
         counts.append(len(r.sent) - n)
-    print("replay /waiting and /war", counts, "generations", generate.await_count, personal.await_count)
+    print("replay /waiting and /news", counts, "generations", generate.await_count, personal.await_count)
     assert counts == [1, 1] and generate.await_count == 1 and personal.await_count == 1
-    await r.dp.feed_update(r.bot, dm(802, "/war"))
+    await r.dp.feed_update(r.bot, dm(802, "/news"))
     assert personal.await_count == 2
 
 
@@ -246,7 +249,7 @@ async def test_ambiguous_source_waits_for_author(full, monkeypatch):
 
     r = full
     monkeypatch.setattr(dialogue_memory, "question_for", lambda *args: {"event_id": "ask", "text": "Что?"})
-    await private(r, "/war")
+    await private(r, "/news")
     await click(r, "Прислать свою")
     mount(r)
     attach(r, monkeypatch)
@@ -265,7 +268,7 @@ async def test_offline_source_is_quarantined(full):
     from bot.owner.war import pending_input
 
     r = full
-    await private(r, "/war")
+    await private(r, "/news")
     await click(r, "Прислать свою")
     r.bot.get_updates = AsyncMock(side_effect=[[dm(910, "Текст во время простоя")], []])
     await recovery.process_offline_backlog(r.bot, r.dp)
@@ -305,7 +308,7 @@ async def test_waiting_decision_does_not_swallow_new_letters(full):
     from bot.owner.war import pending_input
 
     r = full
-    await private(r, "/war")
+    await private(r, "/news")
     await click(r, "Прислать свою")
     r.bot.get_updates = AsyncMock(side_effect=[[
         dm(920, "Материал"), dm(921, "А ещё привет"), dm(922, "/send"), dm(923, "Как ты?"),

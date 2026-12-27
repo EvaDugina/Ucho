@@ -11,7 +11,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet
 
-from .. import config, userctx
+from .. import config, lisa_mode, userctx
 from ..id_index import IdIndex
 from .state import Room, token
 
@@ -305,6 +305,9 @@ class Store:
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
                    thread=thread, kind=kind, mask=mask, invite=room.invite)
+        # В истории важен режим на момент доставки, даже для старого готового текста.
+        if lisa_mode.state()[0]:
+            row["wartime"] = True
         if entities:
             row["entities"] = entities
         if quote_range:

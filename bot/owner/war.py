@@ -1,10 +1,10 @@
-"""Выбор повода /war в личке и в черновике /send. Не продолжает /ask."""
+"""Выбор повода /news в личке и в черновике /send. Не продолжает /ask."""
 from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
 
-from .. import ratelimit, request_runtime, session_log, userctx
+from .. import config, lisa_mode, ratelimit, request_runtime, session_log, userctx
 from ..atomic import atomic_write_json
 from ..errors import LLMError
 from ..groups.state import token
@@ -12,12 +12,10 @@ from ..services import dialogue_memory, dialogue_pause
 from ..services import war_news as news
 from ..services import war_voice as voice
 from ..validation import safe_user_text
-from .access import allowed
 from .compose import Unavailable
 from .ledger import office, safe, track
 
 MODES = {
-    "free": "Без новости",
     "auto": "Лиза выберет",
     "list": "Выбрать новость",
     "own": "Прислать свою",
@@ -27,7 +25,7 @@ MODES = {
 def preference(bot_id, kind=None):
     path = userctx.user_root() / "_war_mode.json"
     if path.is_symlink():
-        raise Unavailable("Настройки /war недоступны.")
+        raise Unavailable("Настройки /news недоступны.")
     try:
         data = json.loads(path.read_text("utf-8"))
     except FileNotFoundError:
@@ -54,9 +52,11 @@ def input_path(bot_id, uid):
 
 
 def pending_input(bot_id, uid):
+    if uid != config.OWNER_TELEGRAM_ID:
+        return None
     path = input_path(bot_id, uid)
     if path.is_symlink() or path.parent.is_symlink() or path.parent.parent.is_symlink():
-        raise Unavailable("Недоступное хранилище /war.")
+        raise Unavailable("Недоступное хранилище /news.")
     if not path.exists():
         return None
     state = json.loads(path.read_text("utf-8"))
@@ -65,7 +65,7 @@ def pending_input(bot_id, uid):
             or state["step"] not in ("source", "accepted", "started", "dialogue")
             or not {"key", "target", "prompt", "material", "origin", "version"} <= state.keys()
             or (state["material"] and len(state["material"]["source"]) != 3)):
-        raise ValueError("Неверное состояние /war.")
+        raise ValueError("Неверное состояние /news.")
     return state
 
 
@@ -131,7 +131,7 @@ class WarMenu:
     async def clarify(self):
         self.check(self.pending)
         if self.running == self.pending:
-            raise Unavailable("Обрабатываю материал /war.")
+            raise Unavailable("Обрабатываю материал /news.")
         if self.step in ("source", "dialogue") and self.material:
             if not dialogue_text(self.material["message"].get("text")):
                 # Старая версия могла сохранить пустую пересылку и уже принятый
@@ -147,7 +147,7 @@ class WarMenu:
                 return
             if self.step == "accepted":
                 return await self.resume(self.pending)
-            return await self.ui.post("Сохранила материал /war. Запись могла уже появиться. Продолжить?",
+            return await self.ui.post("Сохранила материал /news. Запись могла уже появиться. Продолжить?",
                                       ("Продолжить", self.resume, self.pending),
                                       ("Отмена", self.decide, self.pending, "cancel"))
         await self.ui.post("Куда отнести присланный текст?",
@@ -207,9 +207,9 @@ class WarMenu:
         if (not key or key != self.current or not self.ui.valid()
                 or dialogue_pause.paused(self.ui.bot.id, self.ui.owner)
                 or (self.pending and self.ui.version != self.saved_version)
-                or not allowed(self.ui.bot, self.ui.owner, "war")
+                or self.ui.owner != config.OWNER_TELEGRAM_ID
                 or (self.ui.version and service and service.book.epoch)):
-            raise Unavailable("Этот выбор /war больше не действует.")
+            raise Unavailable("Этот выбор /news больше не действует.")
         if self.target:
             pid, version = self.target
             from .publications import eligible
@@ -252,9 +252,9 @@ class WarMenu:
     async def menu(self, key):
         self.check(key)
         self.pending = None
-        await self.ui.post("О войне · Выбери повод", *[
+        await self.ui.post("Новости · Выбери источник", *[
             (label, self.act, key, kind) for kind, label in MODES.items()
-        ], ("Отмена", self.act, key, "cancel"), widths=(2, 2, 1))
+        ], ("Отмена", self.act, key, "cancel"), widths=(1,))
 
     async def accept(self, message, reply=False):
         key = self.pending
@@ -307,7 +307,7 @@ class WarMenu:
             self.prompt = self.material = None
             self.persist()
             self.prompt = await self.ui.post("Пришли следующим сообщением текст, пересылку или ссылку на статью. "
-                               "Можно также ответить командой /war на исходное сообщение в личке.",
+                               "Можно также ответить командой /news на исходное сообщение в личке.",
                                ("Другой повод", self.act, key, "menu"),
                                ("Отмена", self.act, key, "cancel"))
             if self.pending == key:
@@ -321,7 +321,7 @@ class WarMenu:
             self.persist()
             return await self.resume(key)
         sid = f"war-{self.ui.bot.id}-{key}"
-        session_log.append_required(session_id=sid, role="user", kind="war", text="/war",
+        session_log.append_required(session_id=sid, role="user", kind="war", text="/news",
                                     message_id=self.origin)
         if self.origin and self.ui.store:
             self.ui.store.remember_service(self.ui.owner, self.origin)
@@ -365,7 +365,7 @@ class WarMenu:
 
     async def generate(self, key, action, arg):
         try:
-            with track(self.ui.bot, "/war", self.ui.version is None):
+            with track(self.ui.bot, "/news", self.ui.version is None):
                 await self.prepare(key, action, arg)
         except (news.Unreadable, LLMError) as exc:
             self.check(key)
@@ -377,7 +377,7 @@ class WarMenu:
     async def prepare(self, key, action, arg):
         sid = f"war-{self.ui.bot.id}-{key}"
         self.check(key)
-        war = {}
+        wartime = lisa_mode.current()
         if action in {"auto", "list"}:
             names, rows = await news.collect()
             self.check(key)
@@ -401,19 +401,20 @@ class WarMenu:
             war = {"kind": "list", "feeds": names}
         elif action == "again":
             war = arg
-        elif action == "free":
-            war = {"kind": "free"}
         else:
-            raise Unavailable("Выбери режим /war.")
+            raise Unavailable("Выбери режим /news.")
         self.check(key)
-        if action not in {"free", "again"}:
+        if action != "again":
             async with ratelimit.public(uid=self.ui.owner):
                 war["material"] = await voice.choose(materials)
             self.check(key)
         if self.target:
             return await self.publisher.act(*self.target, "occasion", war)
-        async with ratelimit.public(uid=self.ui.owner):
-            text = await voice.personal(war)
+        if action != "again":
+            war["wartime"] = wartime
+        with lisa_mode.using(war["wartime"]):
+            async with ratelimit.public(uid=self.ui.owner):
+                text = await voice.personal(war)
         self.check(key)
         details = voice.preview(war)
         mid = await self.ui.post(text + ("\n\n" + details if details else ""),
@@ -422,6 +423,6 @@ class WarMenu:
                                  require_parent=True)
         if mid:
             session_log.append_required(session_id=sid, role="assistant", kind="war", text=text,
-                                        message_id=mid, metadata={"mode": "war", "war": war})
+                                        message_id=mid, metadata={"mode": "war", "war": war, "wartime": war["wartime"]})
             if service := office(self.ui.bot):
-                safe(service.book.private, self.ui.owner, mid, "sent", command="/war", size=len(text))
+                safe(service.book.private, self.ui.owner, mid, "sent", command="/news", size=len(text))

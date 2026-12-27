@@ -7,7 +7,7 @@ from hashlib import sha256
 
 from pydantic import ConfigDict, Field, TypeAdapter, create_model
 
-from .. import config, formatting, llm, ratelimit
+from .. import config, formatting, lisa_mode, llm, ratelimit
 from ..command_catalog import PUBLICATIONS as COMMANDS
 from ..groups import authors
 from ..groups.delivery import member
@@ -65,10 +65,8 @@ async def participates(runtime, room, uid):
 
 
 def boundary(runtime, room):
-    if room.last_lisa is not None:
-        return room.last_lisa
-    # Старый state.bin не хранит отдельную позицию последней доставки.
-    for row in runtime.store.events(room, outgoing_only=True):
+    # Последняя публикация другого образа не обрывает историю этого режима.
+    for row in lisa_mode.history(runtime.store.events(room, outgoing_only=True)):
         return row.get("boundary", row["seq"] - 1)
     return 0
 
@@ -137,10 +135,10 @@ def _after_visit(runtime, room):
     start = boundary(runtime, room)
     # Сообщение могло ждать блокировку во время отправки Лизы. Порядок
     # записи в журнал в этом случае отличается от порядка в Telegram.
-    delivered = list(runtime.store.events(room, after=start, outgoing_only=True))
+    delivered = list(lisa_mode.history(runtime.store.events(room, after=start, outgoing_only=True)))
     last_mid = max((mid for r in delivered for mid in r["ids"]), default=0)
     last_at = max((r["at"] for r in delivered), default=0)
-    for row in runtime.store.events(room, after=start):
+    for row in lisa_mode.history(runtime.store.events(room, after=start)):
         if not row["uid"] or not row["ids"]:
             continue
         if row["ids"][0] <= last_mid or row["at"] < last_at:
@@ -156,7 +154,7 @@ def _period_rows(runtime, room, item):
         return
     now = runtime.now()
     start = day_start(now) - (6 * 86400 if item.period == "week" else 0)
-    for row in runtime.store.events(room, outgoing_only=not people):
+    for row in lisa_mode.history(runtime.store.events(room, outgoing_only=not people)):
         if row["at"] < start:
             # Входящее событие может опоздать и попасть в журнал после более свежих.
             if not row["uid"]:
@@ -249,7 +247,7 @@ async def snapshot(runtime, item):
     chosen = {seq for seq, _ in item.refs}
     events = runtime.store.events(room, after=item.refs[0][0] - 1, until=item.refs[-1][0],
                                   outgoing_only=not item.has_people)
-    rows = [r for r in events if r["seq"] in chosen][::-1]
+    rows = [r for r in events if r["seq"] in chosen and r.get("wartime", False) == item.wartime][::-1]
     if current_refs(room, rows) != item.refs:
         raise Unavailable("Состав разрешённых сообщений изменился.")
     if item.parent:
@@ -281,13 +279,16 @@ async def prepare(runtime, item, edition):
 
 
 async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=None):
+    with lisa_mode.using(item.wartime):
+        return await _generate(runtime, book, item, choose=choose, mask=mask, reviewer=reviewer)
+
+
+async def _generate(runtime, book, item, *, choose, mask, reviewer):
     def require_access():
         if not book.current(item):
             raise Unavailable("Черновик устарел.")
         if item.mode == "war" and item.identity:
-            grant = profile(runtime.bot, item.owner)
-            if not grant or grant.identity != item.identity or not grant.allows("war"):
-                raise Unavailable("Нет доступа к /war.")
+            raise Unavailable("Нет доступа к /news.")
         if not item.identity or reviewer:
             return
         if runtime.paused():
@@ -397,7 +398,7 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
             temperature = 0.2
             sections = {key: sections[key] for key in ("Личность Лизы", "Расположение духа", "Названия мест")
                         if key in sections}
-            if mode in {"free", "weather"}:
+            if mode in {"free", "weather"} and not item.wartime:
                 sections["Дневник"] = "Пиши для себя. В желаниях нет встреч и телесной близости."
         else:
             temperature = 0.75 if mode == "war" else edition.temperature(mode, apples.MASK, 0.85)

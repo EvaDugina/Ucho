@@ -162,6 +162,8 @@ async def test_one_failure_does_not_strand_live_message(tg, monkeypatch):
         (False, "/waiting аргумент"),
         (False, "/war"),
         (True, "/war"),
+        (False, "/news"),
+        (True, "/news"),
     ],
 )
 async def test_pending_war_after_admin_panel(rig, monkeypatch, draft, navigation):
@@ -171,9 +173,9 @@ async def test_pending_war_after_admin_panel(rig, monkeypatch, draft, navigation
         await rig.active()
         await private(rig, "/send")
         await click(rig, "Группа")
-        await click(rig, "О войне")
+        await click(rig, "Новости")
     else:
-        await private(rig, "/war")
+        await private(rig, "/news")
     await click(rig, "Прислать свою")
     started = asyncio.Event()
 

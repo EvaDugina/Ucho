@@ -1,4 +1,4 @@
-"""Привязка решений владельца к инциденту и шагам /war и /waiting."""
+"""Привязка решений владельца к инциденту и шагам /news и /waiting."""
 
 import asyncio
 import json
@@ -131,7 +131,7 @@ async def test_war_race(rig, monkeypatch, when):
 
     await rr.shutdown()
     attach(rig, monkeypatch)
-    await private(rig, "/war")
+    await private(rig, "/news")
     await click(rig, "Прислать свою")
     mount(rig)
     attach(rig, monkeypatch)
@@ -178,7 +178,7 @@ async def test_war_handoff(rig, monkeypatch, fault):
 
     await rr.shutdown()
     attach(rig, monkeypatch)
-    await private(rig, "/war")
+    await private(rig, "/news")
     await click(rig, "Прислать свою")
     mount(rig)
     attach(rig, monkeypatch)

@@ -4,12 +4,12 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
-from .. import session_log, telegram_ids
+from .. import lisa_mode, session_log, telegram_ids
 from ..groups.state import MOSCOW
 from ..lisa_text import contains_link
 from ..services import apples, war_voice
 from . import compose, delivery, draft_state, health, preferences
-from .access import allowed, profile
+from .access import profile
 from .compose import AUDIENCES, COMMANDS, Unavailable
 from .ledger import safe, track
 from .preferences import PERIODS, SURROUNDINGS, SWITCHES
@@ -53,8 +53,8 @@ class Publisher(Review):
 
     def original(self, mid):
         event = original(self.ui.bot.id, mid)
-        if event["metadata"]["mode"] == "war" and not allowed(self.ui.bot, self.ui.owner, "war"):
-            raise Unavailable("Нет доступа к /war.")
+        if event["metadata"]["mode"] == "war" and not self.chief:
+            raise Unavailable("Нет доступа к /news.")
         return event
 
     def button(self, item, title, action, arg=None):
@@ -125,6 +125,7 @@ class Publisher(Review):
             item.text = event["text"]
             mode = event["metadata"]["mode"]
             item.source_mode = mode
+            item.wartime = event["metadata"].get("wartime", False)
             item.entities = event["metadata"].get("entities", [])
             item.mode = mode if mode in {"poem", "war"} else "free"
             if mode == "war":
@@ -133,9 +134,9 @@ class Publisher(Review):
         await self.act(item.id, item.version, "open")
 
     async def modes(self, item):
-        await self.ui.post("Что Лиза сделает?", *[
+        await self.ui.post("Что Лиза сделает?\nРежим Лизы · " + lisa_mode.label(item.wartime), *[
             self.button(item, command.title, "mode", mode) for mode, command in COMMANDS.items()
-            if mode != "war" or allowed(self.ui.bot, self.ui.owner, "war")
+            if mode != "war" or self.chief
         ], self.button(item, "Отмена", "cancel"))
 
     async def history_access(self, item, *, refresh):
@@ -284,6 +285,7 @@ class Publisher(Review):
         if item.identity and item.refs:
             item.captured = True
         header = [f"Предпросмотр · {delivery.identity(item)} · версия {item.version}"]
+        header.append(lisa_mode.preview(item.wartime))
         if details := war_voice.preview(item.war):
             header.append(details)
         if item.comment:
@@ -401,7 +403,7 @@ class Publisher(Review):
             self.edits = {key: value for key, value in self.edits.items() if value[0] != pid}
             draft_state.advance(self.book, item, action)
             title = COMMANDS[item.mode].title if item.mode else "Готовая реплика"
-            with track(self.runtime.bot, "/send · " + title, self.chief):
+            with track(self.runtime.bot, "/send · " + title, self.chief), lisa_mode.using(item.wartime):
                 await self.perform(item, action, arg)
         except Unavailable as exc:
             if not self.book.current(item) or item.stage != "draft":
@@ -435,8 +437,8 @@ class Publisher(Review):
             await self.masks(item)
             return
         if action == "mode":
-            if arg == "war" and not allowed(self.ui.bot, self.ui.owner, "war"):
-                raise Unavailable("Нет доступа к /war.")
+            if arg == "war" and not self.chief:
+                raise Unavailable("Нет доступа к /news.")
             draft_state.configure(item, action, arg)
             if arg == "war":
                 self.book.save(item)

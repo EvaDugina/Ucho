@@ -82,7 +82,7 @@ class Grant:
 
     def allows(self, key, chat=None):
         if key in GLOBAL:
-            return self.options.get(key, key != "war")
+            return self.options.get(key, True)
         if key in LOCAL:
             role = self.role_at(chat)
             if role not in PRESETS:
@@ -109,21 +109,17 @@ class Grant:
     def publication_rights(self, chat):
         versions = self.publication_versions.get(str(chat), {})
         rights = {k: versions.get(k, "") for k in PUBLICATION_RIGHTS if self.allows(k, chat)}
-        if self.allows("war"):
-            rights["war"] = self.command_versions.get("war", "")
         return rights
 
     def permits_target(self, item, key, target):
         chat = target["chat"]
         if (self.identity != item.identity or target.get("revoked") or not self.allows(key, chat)
-                or (item.mode == "war" and not self.allows("war"))):
+                or item.mode == "war"):
             return False
         if not item.frozen and item.stage == "draft":
             return True
         # Для прежнего предпросмотра без снимка нужна новая публикация.
         rights = target.get("rights", {})
-        if item.mode == "war" and rights.get("war") != self.command_versions.get("war", ""):
-            return False
         return key not in PUBLICATION_RIGHTS or rights.get(key) == self.publication_versions.get(
             str(chat), {}
         ).get(key, "")

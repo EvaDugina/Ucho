@@ -10,7 +10,7 @@ from pathlib import Path
 
 from cryptography.fernet import Fernet, InvalidToken
 
-from .. import config
+from .. import config, lisa_mode
 from ..groups.state import token
 from ..groups.store import _seal, _write
 
@@ -39,6 +39,7 @@ class Publication:
     text: str = ""
     source: str = ""
     source_mode: str = ""
+    wartime: bool = False
     entities: list[dict] = field(default_factory=list)
     edit: str = ""
     mask: str = ""
@@ -194,7 +195,8 @@ class Publications:
 
     def create(self, rooms, everyone=False, grant=None, via_review=False):
         item = Publication(grant.uid if grant else self.owner, [recipient(room) for room in rooms],
-                           everyone=everyone, identity=grant.identity if grant else "", via_review=via_review)
+                           wartime=lisa_mode.current(), everyone=everyone,
+                           identity=grant.identity if grant else "", via_review=via_review)
         self._check_paths()
         _write(self._key(item.id), Fernet.generate_key())
         self.items[item.id] = item

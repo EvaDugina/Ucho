@@ -7,13 +7,21 @@ from hashlib import sha256
 from pathlib import Path
 from typing import Literal
 
-from pydantic import ConfigDict, Field, TypeAdapter, ValidationInfo, create_model, model_validator
+from pydantic import (
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+    ValidationInfo,
+    create_model,
+    model_validator,
+)
 
-from .. import command_catalog, formatting
+from .. import command_catalog, formatting, lisa_mode
 from ..groups import authors
 from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
-from . import garden_time
+from . import garden_time, wartime
 from .lisa_library import BLOCKS, FILES, Library
 
 PROMPTS = Path(__file__).resolve().parents[2] / "prompts"
@@ -347,6 +355,18 @@ class AppleEdition(Edition):
     context_defaults: dict[str, list[str]] = Field(default_factory=initial_sources)
     library: Library = Field(default_factory=Library)
 
+    _wartime: bool = PrivateAttr(default=False)
+
+    def in_wartime(self):
+        if self._wartime:
+            return self
+        prompts = {**self.prompts, "core/lisa.md": wartime.read(wartime.PERSONA),
+                   DIALOGUE: wartime.DIALOGUE, GREETING: "Гречневая крупа. Откуда такая нежность?"}
+        prompts.update({FILES[key]: value for key, value in wartime.SURROUNDINGS.items()})
+        edition = self.model_copy(update={"prompts": prompts})
+        edition._wartime = True
+        return edition
+
     def defaults(self, mode):
         return self.context_defaults["free" if mode == "weather" else mode]
 
@@ -507,6 +527,8 @@ class AppleEdition(Edition):
         return {k: mood for k, mood in self.moods.items() if k != exclude}
 
     def chooser(self, mode, exclude=None, *, dialogue=False, sources=None):
+        if self._wartime:
+            return wartime.chooser(self.choices(exclude))
         enabled = BLOCKS if sources is None else sources
         choices = []
         for k, (name, hint, _) in self.choices(exclude).items():
@@ -530,6 +552,8 @@ class AppleEdition(Edition):
         moods = self.moods
         if mask not in self.available(task=task) or disposition not in moods:
             raise ValueError("Выберите действие Лизы.")
+        if self._wartime:
+            return wartime.sections(self, task, disposition, dialogue, REACTION_VOICE)
         parts = {"Личность Лизы": self.prompts["core/lisa.md"].strip(), "Маска": self.masks[MASK].text.strip()}
         # При генерации тексты блоков уже находятся в зафиксированном контексте обоих шагов.
         enabled = BLOCKS if sources is None else sources
@@ -642,7 +666,9 @@ def published():
 
 def validate_prompts():
     if not _source(WAR_FILE).strip():
-        raise ValueError("Нужны правила /war.")
+        raise ValueError("Нужны правила /news.")
+    if not wartime.read(wartime.PERSONA) or not wartime.read(wartime.EXAMPLES) or set(wartime.HINTS) != set(MOODS):
+        raise ValueError("Неполные инструкции военного положения.")
     first = _source(GROUP_FIRST).strip()
     if not first or len(first) > 4000:
         raise ValueError("Для знакомства с группой нужна одна реплика.")
@@ -666,7 +692,9 @@ def active_edition():
     from .. import model_context
 
     edition = getattr(model_context.experiment.get(), "edition", None)
-    return edition if isinstance(edition, AppleEdition) else published()
+    if isinstance(edition, AppleEdition):
+        return edition
+    return published().in_wartime() if lisa_mode.current() else published()
 
 
 def prepare_input(mode, text, context, returning, dialogue, day_part, weather):
