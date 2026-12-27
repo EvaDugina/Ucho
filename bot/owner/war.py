@@ -11,6 +11,7 @@ from ..groups.state import token
 from ..services import dialogue_memory, dialogue_pause
 from ..services import war_news as news
 from ..services import war_voice as voice
+from ..validation import safe_user_text
 from .access import allowed
 from .compose import Unavailable
 from .ledger import office, safe, track
@@ -76,6 +77,11 @@ def material(message):
     }}
 
 
+def dialogue_text(value):
+    text, truncated = safe_user_text(value)
+    return text if not truncated and not text.startswith("/") else ""
+
+
 def hold_offline(bot_id, message):
     uid = message.chat.id
     state = pending_input(bot_id, uid)
@@ -84,6 +90,8 @@ def hold_offline(bot_id, message):
     # Намерение во время простоя не определяем автоматически.
     if state["material"]:
         return state["origin"] == message.message_id
+    if not dialogue_text(message.text or message.caption):
+        return False
     state.update(origin=message.message_id, material=material(message))
     atomic_write_json(input_path(bot_id, uid), state)
     return True
@@ -124,6 +132,11 @@ class WarMenu:
         self.check(self.pending)
         if self.running == self.pending:
             raise Unavailable("Обрабатываю материал /war.")
+        if self.step in ("source", "dialogue") and self.material:
+            if not dialogue_text(self.material["message"].get("text")):
+                # Старая версия могла сохранить пустую пересылку и уже принятый
+                # выбор. Открываем новый ввод с новым ключом для кнопок.
+                return await self.act(self.pending, "own")
         if self.step == "dialogue":
             return self.transfer_dialogue()
         if self.step != "source":
@@ -153,6 +166,8 @@ class WarMenu:
         if not self.material or key != self.pending:
             raise Unavailable("Этот выбор уже закрыт.")
         saved = self.material
+        if choice in ("war", "dialogue") and not dialogue_text(saved["message"].get("text")):
+            return await self.act(key, "own")
         if choice == "war":
             return await self.act(key, "input", saved["source"])
         if choice == "dialogue":
@@ -174,6 +189,9 @@ class WarMenu:
         if self.material:
             self.ui.store.remember_service(self.ui.owner, message.message_id)
             return await self.clarify()
+        if not dialogue_text(message.text or message.caption):
+            return await self.ui.post("Не вижу текста. Пришли текст или пересылку с подписью.",
+                                      ("Отмена", self.act, self.pending, "cancel"))
         self.origin = message.message_id
         parent = message.reply_to_message
         explicit = parent and parent.message_id == self.prompt and parent.chat.id == self.ui.owner

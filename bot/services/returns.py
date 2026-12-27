@@ -12,7 +12,7 @@ from .. import request_runtime as requests
 from ..errors import LLMError
 from ..middleware import is_private_user_chat
 from ..owner.ledger import office, safe
-from ..owner.war import hold_offline, pending_input
+from ..owner.war import dialogue_text, hold_offline, pending_input
 from ..repositories import request_state as journal
 from ..validation import safe_user_text
 from . import answer_context, dialogue_pause
@@ -81,10 +81,10 @@ def accept_war(bot, uid, key):
             or uid != userctx.current_uid() or dialogue_pause.paused(bot.id, uid)):
         raise ValueError("invalid dialogue handoff")
     message = Message.model_validate(saved["material"]["message"], context={"bot": bot})
-    text, truncated = safe_user_text(message.text or "")
+    text = dialogue_text(message.text)
     if (message.message_id != saved["origin"] or not is_private_user_chat(message, uid)
             or not message.from_user or message.from_user.id != uid or message.from_user.is_bot
-            or not text or truncated or text.startswith("/")):
+            or not text):
         raise ValueError("invalid dialogue material")
     state = journal.load_state()
     record = journal.bot_state(state, bot.id)
@@ -206,12 +206,37 @@ def queued(bot_id):
     return bool(journal.bot_state(journal.load_state(), bot_id).get("returns"))
 
 
+def _recover_admission(record, bot_id):
+    """Обрыв живого ввода после записи raw, до фиксации seen.
+
+    Добавляем исходную реплику в начало того же периода, в том числе при
+    пустой выдаче. Повторная выдача могла уже попасть в backlog через collect.
+    """
+    latest = record["latest"]
+    identity = latest.get("id", "")
+    if (latest.get("status") != "admitting" or not identity.startswith("message:")
+            or journal._seen(record, bot_id, identity)):
+        return
+    event = journal.interrupted_event(identity, bot_id=bot_id)
+    if not event or event["metadata"].get("maintenance"):
+        return
+    if (not event["metadata"].get("dialogue") or event["kind"] != "note"
+            or not event["text"].strip() or event["text"].lstrip().startswith("/")):
+        raise ValueError("unexpected interrupted input")
+    batch = record.setdefault("backlog", {"sid": uuid4().hex, "messages": []})
+    if event["event_id"] in batch["messages"]:
+        raise ValueError("inconsistent admission")
+    batch["messages"].insert(0, event["event_id"])
+    record["seen"].append(identity)
+
+
 def seal_pending(bot_id):
     state = journal.load_state()
     dialogue_pause.validate_active(state, bot_id)
     record = journal.bot_state(state, bot_id)
     recovering = "writing" in record.get("backlog", {})
     _recover_writing(record, bot_id)
+    _recover_admission(record, bot_id)
     if commands := record.pop("delayed_commands", []):
         # После остановки намерение уже устарело. Применяем правило команд за простой.
         record["seen"].extend(commands)
@@ -311,7 +336,10 @@ async def next_batch(bot, uid):
             return None
         batch = record["returns"][0]
         sid = batch["sid"]
-        if record["latest"].get("delivery", {}).get("session") == sid:
+        delivery = record["latest"].get("delivery")
+        if delivery and delivery["session"] == sid:
+            if not batch["messages"] or delivery["metadata"].get("answer_to") != batch["messages"][-1]:
+                raise ValueError("unexpected delivery for queued input")
             close(bot.id, sid)
             continue
         if not batch["messages"]:
@@ -334,8 +362,9 @@ async def next_batch(bot, uid):
         if any(event["role"] != "user" or event.get("telegram_bot_id") != bot.id for event in series):
             raise ValueError("invalid return reference")
         last = series[-1]["event_id"]
-        if any(e["metadata"].get("answer_to") == last and not e["metadata"].get("partial")
-               for e in events.values()):
+        if any(e["role"] == "assistant" and e.get("telegram_bot_id") == bot.id
+               and e["session_id"] == sid and e["metadata"].get("answer_to") == last
+               and not e["metadata"].get("partial") for e in events.values()):
             close(bot.id, sid)
             continue
         return batch, series, record["latest"].get("id") == "return:" + last

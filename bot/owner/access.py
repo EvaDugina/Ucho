@@ -44,6 +44,7 @@ TOPICS = {
     "daily": "Итоги дня",
     "weekly": "Итоги недели",
 }
+PUBLICATION_RIGHTS = ("submit", "publish", "broadcast")
 WRITING = {"generate", "edit", "submit"}
 PRESETS = {
     "admin": set(LOCAL),
@@ -73,6 +74,7 @@ class Grant:
     command_versions: dict[str, str] = field(default_factory=dict)
     version: str = field(default_factory=token)
     identity: str = field(default_factory=token)
+    publication_versions: dict[str, dict[str, str]] = field(default_factory=dict)
 
     def role_at(self, chat):
         role = self.rooms.get(str(chat), "")
@@ -95,6 +97,37 @@ class Grant:
             return self.options.get("alert:" + key, default)
         return False
 
+    def revoke_publication_rights(self, previous):
+        # Версии живут в той же транзакции, что и назначение. Возврат права
+        # не отменяет отзыв, даже если карточки не успели обновиться.
+        self.publication_versions = previous.publication_versions
+        for chat in previous.rooms:
+            for key in PUBLICATION_RIGHTS:
+                if previous.allows(key, chat) and not self.allows(key, chat):
+                    self.publication_versions.setdefault(chat, {})[key] = token()
+
+    def publication_rights(self, chat):
+        versions = self.publication_versions.get(str(chat), {})
+        rights = {k: versions.get(k, "") for k in PUBLICATION_RIGHTS if self.allows(k, chat)}
+        if self.allows("war"):
+            rights["war"] = self.command_versions.get("war", "")
+        return rights
+
+    def permits_target(self, item, key, target):
+        chat = target["chat"]
+        if (self.identity != item.identity or target.get("revoked") or not self.allows(key, chat)
+                or (item.mode == "war" and not self.allows("war"))):
+            return False
+        if not item.frozen and item.stage == "draft":
+            return True
+        # Для прежнего предпросмотра без снимка нужна новая публикация.
+        rights = target.get("rights", {})
+        if item.mode == "war" and rights.get("war") != self.command_versions.get("war", ""):
+            return False
+        return key not in PUBLICATION_RIGHTS or rights.get(key) == self.publication_versions.get(
+            str(chat), {}
+        ).get(key, "")
+
     def subscribed(self, topic, chat=None):
         if topic in self.muted or not self.allows(topic, chat):
             return False
@@ -113,7 +146,11 @@ class Grant:
         )
 
     def dump(self):
-        return json.dumps(asdict(self), ensure_ascii=False)
+        data = asdict(self)
+        # Номинации до обновления используют побайтовую сверку при назначении.
+        if not self.publication_versions:
+            data.pop("publication_versions")
+        return json.dumps(data, ensure_ascii=False)
 
 
 def profiles(db):
@@ -211,6 +248,7 @@ class Directory:
                 old = Grant(**json.loads(row[0]))
                 if old.version != grant.version:
                     return False
+                grant.identity = old.identity
                 grant.muted, grant.time = old.muted, old.time
                 grant.command_versions = old.command_versions
                 for command in DELEGATED:
@@ -228,6 +266,11 @@ class Directory:
                 db.execute("DELETE FROM delegates WHERE uid=?", (grant.uid,))
             else:
                 self.fill(grant)
+                if row:
+                    grant.revoke_publication_rights(old)
+                else:
+                    grant.identity = token()
+                    grant.publication_versions = {}
                 grant.version = token()
                 save(db, grant)
             if remove:
@@ -269,9 +312,11 @@ class Directory:
                 source, target = str(old), str(new)
                 if source not in grant.rooms:
                     continue
+                previous = Grant(**json.loads(grant.dump()))
                 grant.rooms[target] = grant.rooms[source]
                 grant.rooms[source] = ""
                 grant.overrides[target] = grant.overrides.pop(source, {})
+                grant.revoke_publication_rights(previous)
                 grant.version = token()
                 save(db, grant)
 

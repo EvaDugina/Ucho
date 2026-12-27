@@ -11,7 +11,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 from openai import AsyncOpenAI
 
-from bot import config, llm, session, session_log, userctx
+from bot import config, llm, request_runtime, session, session_log, userctx
 from bot.devweb import __main__ as entrypoint
 from bot.devweb import books, generation, history, provider, server
 from bot.devweb.chat import RETENTION_MS, Chat
@@ -19,7 +19,7 @@ from bot.devweb.generation import preview
 from bot.devweb.lab import Job, fork
 from bot.devweb.server import Studio, create_app
 from bot.devweb.settings import DEFAULT_MODEL, MODELS, Drafts
-from bot.services import voice_service
+from bot.services import session_messages, voice_service
 from bot.voice_config import ReactionOptions
 
 
@@ -52,7 +52,29 @@ def reply(data):
 
 
 async def settle(chat):
-    await asyncio.wait_for(asyncio.gather(*chat.tasks), 5)
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    details = []
+
+    def observe():
+        # Стек после отмены заканчивается на shield. До отмены виден сам шаг.
+        request = request_runtime._active.get((chat.bot.id, chat.uid))
+        coro = request.task.get_coro() if request and request.task else None
+        chain = []
+        while hasattr(coro, "cr_code"):
+            chain.append(coro.cr_code.co_name)
+            coro = coro.cr_await
+        details.append(f"lag={loop.time() - start - 4.95:.3f}s, stack={chain}")
+
+    alarm = loop.call_later(4.95, observe)
+    try:
+        await asyncio.wait_for(asyncio.gather(*chat.tasks), 5)
+    except TimeoutError as exc:
+        turn = chat.turns[-1]
+        exc.add_note(f"{details}, status={turn['status']}, messages={len(turn['messages'])}")
+        raise
+    finally:
+        alarm.cancel()
 
 
 def minimal(drafts, **enabled):
@@ -63,6 +85,41 @@ def minimal(drafts, **enabled):
                          "input": "Пора", "answer": "Эталон."}]
     data["reaction_options"] = {**dict.fromkeys(ReactionOptions.model_fields, False), **enabled}
     drafts.commit(data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded", [False, True])
+async def test_cancel_around_answer_commit(as_user, tmp_path, monkeypatch, recorded):
+    drafts = Drafts(tmp_path / "config.json")
+    studio = Studio("key", drafts)
+    minimal(drafts)
+    chat = Chat(as_user)
+    reached = asyncio.Event()
+    send = session_messages.send_question
+
+    async def stop_at_boundary(*args, **kwargs):
+        if recorded:
+            await send(*args, **kwargs)
+        reached.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(session_messages, "send_question", stop_at_boundary)
+    monkeypatch.setattr(llm._client.chat.completions, "create",
+                        AsyncMock(return_value=Fragments(['{"reaction":"Готово."}'])))
+    try:
+        turn = chat.submit(studio.dispatcher, drafts, "Первая", DEFAULT_MODEL, None)
+        await asyncio.wait_for(reached.wait(), 5)
+        task, = chat.tasks
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert turn["status"] == ("готово" if recorded else "прервано")
+        assert len(turn["messages"]) == int(recorded)
+        assert sum(e["text"] == "Готово." for e in session_log.iter_events()) == int(recorded)
+        assert not chat.waiting and (chat.bot.id, chat.uid) not in request_runtime._active
+    finally:
+        await chat.bot.session.close()
+        drafts.db.close()
 
 
 @pytest.mark.asyncio

@@ -35,7 +35,7 @@ class Review:
         if not item.identity:
             return self.chief and item.owner == self.ui.owner
         grant = self.grant(item)
-        return bool(grant and not target.get("revoked") and grant.allows(key, target["chat"]))
+        return bool(grant and grant.permits_target(item, key, target))
 
     def has(self, item, key):
         if not item.identity:
@@ -43,10 +43,10 @@ class Review:
         grant = self.grant(item)
         if not grant:
             return False
-        chats = [t["chat"] for t in item.recipients if not t.get("revoked")]
+        targets = [t for t in item.recipients if not t.get("revoked")]
         # Текст общий. Изменять его можно только с разрешения во всех оставшихся беседах.
-        checks = (grant.allows(key, chat) for chat in chats)
-        return bool(chats) and (all(checks) if key in {"generate", "edit"} else any(checks))
+        checks = (grant.permits_target(item, key, t) for t in targets)
+        return bool(targets) and (all(checks) if key in {"generate", "edit"} else any(checks))
 
     def visible(self, item):
         if item.stage == REVIEW:

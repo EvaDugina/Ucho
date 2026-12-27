@@ -102,8 +102,19 @@ def append(
         timestamp = _ts(at)
         path = _session_file(d, session_id, timestamp)
         line_no = 0
+        separator = ""
         if path.exists():
-            line_no = sum(1 for line in path.read_text(encoding="utf-8").split("\n") if line.strip())
+            content = path.read_bytes().decode("utf-8")
+            lines = content.split("\n")
+            line_no = sum(1 for line in lines if line.strip())
+            # У последнего целого JSON может не быть LF. Проверяем хвост
+            # до открытия на запись, разделитель дописываем вместе с событием.
+            if tail := lines[-1]:
+                if tail.strip():
+                    last = json.loads(tail)
+                    if not _readable_event(last) or last["session_id"] != session_id:
+                        raise ValueError("invalid final session event")
+                separator = "\n"
         telegram_mid = int(message_id) if message_id is not None else None
         entry = {
             "event_id": f"{session_id}:{line_no + 1:06d}",
@@ -126,7 +137,7 @@ def append(
         if domain is not None:
             entry["domain"] = domain
         with path.open("a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+            f.write(separator + json.dumps(entry, ensure_ascii=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
         if not line_no and required:
@@ -210,7 +221,23 @@ def _readable_event(row):
                 or not all(type(mid) is int and mid > 0 for mid in ids)
                 or len(set(ids)) != len(ids) or ids[0] != row.get("telegram_message_id")):
             return False
+    if not isinstance(row.get("ts"), str):
+        return False
+    # Старые журналы содержат и числовые метки времени в виде строки.
+    if not row["ts"].isascii() or not row["ts"].isdecimal():
+        try:
+            datetime.fromisoformat(row["ts"])
+        except ValueError:
+            return False
     meta = row["metadata"]
+    reply = meta.get("reply")
+    if reply is not None and (not isinstance(reply, dict) or reply.get("role") not in ("assistant", "user")
+                              or not isinstance(reply.get("text"), str) or not reply["text"].strip()):
+        return False
+    question = meta.get("ask_event_id")
+    if question is not None and (not isinstance(question, str) or not question.strip()
+                                 or not reply or reply["role"] != "assistant"):
+        return False
     return (all(meta.get(k) is None or isinstance(meta[k], str)
                 for k in ("answer_to", "variant_of", "mode", "lisa_mask"))
             and all(n is None or type(n) is int for n in (meta.get("order"), row.get("telegram_message_id"))))
@@ -254,6 +281,11 @@ def iter_events(*, strict: bool = False, sessions: set[str] | None = None) -> li
                         raise ValueError("invalid raw line") from exc
                     log.warning("bad session log json in %s:%s", path, idx)
                     continue
+                if strict and sessions and isinstance(row, dict):
+                    sid = row.get("session_id")
+                    if (not isinstance(sid, str) or sid not in sessions
+                            or not path.name.endswith(f"_{filename_uuid(sid)}.jsonl")):
+                        raise ValueError("session file does not match event")
                 if not _readable_event(row):
                     if strict:
                         raise ValueError("invalid raw event")

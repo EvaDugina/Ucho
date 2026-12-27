@@ -163,6 +163,8 @@ async def send_question(
                 q_num=q_num, domain=domain, metadata=details,
             )
             if complete:
+                if active := model_context.experiment.get():
+                    active.answer_recorded = True
                 if letter:
                     request_runtime.current().recorded = letter["request"]
                 session.voice_sent(details)

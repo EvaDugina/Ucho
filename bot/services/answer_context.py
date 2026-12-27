@@ -45,7 +45,8 @@ def quote(message):
         return None
     # В выделенном фрагменте может остаться только аргумент команды.
     parent_text, _ = safe_user_text(original.text or original.caption or "")
-    if parent_text.startswith("/"):
+    if parent_text.startswith("/") or (message.quote and not parent_text):
+        # Старые файлы паузы могли оставить выделение без исходной подписи.
         return None
     text = message.quote.text if message.quote else original.text or original.caption
     if text and author:

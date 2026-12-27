@@ -112,6 +112,11 @@ def validate_delivery(latest, bot_id):
             raise ValueError("invalid reaction source")
     elif source is not None or item["kind"] != ("question" if meta["mode"] == "question" else "miniature"):
         raise ValueError("invalid command delivery")
+    if "question_retry_at" in item:
+        due = item["question_retry_at"]
+        if (type(due) not in (int, float) or not 0 < due < 10**12 or item.get("prompt") is not None
+                or item["status"] != "unknown"):
+            raise ValueError("invalid question retry")
     for key in ("prompt", "reply", "decision"):
         value = item.get(key)
         if value is not None and (type(value) is not int or value <= 0):
@@ -155,15 +160,17 @@ def save_state(state: dict, *, sync_parent=True) -> None:
     atomic_write_json(userctx.user_root() / "_request.json", state, sync_parent=sync_parent)
 
 
-def interrupted_event(key):
+def interrupted_event(key, *, bot_id=None):
     """Редкая сверка после прерывания между append и фиксацией seen."""
     prefix, _, mid = key.partition(":")
     if prefix != "message" or not mid.isdecimal():
         return None
     # Не применяем строгую проверку к несвязанным старым сессиям.
+    if bot_id is None:
+        bot_id = telegram_ids.current_bot_id()
     matches = [e for e in session_log.iter_events()
                if e.get("role") == "user" and e.get("telegram_message_id") == int(mid)
-               and e.get("telegram_bot_id") == telegram_ids.current_bot_id()]
+               and e.get("telegram_bot_id") == bot_id]
     if len(matches) > 1:
         raise ValueError("ambiguous interrupted request")
     return matches[0] if matches else None

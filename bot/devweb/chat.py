@@ -351,7 +351,7 @@ class Chat:
                                                     and s["status"] == "готово" for s in turn["steps"]):
                 turn["voice"] = current.voice_mask
         except asyncio.CancelledError:
-            turn["status"] = "прервано"
+            active.interrupt()
             raise
         except Exception:
             turn["status"] = "ошибка"

@@ -211,7 +211,7 @@ async def run(
     *, prepare: Callable[[], Awaitable[dict]] | None = None, resume: bool = False,
     guard: Callable[[], bool] | None = None,
     claim: Callable[[dict], bool] | None = None,
-    delayed: bool = False,
+    delayed: bool = False, input_session: str | None = None,
 ) -> bool:
     """Приём сериализован отдельно от генерации; каждый принятый текст успевает в raw."""
     from . import session
@@ -269,6 +269,8 @@ async def run(
                 record["seen"].append(request_id)
             record["latest"] = {"id": request_id, "status": "admitting" if prepare else "running",
                                 "raw_event_id": None}
+            if input_session:
+                record["latest"]["session_id"] = retry_event["session_id"] if retry_event else input_session
             record.pop("context_editor", None)
             save_state(state)
             if previous is not None:

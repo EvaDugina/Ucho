@@ -82,6 +82,8 @@ def reply_for(bot_id, message_id):
     chat = telegram_ids.ChatMessages(bot_id, None)
     for event in reversed(session_log.iter_events()):
         if message_id in chat.message_ids(event):
+            if event["role"] == "user" and (event["kind"] == "war" or event["text"].lstrip().startswith("/")):
+                return None
             return {"role": event["role"], "text": event["text"]}
 
 
@@ -180,7 +182,8 @@ def context(bot_id, event, edition, *, sources=("history", "memory"), before=Non
             return {}
         before = event["event_id"]
         reply = event["metadata"].get("reply") or reply
-        if not reply and event.get("reply_to_message_id"):
+        # Явный отказ от цитаты при приёме нельзя отменять поиском по ID.
+        if not reply and "reply" not in event["metadata"] and event.get("reply_to_message_id"):
             reply = reply_for(bot_id, event["reply_to_message_id"])
     result = {"reply": reply} if reply else {}
     if not {"history", "memory"}.intersection(sources):

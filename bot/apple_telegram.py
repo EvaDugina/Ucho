@@ -264,13 +264,16 @@ async def react(message: Message):
                     await returns.finish_user(message.bot, message.chat.id)
                 return
 
+    # Путь к будущему raw фиксируется вместе с admitting. Иначе после обрыва
+    # повреждённую новую сессию невозможно отличить от старого архива.
+    input_session = secrets.token_hex(16)
+
     async def prepare():
         if (active := model_context.experiment.get()) and active.is_retry:
             return active.retry_prepared
         retry = request_runtime.current().retry_event
         old = _new_entry(persist_empty=False)
-        if retry:
-            session.get().id = retry["session_id"]
+        session.get().id = retry["session_id"] if retry else input_session
         reply = answer_context.quote(message)
         metadata = {"dialogue": True, "reply": reply}
         service = office(message.bot)
@@ -319,7 +322,8 @@ async def react(message: Message):
     active = model_context.experiment.get()
     try:
         await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work,
-                                  prepare=prepare, resume=bool(active and active.is_retry))
+                                  prepare=prepare, resume=bool(active and active.is_retry),
+                                  input_session=input_session)
     except VaultError:
         # Ошибка обязательной записи возникает до запуска задачи с генерацией.
         log.exception("failed to save incoming letter uid=%s", message.chat.id)

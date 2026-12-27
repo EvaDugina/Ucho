@@ -221,6 +221,9 @@ class Publisher(Review):
         if item.frozen:
             return
         rooms = self.targets(item.source or None, review=item.via_review) if item.everyone else [compose.group(self.runtime, item)]
+        grant = self.grant(item)
+        if item.identity and not grant:
+            raise Unavailable("Назначение изменилось. Начни заново через /send.")
         targets = []
         for room in rooms:
             async with self.runtime.locks[room.chat]:
@@ -229,7 +232,10 @@ class Publisher(Review):
                     continue
                 try:
                     if await self.runtime.check(room, writing=True):
-                        targets.append(recipient(room))
+                        target = recipient(room)
+                        if grant:
+                            target["rights"] = grant.publication_rights(room.chat)
+                        targets.append(target)
                 except Exception:
                     # При сбое проверки не обещаем доставку в эту беседу.
                     continue
@@ -281,7 +287,10 @@ class Publisher(Review):
         active = 0
         for target in item.recipients:
             room = self.runtime.rooms.get(target["chat"])
-            available = not target.get("revoked") and eligible(self.runtime.store, room, target)
+            allowed = self.permitted(item, item.permission, target)
+            if not item.everyone:
+                allowed |= self.permitted(item, "submit", target)
+            available = allowed and eligible(self.runtime.store, room, target)
             active += int(bool(available))
             header.append("• " + destination(target) + ("" if available else " · пропуск"))
         if not active:

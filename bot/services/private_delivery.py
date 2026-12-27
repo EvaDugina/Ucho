@@ -3,7 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
+from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import ForceReply
 
 from .. import model_context, session, session_log, userctx
@@ -132,10 +134,10 @@ def confirmed_prefix(letter, events=None):
     return known, complete
 
 
-def reconcile(bot_id, latest, *, verify=False):
+def reconcile(bot_id, latest):
     """Восстанавливаем обе стороны записи только по подтверждённым Telegram ID."""
     letter = latest.get("delivery")
-    if not letter or (letter["status"] == "sent" and letter.get("recorded") and not verify):
+    if not letter:
         return
     if (letter["bot"] != bot_id or letter["uid"] != userctx.current_uid()
             or latest["id"] != letter["request"]):
@@ -147,8 +149,11 @@ def reconcile(bot_id, latest, *, verify=False):
     if len(ids) == len(letter["parts"]):
         if not complete:
             _record_prefix(letter)
-        letter.update(status="sent", recorded=True)
-        changed = True
+        if not letter.get("recorded") or letter["status"] != "sent":
+            # Восстановленные ID снимают и ранее запланированное уточнение.
+            letter.pop("question_retry_at", None)
+            letter.update(status="sent", recorded=True)
+            changed = True
     if changed:
         save(letter)
 
@@ -161,6 +166,23 @@ def permitted(bot, letter):
     return (bot.id == letter["bot"] and letter["uid"] == userctx.current_uid()
             and (not service or not service.book.epoch or _can_manage())
             and (meta["mode"] == "reaction" or _can_write(bot, meta["mode"], meta)))
+
+
+async def _schedule_question(bot, letter):
+    due = letter["question_retry_at"]
+    uid, key = letter["uid"], letter["request"]
+
+    async def retry():
+        await asyncio.sleep(max(0, due - time.time()))
+        with userctx.user_scope(uid):
+            if dialogue_pause.paused(bot.id, uid):
+                return
+            saved = current(bot.id)
+            if saved and saved["request"] == key and saved.get("question_retry_at") == due:
+                await clarify(bot)
+
+    with runtime.defer():
+        await runtime.after_admission(retry)
 
 
 async def clarify(bot):
@@ -178,7 +200,13 @@ async def clarify(bot):
     if letter["status"] == "resend_requested":
         await fulfill(bot, letter)
         return
-    if letter["status"] not in {"sending", "resending", "resend_unknown", "ask_again"}:
+    due = letter.get("question_retry_at")
+    if due is not None:
+        if due > time.time():
+            return await _schedule_question(bot, letter)
+        # Снимаем разрешение до сети. Даже два таймера могут отправить лишь один вопрос.
+        del letter["question_retry_at"]
+    elif letter["status"] not in {"sending", "resending", "resend_unknown", "ask_again"}:
         return
     # Даже при обрыве на самом вопросе второй вопрос автоматически не отправляется.
     letter.pop("prompt", None)
@@ -189,6 +217,14 @@ async def clarify(bot):
     prompt = MORE if letter["ids"] else ASK
     try:
         sent = await bot.send_message(uid, prompt + CHOICES, reply_markup=ForceReply())
+    except TelegramRetryAfter as exc:
+        if due is None:
+            letter["question_retry_at"] = time.time() + max(1, exc.retry_after)
+            if save(letter):
+                await _schedule_question(bot, letter)
+        else:
+            log.warning("delivery clarification rate limited twice uid=%s", uid)
+        return
     except Exception:
         log.warning("delivery clarification unavailable uid=%s", uid)
         return

@@ -12,6 +12,7 @@ from ..middleware import is_private_user_chat
 from ..owner.compose import Unavailable
 from ..owner.ledger import enqueue, office
 from ..repositories import request_state as journal
+from ..validation import safe_user_text
 
 STATE_ERRORS = (ValueError, TypeError, KeyError, OSError, VaultError, Unavailable)
 
@@ -97,8 +98,15 @@ def hold(bot, uid, message=None):
                 )
                 if parent.from_user and parent.chat.id == uid and parent.from_user.id in (uid, bot.id):
                     ref["from"] = dict(id=parent.from_user.id, first_name="Автор", is_bot=parent.from_user.is_bot)
-                    if parent.text:
-                        ref["text"] = parent.text
+                    body, _ = safe_user_text(parent.text or parent.caption or "")
+                    if body.startswith("/"):
+                        # Маркера достаточно, чтобы исключить и частичную цитату.
+                        ref["text"] = "/"
+                        data.pop("quote", None)
+                    elif body:
+                        ref["text" if parent.text else "caption"] = parent.text or parent.caption
+                if "text" not in ref and "caption" not in ref:
+                    data.pop("quote", None)
             atomic_write_json(key, data)
     incident = _incident(path, uid)["id"]
     sync_directory(path.parent)
@@ -165,21 +173,50 @@ def intercept(bot, message, *, offline=False):
         return not review
 
 
+def _input_id(row, bot_id, key):
+    if (not row or row.get("session_id") != key.rsplit(":", 1)[0]
+            or row.get("role") != "user" or row.get("telegram_bot_id") != bot_id
+            or type(row.get("telegram_message_id")) is not int or row["telegram_message_id"] <= 0
+            or row["kind"] != "note" or row["metadata"].get("dialogue") is not True
+            or not row["text"].strip() or row["text"].lstrip().startswith("/")):
+        raise ValueError("invalid dialogue input")
+    return row["telegram_message_id"]
+
+
 def validate_active(state, bot_id, *, request_id=""):
     """У входа, который ещё можно продолжить, проверяем только связанные с ним файлы."""
+    from . import apples
+
     record = state["bots"].get(str(bot_id), {})
+    sources = record.get("sources", {})
+    if not isinstance(sources, dict) or any(
+        not isinstance(values, list) or not all(isinstance(k, str) and k in apples.SOURCES for k in values)
+        for values in sources.values()
+    ):
+        raise ValueError("invalid dialogue sources")
     journal.check_index(record, bot_id, request_id)
     current = session.read_current()
     latest = record.get("latest", {})
     sessions = set()
-    if request_id and latest.get("id") == request_id and latest.get("status") == "admitting":
-        if original := journal.interrupted_event(request_id):
+    admitting = latest.get("status") == "admitting" and latest.get("id", "").startswith("message:")
+    if admitting and not latest.get("session_id"):
+        # До появления предварительного ID найти можно только читаемое событие.
+        if original := journal.interrupted_event(latest["id"], bot_id=bot_id):
+            _input_id(original, bot_id, original["event_id"])
             sessions.add(original["session_id"])
     if current and current.pending_answer_event_id:
         sessions.add(current.id)
     batches = list(record.get("returns", []))
     if pending := record.get("backlog"):
         batches.append(pending)
+    for batch in batches:
+        if any(type(batch.get(flag, False)) is not bool for flag in ("live", "commands")):
+            raise ValueError("invalid batch flags")
+        if batch.get("live") and (batch.get("commands") or
+                                  len(batch["messages"]) + int("writing" in batch) != 1):
+            raise ValueError("invalid live batch")
+    if len({batch["sid"] for batch in batches}) != len(batches):
+        raise ValueError("duplicate dialogue session")
     references = [key for batch in batches for key in batch["messages"]]
     sessions.update(batch["sid"] for batch in batches)
     # После обрыва между raw и seen исходная сессия может предшествовать серии.
@@ -188,22 +225,43 @@ def validate_active(state, bot_id, *, request_id=""):
         sessions.add(latest["session_id"])
     if letter := latest.get("delivery"):
         sessions.add(letter["session"])
+        for batch in batches:
+            if batch["sid"] == letter["session"] and (
+                not batch["messages"] or batch["messages"][-1] != letter["metadata"].get("answer_to")
+            ):
+                raise ValueError("delivery belongs to a different batch")
         if source := letter["metadata"].get("answer_to"):
             sessions.add(source.rsplit(":", 1)[0])
     if sessions:
         rows = session_log.iter_events(strict=True, sessions=sessions)
+        if admitting and latest.get("session_id"):
+            writes = [row for row in rows if row["session_id"] == latest["session_id"]]
+            if writes:
+                mid = _input_id(writes[0], bot_id, writes[0]["event_id"])
+                if len(writes) != 1 or latest["id"] != f"message:{mid}":
+                    raise ValueError("inconsistent live admission")
         events = {e["event_id"]: e for e in rows}
         if len(events) != len(rows) or len(set(references)) != len(references):
             raise ValueError("duplicate event in active dialogue")
         if letter:
             from .private_delivery import confirmed_prefix
             confirmed_prefix(letter, rows)
+        # Между append и seen последняя строка ещё не перечислена в messages.
+        # Пустой хвост допустим при остановке до записи. Любая существующая
+        # строка должна принадлежать именно ожидаемому сообщению.
+        if pending and "writing" in pending:
+            tail = [e for e in rows if e["session_id"] == pending["sid"]
+                    and e["event_id"] not in pending["messages"]]
+            if tail:
+                if len(tail) != 1 or tail[0].get("telegram_message_id") != pending["writing"]:
+                    raise ValueError("unexpected pending append")
+                references.append(tail[0]["event_id"])
+        message_ids = set()
         for key in references:
-            row = events.get(key)
-            if (not row or row.get("session_id") != key.rsplit(":", 1)[0]
-                    or row.get("role") != "user" or row.get("telegram_bot_id") != bot_id
-                    or type(row.get("telegram_message_id")) is not int or row["telegram_message_id"] <= 0):
-                raise ValueError("invalid queued message")
+            mid = _input_id(events.get(key), bot_id, key)
+            if mid in message_ids:
+                raise ValueError("duplicate queued input")
+            message_ids.add(mid)
         if current and current.pending_answer_event_id:
             row = events.get(current.pending_answer_event_id)
             if (not row or row.get("role") != "user"
@@ -259,7 +317,7 @@ async def reopen(bot, uid, *, expected=None):
         session.activate(current)
         if uid == config.OWNER_TELEGRAM_ID:
             migrate_queued()
-        private_delivery.reconcile(bot.id, journal.bot_state(state, bot.id)["latest"], verify=True)
+        private_delivery.reconcile(bot.id, journal.bot_state(state, bot.id)["latest"])
         # При повторном открытии после сбоя collect сверит seen каждого входа.
         for file in sorted(path.glob("input-*.json"), key=lambda f: int(f.stem.split("-")[1])):
             if file.is_symlink():

@@ -83,6 +83,7 @@ class Experiment:
         self.revision = drafts.revision
         self.mirror = mirror
         self.unavailable = None
+        self.answer_recorded = False
         self.retry_prepared = None
         self.is_retry = False
         self.saved_mood = None
@@ -105,7 +106,8 @@ class Experiment:
         return {"mask": self.mask, "reason": "manual", "replies": replies + 1 if current == self.mask else 1}
 
     def interrupt(self):
-        self.turn["status"] = "прервано"
+        # Отмена ожидания возможна уже после доставки и полной записи ответа.
+        self.turn["status"] = "готово" if self.answer_recorded else "прервано"
         self.chat.changed(self.turn)
 
     def failed(self):
