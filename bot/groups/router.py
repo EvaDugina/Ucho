@@ -341,7 +341,6 @@ def make_router(runtime):
     async def answer_notice(query: CallbackQuery, event_update: Update):
         if runtime.replaying:
             return False
-        await acknowledge(query)
         return await consent.handle(runtime, query, event_update.update_id)
 
     @router.callback_query(F.data.startswith("grp:"))

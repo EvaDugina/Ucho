@@ -84,7 +84,7 @@ async def test_last_across_topics_and_one_answer(rig):
     await r.feed(old)
     await r.feed({"callback_query": dict(yes["callback_query"], **{"from": user(3)})})
     await r.feed(button(r, "info"))
-    assert isinstance(r.calls[-1], EditNotice)
+    assert isinstance(r.calls[-2], EditNotice)  # Затем подтверждаем нажатие.
     await r.feed(yes)
     assert not r.room.grants
     await r.feed(button(r, "back"))
