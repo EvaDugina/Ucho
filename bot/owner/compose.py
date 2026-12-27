@@ -7,7 +7,7 @@ from hashlib import sha256
 
 from pydantic import ConfigDict, Field, TypeAdapter, create_model
 
-from .. import config, llm, ratelimit
+from .. import config, formatting, llm, ratelimit
 from ..command_catalog import PUBLICATIONS as COMMANDS
 from ..groups import authors
 from ..groups.delivery import member
@@ -300,14 +300,15 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
     if choose:
         item.parent = item.thread = 0
         item.text = item.mask = ""
+        item.entities = []
     item.declined = False
     book.save(item)
     data = dict(item.context, behavior=COMMANDS[item.mode].behavior,
                 audience=AUDIENCES[item.audience], form=COMMANDS[item.mode].form)
     mode = "weather" if "weather" in data and item.mode == "free" else item.mode
     if item.source and item.edit and mode != "war":
-        # У готового текста может не быть жанра вопроса или дневника.
-        mode = "poem" if item.poem else "reaction"
+        # В старых переносах не сохранён исходный жанр.
+        mode = item.source_mode or ("poem" if item.poem else "reaction")
     task = {"question": "lisa_question", "poem": "lisa_poem", "reaction": "lisa_dialogue",
             "war": "lisa_war"}.get(mode, "lisa_entry")
     if mode == "war":
@@ -348,6 +349,7 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
                 require_access()
                 if index is None:
                     item.text = item.mask = ""
+                    item.entities = []
                     item.declined = True
                     book.save(item)
                     return
@@ -398,9 +400,12 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
         if mode == "war":
             sections.pop("О войне", None)
             sections["О войне"] = war_voice.rules()
+        if style := formatting.instruction(mode):
+            sections["Оформление"] = style
         result = await call(task, sections, temperature, GROUP_SCHEMAS[task])
         if reviewer and "history" in data and not await participates(runtime, group(runtime, item), reviewer):
             raise Unavailable("Участие изменилось. Повтори правку по карточке.")
         require_access()
+        item.entities = formatting.for_result(result, mode)
         item.text, item.mask, item.edit = result["text"], mask, ""
         book.save(item)

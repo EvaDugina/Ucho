@@ -47,7 +47,7 @@ def _record(runtime, item, target, room):
     # Если процесс прервался после fsync события, не дописываем его второй раз.
     if not any(r.get("publication") == item.id for r in store.events(room, after=target["attempt_seq"])):
         store.append(room, uid=0, at=target["at"], text=item.text, ids=target["ids"],
-                     kind="publication", mask=item.mask, parent=item.parent, thread=item.thread,
+                     kind="publication", mask=item.mask, entities=item.entities, parent=item.parent, thread=item.thread,
                      missing=target["manual"], boundary=target["attempt_seq"], publication=item.id,
                      mode=item.mode if not item.source else "ready", manual_mask=item.manual_mask,
                      own=item.owner == config.OWNER_TELEGRAM_ID or item.via_review)
@@ -179,7 +179,7 @@ async def _one(runtime, book, item, target, action):
 
         try:
             await tracked_part(runtime.bot, room, target, item.text, runtime.now(), persist,
-                               parent=item.parent, thread=item.thread, poem=item.poem)
+                               parent=item.parent, thread=item.thread, poem=item.poem, entities=item.entities)
         except (TelegramForbiddenError, TelegramBadRequest, TelegramRetryAfter) as exc:
             reason = ("ограничение Telegram" if isinstance(exc, TelegramRetryAfter)
                       else "Telegram отклонил отправку, проверь права и исходное сообщение")

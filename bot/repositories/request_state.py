@@ -3,7 +3,7 @@ import json
 import math
 import sqlite3
 
-from .. import command_catalog, session_log, telegram_ids, userctx
+from .. import command_catalog, formatting, session_log, telegram_ids, userctx
 from ..atomic import atomic_write_json
 from ..id_index import IdIndex
 
@@ -105,6 +105,7 @@ def validate_delivery(latest, bot_id):
                                          "resending", "resend_unknown", "confirmed_by_user", "declined")
             or (item["status"] == "sent") != (len(item["parts"]) == len(item["ids"]))):
         raise ValueError("invalid delivery journal")
+    formatting.validate_delivery(item)
     meta = item["metadata"]
     source = meta.get("answer_to")
     if meta["mode"] == "reaction":

@@ -38,6 +38,8 @@ class Publication:
     audience: str = ""
     text: str = ""
     source: str = ""
+    source_mode: str = ""
+    entities: list[dict] = field(default_factory=list)
     edit: str = ""
     mask: str = ""
     manual_mask: bool = False

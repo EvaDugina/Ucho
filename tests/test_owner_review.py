@@ -9,7 +9,7 @@ from aiogram import Dispatcher, Router
 from test_groups import CHAT, OWNER, channel, make_rig, user
 from test_owner import ask_one, choose_model, click, mount, private, saved
 
-from bot import backup, config, llm, userctx
+from bot import backup, config, llm, session_log, userctx
 from bot.groups.store import Store
 from bot.llm_schema import Completion
 from bot.owner import compose, health, publications
@@ -59,6 +59,28 @@ async def test_limit_for_source_and_manual_revision(rig, size):
     await private(rig, "Б" * 300, prompt)
     await click(rig, "Отправить")
     assert [row["text"] for row in rig.rows()[1:]] == ["Б" * 300]
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_publication_keeps_only_matching_formatting(rig, manual):
+    await rig.active()
+    source = rig.send(OWNER, "Мой секрет.")
+    marks = [dict(type="spoiler", offset=4, length=6)]
+    with userctx.user_scope(OWNER):
+        session_log.append_required(session_id="owner", role="assistant", kind="reaction",
+                                    text=source.text, message_id=source.message_id,
+                                    metadata={"mode": "reaction", "entities": marks, "lisa_mask": "plain"})
+    await private(rig, "/send", source)
+    panel = await click(rig, "Во все")
+    assert panel.text == source.text and rig.sent[-1][1]["entities"][0].type == "spoiler"
+    if manual:
+        prompt = await click(rig, "Править текст")
+        await private(rig, "Уже без тайны.", prompt)
+        assert not rig.sent[-1][1]["entities"]
+    await click(rig, "Отправить")
+    row = rig.rows()[-1]
+    assert row["text"] == ("Уже без тайны." if manual else source.text)
+    assert row.get("entities", []) == ([] if manual else marks)
 
 
 async def test_limit_for_generation_and_verbal_correction(rig, monkeypatch):

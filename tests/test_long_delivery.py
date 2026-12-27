@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram.exceptions import TelegramRetryAfter
 
-from bot import session, session_log
+from bot import formatting, session, session_log
 from bot.services import deletion_service, diary_delivery, session_messages
 
 VOICE = {"mask": "lunar", "reason": "keep", "replies": 1}
@@ -24,6 +24,32 @@ async def test_poem_in_topic_requires_the_exact_reply():
     assert reply.message_id == 45 and reply.allow_sending_without_reply is False
     entity, = args.kwargs["entities"]
     assert entity.type == "pre" and entity.length == len(text) + 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupt", [True, False])
+async def test_entity_crossing_boundary(as_user, interrupt):
+    session.start()
+    text = "🐈 " + "я" * 3980 + "<&*_😀" * 60 + "\u2028вторая\u2029строка"
+    span = dict(type="spoiler", text="<&*_😀" * 60)
+    ranges = formatting.resolve(text, [span], "reaction")
+    send = AsyncMock(side_effect=[SimpleNamespace(message_id=11),
+                                  asyncio.CancelledError() if interrupt else SimpleNamespace(message_id=12)])
+    try:
+        await session_messages.send_question(
+            SimpleNamespace(send_message=send), as_user, q_num=1, text=text, plain=True,
+            metadata={"mode": "reaction", "entities": ranges})
+        assert not interrupt
+    except asyncio.CancelledError:
+        assert interrupt
+    chunks = [call.args[1] for call in send.await_args_list]
+    assert len(chunks) == 2 and "".join(chunks) == text
+    for call, expected in zip(send.await_args_list, formatting.per_part(chunks, ranges)):
+        assert call.kwargs["parse_mode"] is None
+        assert call.kwargs["entities"] == formatting.telegram(expected)
+    row, = session_log.iter_events()
+    assert row["text"] == (chunks[0] if interrupt else text)
+    assert row["metadata"]["entities"] == formatting.prefix({"entities": ranges}, row["text"])["entities"]
 
 
 def test_split_keeps_paragraphs_and_trailing_newline():

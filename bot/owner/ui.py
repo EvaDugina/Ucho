@@ -1,13 +1,14 @@
 """Одноразовые кнопки. В Telegram уходит только ключ экрана и номер действия."""
 from __future__ import annotations
 
+import re
 from collections import OrderedDict
 
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import ForceReply, MessageEntity, ReplyParameters
 from aiogram.utils.keyboard import InlineKeyboardBuilder
 
-from .. import config
+from .. import config, formatting
 from ..groups.state import token
 from ..services.session_messages import pre_entity, split_for_telegram
 
@@ -16,11 +17,25 @@ def headings(text):
     entities = []
     pos = 0
     for line in text.splitlines(keepends=True):
-        title = line.rstrip().split(" · ", 1)[0]
-        if title and (not pos or ord(title[0]) > 8192):
-            entities.append(MessageEntity(type="bold", offset=pos, length=len(title.encode("utf-16-le"))//2))
-        pos += len(line.encode("utf-16-le"))//2
-    return entities
+        body = line.rstrip()
+        title = body.split(" · ", 1)[0]
+        if body.startswith(("⚠", "Для возврата", "Приём сообщений и публикации остановлены",
+                            "Последний сбой", "Не удалось", "Нельзя ")):
+            entities.append(MessageEntity(type="blockquote", offset=pos, length=formatting.units(body)))
+        else:
+            cursor = 0
+            if title and (not pos or ord(title[0]) > 8192) and not re.search(r"-?\d{5,}", title):
+                entities.append(MessageEntity(type="bold", offset=pos, length=formatting.units(title)))
+                cursor = len(title)
+            for match in re.finditer(r"(?<!\w)(?:-?\d+(?:[,.]\d+)?%?|Активна|На паузе|Без инициативы)(?!\w)", body):
+                if match.start() < cursor:
+                    continue
+                value = match.group()
+                kind = "code" if value.startswith("-") or (value.isdigit() and len(value) >= 5) else "bold"
+                entities.append(MessageEntity(type=kind, offset=pos + formatting.units(body[:match.start()]),
+                                              length=formatting.units(value)))
+        pos += formatting.units(line)
+    return entities[:90]
 
 
 class Panels:
@@ -39,7 +54,7 @@ class Panels:
         return bool(grant and grant.version == self.version)
 
     async def post(self, text, *actions, poem=False, reply=False, widths=(1,), parent=None, replace=None,
-                   formatted=False, markup=None, require_parent=False):
+                   formatted=False, markup=None, require_parent=False, entities=None):
         if not self.valid():
             return None
         key = token()
@@ -51,11 +66,18 @@ class Panels:
                 builder.button(text=action[0], callback_data=f"own:{key}:{i}")
             keyboard = builder.adjust(*widths).as_markup()
         parts = split_for_telegram(text)
+        marks = list(formatting.per_part(parts, entities or []))
+
+        def styles(i):
+            if poem:
+                return [pre_entity(parts[i])]
+            return headings(parts[i]) if formatted else formatting.telegram(marks[i])
+
         if replace and len(parts) == 1:
             try:
                 await self.bot.edit_message_text(text, chat_id=self.owner, message_id=replace,
                                                  parse_mode=None, reply_markup=keyboard,
-                                                 **({"entities": headings(text)} if formatted else {}))
+                                                 entities=styles(0))
             except TelegramBadRequest:
                 # Старый экран мог быть удалён. Открываем новый с одноразовыми кнопками.
                 pass
@@ -69,7 +91,7 @@ class Panels:
                                                reply_parameters=ReplyParameters(
                                                    message_id=parent, allow_sending_without_reply=not require_parent
                                                ) if parent else None,
-                                               entities=[pre_entity(part)] if poem else headings(part) if formatted else None,
+                                               entities=styles(i),
                                                reply_markup=keyboard if i == len(parts) - 1 else None)
             if self.store:
                 self.store.remember_service(self.owner, sent.message_id)

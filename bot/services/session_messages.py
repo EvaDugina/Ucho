@@ -12,7 +12,7 @@ from aiogram.types import (
     ReplyParameters,
 )
 
-from .. import model_context, request_runtime, session, session_log
+from .. import formatting, model_context, request_runtime, session, session_log
 from ..validation import safe_chat_html
 from ..voice_config import TELEGRAM_VOICES
 
@@ -79,12 +79,12 @@ def split_for_telegram(text: str, *, limit: int = TG_MSG_LIMIT, as_html: bool = 
     return parts
 
 
-async def send_group_part(bot, chat_id, text, *, parent=0, thread=0, keyboard=None, poem=False):
+async def send_group_part(bot, chat_id, text, *, parent=0, thread=0, keyboard=None, poem=False, entities=None):
     """Запись частей принадлежит журналу группы, личной сессии здесь нет."""
     return await bot.send_message(
         chat_id, text, parse_mode=None, reply_markup=keyboard,
         message_thread_id=thread or None,
-        entities=[pre_entity(text)] if poem else None,
+        entities=[pre_entity(text)] if poem else formatting.telegram(entities or []),
         reply_parameters=ReplyParameters(message_id=parent, allow_sending_without_reply=False) if parent else None,
     )
 
@@ -107,7 +107,9 @@ async def send_question(
     details = dict(metadata or {})
     poem = plain and details.get("mode") == "poem"
     overhead = 0 if plain else len(format_q(q_num, domain))
-    parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=not poem)
+    ranges = details.get("entities", [])
+    parts = split_for_telegram(text, limit=TG_MSG_LIMIT - overhead - len(suffix), as_html=not (poem or ranges))
+    marks = list(formatting.per_part(parts, ranges))
     current = session.get()
     from . import private_delivery
 
@@ -118,7 +120,7 @@ async def send_question(
     selectable = not standalone and plain and model_context.minimal() and details.get("answer_to")
     try:
         for i, part in enumerate(parts):
-            if poem:
+            if poem or ranges:
                 body = part
             elif plain:
                 body = safe_chat_html(part)
@@ -132,6 +134,8 @@ async def send_question(
             kwargs = {"parse_mode": "HTML"}
             if poem:
                 kwargs.update(parse_mode=None, entities=[pre_entity(part)])
+            elif ranges:
+                kwargs.update(parse_mode=None, entities=formatting.telegram(marks[i]))
             if reply_markup and i == len(parts) - 1:
                 kwargs["reply_markup"] = reply_markup
             elif selectable and i == len(parts) - 1:
@@ -150,6 +154,7 @@ async def send_question(
             if not complete:
                 details.pop("voice", None)
                 details.pop("exhibit", None)
+                details = formatting.prefix(details, delivered_text)
                 details["partial"] = True
             session_log.append_required(
                 session_id=current.id,

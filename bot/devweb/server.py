@@ -304,7 +304,8 @@ class Studio:
                 await chat.simulation.act(data)
             finally:
                 chat.tasks.discard(task)
-        return web.json_response(chat.simulation.view())
+        viewer = str(data.get("uid")) if data is not None else request.query.get("viewer", "")
+        return web.json_response(chat.simulation.view(int(viewer) if viewer.isdecimal() and len(viewer) <= 10 else None))
 
     async def submit(self, request):
         data = await body(request)

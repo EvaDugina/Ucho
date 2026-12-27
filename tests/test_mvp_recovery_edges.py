@@ -345,6 +345,22 @@ async def test_jsonl_append(tg, monkeypatch, mode):
     )
 
 
+async def test_recorded_spans_must_match(tg, monkeypatch):
+    gen = model(monkeypatch)
+    gen.return_value["spans"] = [{"type": "spoiler", "text": "ответ"}]
+    await tg.feed({"message_id": 113, "text": "Вопрос"})
+    await rr.shutdown()
+    (path,) = session_log._sessions_dir().glob("*.jsonl")
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    rows[-1]["metadata"]["entities"][0]["offset"] -= 1
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows))
+    letter = private_delivery.current(tg.bot.id)
+    assert letter["recorded"]
+    with pytest.raises(ValueError, match="conflicting delivery"):
+        private_delivery.confirmed_prefix(letter)
+    gen.assert_awaited_once()
+
+
 @pytest.mark.parametrize("mode", ["valid", "erased", "false", "review"])
 async def test_recorded_before_replacement(tg, monkeypatch, mode):
     gen = model(monkeypatch)

@@ -217,9 +217,11 @@ async def test_structural_damage(tg, monkeypatch):
     assert polling.await_count == 1 and dialogue_pause.paused(tg.bot.id, tg.uid)
 
 
-async def test_redaction_model_format(tg, caplog, stub_completion):
+@pytest.mark.parametrize("invalid_span", [True, False])
+async def test_redaction_model_format(tg, caplog, stub_completion, invalid_span):
     mark = "SIMULATED_PRIVATE_INPUT_274"
-    model = AsyncMock(side_effect=[CHOSEN, {"wrong": mark}, {"wrong": mark}])
+    invalid = dict(REACTION, spans=[dict(type="spoiler", text=mark)]) if invalid_span else {"wrong": mark}
+    model = AsyncMock(side_effect=[CHOSEN, invalid, invalid])
     stub_completion(model)
     with caplog.at_level(logging.INFO):
         await tg.feed(mark)

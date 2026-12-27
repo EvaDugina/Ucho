@@ -7,6 +7,7 @@ from aiogram import Bot
 
 from .. import (
     command_catalog,
+    formatting,
     lisa_lines,
     model_context,
     ratelimit,
@@ -194,6 +195,8 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
         return
     await request_runtime.finish_waiting()
     metadata = {"mode": mode, "lisa_mask": result["mask"], "sources": sources}
+    if entities := formatting.for_result(result, mode):
+        metadata["entities"] = entities
     if event:
         metadata.update(dialogue=True, answer_to=event["event_id"])
     else:

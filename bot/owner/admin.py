@@ -5,7 +5,7 @@ import logging
 import sqlite3
 
 from .. import config
-from ..groups import delivery
+from ..groups import consent, delivery
 from ..groups.state import token
 from ..services import dialogue_pause
 from . import compose, health
@@ -83,7 +83,7 @@ class Admin(Dashboard):
     async def card(self, invite):
         room = self.lookup(invite)
         if room.stage != "active":
-            await self.ui.post(f"«{room.title}» · {STAGES[room.stage]}",
+            await self.panel(f"«{room.title}» · {STAGES[room.stage]}",
                                ("Требуют решения", self.queue), ("Назад", self.home))
             return
         member = await compose.participates(self.runtime, room, self.ui.owner)
@@ -116,6 +116,8 @@ class Admin(Dashboard):
                 raise Unavailable("Нет права менять режим.")
             if self.lookup(invite).stage == "active" and room.revision == revision:
                 self.runtime.interrupt(room, automatic_only=mode != "paused")
+                if mode == "paused":
+                    consent.forget(self.runtime, room.chat)
                 room.change_presence(mode, self.runtime.now())
                 if self.service:
                     if mode == "paused":
@@ -129,8 +131,8 @@ class Admin(Dashboard):
         room = self.lookup(invite)
         if room.stage != "active" or room.revision != revision:
             return await self.card(invite)
-        await self.ui.post(f"Выйти из беседы «{room.title}» · {room.chat}? Для возврата нужно новое приглашение.",
-                           ("Выйти", self.leave, invite, revision), ("Отмена", self.card, invite))
+        await self.ui.post(f"Выйти из беседы «{room.title}» · {room.chat}?\n\nДля возврата нужно новое приглашение.",
+                           ("Выйти", self.leave, invite, revision), ("Отмена", self.card, invite), formatted=True)
 
     async def leave(self, invite, revision):
         self.require_owner()
@@ -138,6 +140,7 @@ class Admin(Dashboard):
         async with self.runtime.locks[room.chat]:
             if self.lookup(invite).stage != "active" or room.revision != revision:
                 return await self.card(invite)
+            consent.forget(self.runtime, room.chat)
             self.runtime.interrupt(room)
             room.stage = "leaving"
             room.publication_epoch = ""

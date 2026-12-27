@@ -175,4 +175,12 @@ pre{background:#f7f8f5;border-radius:6px;padding:10px;color:var(--ink);max-heigh
   .login{width:calc(100% - 28px)}.compose-area{padding-bottom:max(12px,env(safe-area-inset-bottom))}
   .quick button{padding:12px 5px}.workspace.empty{padding-bottom:2vh}
 }
+.answer button.tg-spoiler,.waiting button.tg-spoiler {
+  display:inline; border:0; padding:0; margin:0; font:inherit; letter-spacing:inherit;
+  white-space:inherit; word-break:inherit; cursor:pointer; vertical-align:baseline; color:transparent;
+  background:repeating-linear-gradient(125deg,#858782 0 2px,#9a9c98 2px 4px);
+  border-radius:.3em; box-decoration-break:clone; -webkit-box-decoration-break:clone;
+}
+.finding-folder summary {cursor:pointer}
+.finding-folder div {padding:.45em .85em; border-left:2px solid currentColor}
 @media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}

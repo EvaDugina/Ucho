@@ -15,7 +15,7 @@ from .publications import PUBLISHING, REVIEW, destination, eligible, publishable
 from .ui import Panels
 
 log = logging.getLogger(__name__)
-FIELDS = ("text", "mask", "manual_mask", "edit")
+FIELDS = ("text", "entities", "source_mode", "mask", "manual_mask", "edit")
 
 
 class Review:
@@ -184,6 +184,7 @@ class Review:
             raise Unavailable("Заявка уже закрыта или отправка началась.")
         # Идущая правка владельца держит старый объект. Он больше не пройдёт current().
         restored = deepcopy(item)
+        restored.entities = []  # Старый снимок до появления выделений.
         for k, value in item.submitted.items():
             setattr(restored, k, value)
         restored.version += 1
@@ -244,7 +245,7 @@ class Review:
         header.append("🍎 Ответ Лизы")
         mid = await self.ui.post("\n".join(header), formatted=True)
         if self.book.current(item) and item.stage == REVIEW:
-            item.reviewer_mid = await self.ui.post(item.text, *actions, poem=item.poem, parent=mid)
+            item.reviewer_mid = await self.ui.post(item.text, *actions, poem=item.poem, parent=mid, entities=item.entities)
             if self.book.current(item):
                 self.book.save(item)
 

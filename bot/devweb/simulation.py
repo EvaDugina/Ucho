@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import shutil
 import time
 from datetime import datetime
@@ -13,15 +14,16 @@ from types import SimpleNamespace
 from aiogram import Bot, Dispatcher
 from aiogram.types import ChatMemberAdministrator, Message, Update, User
 
-from .. import config, model_context, ratelimit
+from .. import config, formatting, model_context, ratelimit
 from ..errors import LLMError, LLMFormatError
-from ..groups import voice
+from ..groups import consent, voice
 from ..groups.router import make_router
 from ..groups.runtime import Runtime
 from ..groups.state import MOSCOW, QUIET, sunday
 from ..groups.store import Store
 from ..owner import compose
 from ..services import apples
+from ..telegram_extras import DeleteNotice, EditNotice, SendPrivateNotice
 from .chat import LocalTransport, now_ms
 from .generation import Experiment
 
@@ -75,8 +77,17 @@ class GroupTransport(LocalTransport):
         name = method.__api_method__
         if name == "getMe":
             return User(**person(BOT), username="lisa_studio_bot")
+        if name == "getChat":
+            return SimpleNamespace(title=sim.chat.title, permissions=SimpleNamespace(can_send_messages=True))
         if name == "getChatMember":
             return SimpleNamespace(status=sim.status if method.user_id == BOT else "member")
+        if isinstance(method, SendPrivateNotice):
+            if method.ephemeral_message_parameters["receiver_user_id"] not in PEOPLE:
+                raise ValueError("Неизвестный участник")
+            msg = sim.message(sim.cid, BOT, 0, ephemeral_message_id=sim.chat.allocate(), text=method.text)
+            return Message.model_validate(msg).as_(bot)
+        if isinstance(method, (EditNotice, DeleteNotice)):
+            return True
         if name == "answerCallbackQuery":
             return True
         if name == "leaveChat":
@@ -226,8 +237,24 @@ class Simulation(Runtime):
             "old_chat_member": membership(old), "new_chat_member": membership(status),
         })
 
+    def notice(self, uid):
+        item = self.notices.get((self.cid, uid))
+        if item and self.room and consent.active(self, self.room, item):
+            return item
+
     async def press(self, action, uid):
         room = self.room
+        if action in {"grant", "later", "info", "back"} and (item := self.notice(uid)):
+            choice = {"grant": "yes", "later": "no"}.get(action, action)
+            await self.feed(callback_query={
+                "id": str(self.chat.next_id), "chat_instance": "studio", "from": person(uid),
+                "message": self.message(self.cid, BOT, 0, ephemeral_message_id=item.identifier,
+                                        text=item.content()["text"]),
+                "data": f"notice:{item.nonce}:{choice}",
+            })
+            return
+        if action in {"info", "back"}:
+            raise ValueError("Просьба уже устарела.")
         if action in {"allow", "deny"}:
             uid = config.OWNER_TELEGRAM_ID
             mid, nonce = room.request_id, room.attempt
@@ -268,13 +295,18 @@ class Simulation(Runtime):
             if not isinstance(text, str) or not 0 < len(text.strip()) <= 4096:
                 raise ValueError("Введи сообщение до 4096 символов.")
             values["text"] = text.strip()
+            tag = re.search(r"(?<!\w)@lisa_studio_bot(?!\w)", values["text"], flags=re.I)
+            if tag:
+                values["entities"] = [dict(type="mention", offset=formatting.units(values["text"][:tag.start()]),
+                                           length=len(tag.group()))]
+                direct = True
             if str(uid) not in room.grants:
                 self.info = "Нет согласия. Лиза не сохраняет текст и не отвечает."
             elif values["text"].startswith("/"):
                 self.info = "В группе команды не запускают ответ."
             elif not direct:
                 self.info = ("Лиза учитывает разговор и ждёт паузы." if room.admin else
-                             "Лиза отвечает только на прямой ответ к своей реплике.")
+                             "Лиза отвечает на Reply или @lisa_studio_bot.")
         await self.feed(message=self.message(self.cid, uid, self.chat.allocate(), **values))
 
     async def sample(self):
@@ -338,9 +370,13 @@ class Simulation(Runtime):
                     await self.try_return()
                 elif type(uid) is not int or uid not in PEOPLE:
                     raise ValueError("Выбери участника группы.")
-                elif action in ("grant", "later", "revoke"):
+                elif action in ("grant", "later", "revoke", "info", "back"):
                     if (str(uid) in room.grants) != (action == "revoke"):
                         raise ValueError("Согласие уже изменилось.")
+                    if "notice" in data:
+                        current = self.notice(uid)
+                        if not current or current.nonce != data["notice"]:
+                            raise ValueError("Просьба уже устарела.")
                     await self.press(action, uid)
                 elif action in ("say", "sticker"):
                     await self.say(uid, data)
@@ -353,7 +389,7 @@ class Simulation(Runtime):
                     self.chat.save()
                     self.chat.emit("group", {"version": self.chat.next_id})
 
-    def view(self):
+    def view(self, viewer=None):
         room = self.room
         now = self.now()
         state = dict(version=self.chat.next_id, stage=room.stage if room else "left", info=self.info,
@@ -364,6 +400,8 @@ class Simulation(Runtime):
             if room and room.stage == "pending":
                 state["invitation"] = self.invitation
             return state
+        if viewer in PEOPLE and (item := self.notice(viewer)):
+            state["notice"] = dict(uid=viewer, text=item.content()["text"], details=item.details, nonce=item.nonce)
         rows = list(islice(self.store.events(room), 150))
         state.update(admin=room.admin, count=room.count, target=room.target, burst=room.burst,
                      edition_note=self.edition_note,
@@ -371,6 +409,7 @@ class Simulation(Runtime):
                      window=sum(1 for at, _ in room.window if at >= now - QUIET),
                      authors=len({uid for at, uid in room.window if at >= now - QUIET}),
                      messages=[dict(id=r["ids"][0], parent=r["parent"], text=r["text"], uid=r["uid"],
+                                    entities=r.get("entities", []),
                                     label=PEOPLE.get(r["uid"]) or LABELS.get(r["kind"], "Лиза"),
                                     mask=apples.MOODS.get(r["mask"], ("",))[0],
                                     time=datetime.fromtimestamp(r["at"], MOSCOW).strftime("%H:%M"))

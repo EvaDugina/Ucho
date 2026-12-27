@@ -227,9 +227,25 @@ class Store:
                 room.accept(row)
                 self.save(room)
                 break
+        self._finish_grant(room)
         return room
 
-    def grant(self, room, uid, update_id=0):
+    def _finish_grant(self, room):
+        # Только после явного «Позволяю». Временная запись зашифрована ключом
+        # периода согласия и исчезает при фиксации очереди вместе с новым seq.
+        pending = room.panels.get("_accepted")
+        if not pending:
+            return
+        tag = room.grants.get(str(pending["uid"]))
+        if (room.available and pending["invite"] == room.invite and tag == pending["tag"]
+                and room.seq == pending["after"]):
+            key = self._key(room.chat, tag).read_bytes()
+            question = json.loads(Fernet(key).decrypt(pending["data"].encode("ascii")))
+            self.append(room, **question)
+        room.panels.pop("_accepted")
+        self.save(room)
+
+    def grant(self, room, uid, update_id=0, *, question=None):
         if str(uid) not in room.grants:
             tag = token()
             _write(self._key(room.chat, tag), Fernet.generate_key())
@@ -237,7 +253,14 @@ class Store:
             if self.ledger:
                 self.ledger.set("grant:" + tag, [self.ledger.now(), update_id])
         room.know(uid)
+        if question is not None:
+            tag = room.grants[str(uid)]
+            key = self._key(room.chat, tag).read_bytes()
+            room.panels["_accepted"] = dict(uid=uid, tag=tag, after=room.seq, invite=room.invite,
+                                            data=_seal(key, question).decode("ascii"))
         self.save(room)
+        if question is not None:
+            self._finish_grant(room)
 
     def revoke(self, room, uid):
         tag = room.grants.get(str(uid))
@@ -254,6 +277,8 @@ class Store:
             os.close(fd)
         for path in self._raw(room).glob(f"*.{tag}.bin"):
             path.unlink()
+        if room.panels.get("_accepted", {}).get("uid") == uid:
+            room.panels.pop("_accepted")
         del room.grants[str(uid)]
         if self.ledger:
             from ..owner.ledger import safe
@@ -275,11 +300,13 @@ class Store:
 
     def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None,
                missing=None, boundary=None, publication=None, maintenance=None, mode=None, own=False,
-               manual_mask=False):
+               manual_mask=False, entities=None):
         tag = room.grants[str(uid)] if uid else "room"
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
                    thread=thread, kind=kind, mask=mask, invite=room.invite)
+        if entities:
+            row["entities"] = entities
         if missing:
             row["missing"] = missing
         if publication:

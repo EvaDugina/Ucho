@@ -51,6 +51,21 @@ def set_buttons(message, markup, edition):
     message["buttons"] = buttons
 
 
+def styles(entities):
+    return [{"type": mark.type, "offset": mark.offset, "length": mark.length}
+            for mark in entities or () if mark.type != "pre"]
+
+
+def content(method):
+    rich = getattr(method, "rich_message", None)
+    if rich:
+        folder = rich["blocks"][0]
+        return folder["summary"] + "\n" + folder["blocks"][0]["text"], []
+    if method.__api_method__ == "sendPhoto":
+        return method.caption, method.caption_entities
+    return method.text, method.entities
+
+
 class LocalTransport(BaseSession):
     async def close(self):
         pass
@@ -63,12 +78,15 @@ class LocalTransport(BaseSession):
         active = model_context.experiment.get()
         chat, turn = active.chat, active.turn
         name = method.__api_method__
+        if name == "sendChatAction":
+            chat.show_waiting(turn["id"], None, "печатает…", form="typing")
+            return True
         if name == "getMe":
             return User(id=bot.id, is_bot=True, first_name="Яблонная", username="yablonnaya_web_bot")
         if name in {"editMessageText", "deleteMessage"} and chat.waiting:
             if method.message_id == chat.waiting["message_id"]:
                 if name == "editMessageText":
-                    chat.show_waiting(chat.waiting["id"], method.message_id, method.text, method.entities)
+                    chat.show_waiting(chat.waiting["id"], method.message_id, *content(method))
                 else:
                     chat.show_waiting(chat.waiting["id"], method.message_id, "")
                 return True
@@ -85,27 +103,30 @@ class LocalTransport(BaseSession):
             return True
         if name in {"setMyCommands", "editMessageText"}:
             return True
-        if name not in {"sendMessage", "sendPhoto"} or method.chat_id != chat.uid:
+        if name not in {"sendMessage", "sendPhoto", "sendRichMessage"} or method.chat_id != chat.uid:
             raise ValueError("Этот метод недоступен локальному чату.")
         number = chat.allocate()
-        text = method.caption if name == "sendPhoto" else method.text
-        if method.parse_mode == "HTML":
+        text, entities = content(method)
+        if getattr(method, "parse_mode", None) == "HTML":
             text = html.unescape(re.sub(r"</?(?:i|code)>", "", text))
         if turn["input"].split(maxsplit=1)[0].split("@")[0].lower() == "/help" and "/ask" in text:
             text += "\n\n/dnevnik — " + DIARY_COMMAND
         message = chat.message(number, text)
-        if name == "sendMessage" and method.disable_notification is True:
+        if name in {"sendMessage", "sendRichMessage"} and method.disable_notification is True:
             request = request_runtime.current()
             if request and request.waiting and request.waiting.message_id is None:
-                chat.show_waiting(turn["id"], number, text, method.entities)
+                chat.show_waiting(turn["id"], number, text, entities)
             return message
         output = {"id": number, "text": text}
-        entities = method.caption_entities if name == "sendPhoto" else method.entities
+        if marks := styles(entities):
+            output["entities"] = marks
+        if name == "sendRichMessage":
+            output["form"] = "folder"
         if any(entity.type == "pre" for entity in entities or ()):
             output["preformatted"] = True
         if name == "sendPhoto":
             output["photo"] = "/" + method.photo.filename
-        if method.reply_markup:
+        if getattr(method, "reply_markup", None):
             set_buttons(output, method.reply_markup, active.edition)
             chat.menus[number] = (active.mask, turn["model"])
         turn["messages"].append(output)
@@ -190,10 +211,13 @@ class Chat:
         if any(item is turn for item in self.turns):
             self.emit("turn", turn)
 
-    def show_waiting(self, turn_id, message_id, text, entities=None):
+    def show_waiting(self, turn_id, message_id, text, entities=None, form=None):
         # Снимки истории пишутся и посреди генерации. Находка живёт только в потоке чата.
-        kind = "system" if any(entity.type == "italic" for entity in entities or ()) else "files"
-        frame = {"id": turn_id, "message_id": message_id, "text": text, "kind": kind}
+        request = request_runtime.current()
+        finding = request and request.waiting
+        frame = {"id": turn_id, "message_id": message_id, "text": text,
+                 "kind": getattr(finding, "kind", "files"), "entities": styles(entities),
+                 "form": form or getattr(finding, "form", "terminal")}
         self.waiting = frame if text else None
         self.emit("waiting", frame)
 

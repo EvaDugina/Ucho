@@ -177,6 +177,25 @@ async def test_group_invite_consent_and_history(tmp_path, model):
         assert not list(tmp_path.rglob("*.bin"))
 
 
+async def test_notice_is_private_in_studio(tmp_path, model):
+    async with browser(tmp_path) as client:
+        url = await create(client, "group") + "/group"
+        await act(client, url, "allow")
+        await act(client, url, "admin")
+        question = "Вечер 🐈 @lisa_studio_bot здесь?"
+        panel = await act(client, url, "say", text=question)
+        assert panel["notice"]["uid"] == 101 and question not in str(panel)
+        for path in ("", "?viewer=102"):
+            state = await (await client.get(url + path)).json()
+            assert "notice" not in state and question not in str(state)
+        model.assert_not_awaited()
+        assert (await act(client, url, "info"))["notice"]["details"]
+        await act(client, url, "back")
+        state = await act(client, url, "grant")
+        assert "notice" not in state and state["messages"][-2]["text"] == question
+        assert state["messages"][-1]["parent"] == state["messages"][-2]["id"]
+
+
 async def test_group_time_and_isolation(tmp_path, model, weather_http):
     async with browser(tmp_path) as client:
         other = await create(client, "group") + "/group"

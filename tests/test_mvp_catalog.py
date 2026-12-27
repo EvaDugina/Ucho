@@ -28,6 +28,18 @@ def test_catalog():
     assert catalog.BY_NAME["war"].modes == catalog.BY_NAME["waiting"].modes == ()
 
 
+def test_published_greeting_keeps_edited_lines():
+    data = apples.baseline().model_dump()
+    original = list(apples._LEGACY_GREETINGS)
+    original[2] = "Сколько дней в одном дне?"
+    data["prompts"][apples.GREETING] = "\n".join(original)
+    edition = apples.AppleEdition.model_validate(data)
+    lines = edition.prompts[apples.GREETING].splitlines()
+    assert lines[0] == "Гречневая крупа. Откуда такая нежность?"
+    assert lines[1] != original[1] and lines[2] == original[2] and lines[3] != original[3]
+    assert data["prompts"][apples.GREETING].splitlines() == original
+
+
 def test_another_entry(tmp_path):
     """Изолированный импорт как при новом старте. Меняются только каталог и промпт."""
     root = Path(__file__).resolve().parents[1]

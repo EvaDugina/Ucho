@@ -8,12 +8,12 @@ from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
 
-from .. import config
+from .. import config, request_runtime
 from .. import lisa_lines as lines
 from ..callbacks import acknowledge
 from ..owner.ledger import safe
 from ..owner.reports import update_marks
-from . import delivery, voice
+from . import consent, delivery, voice
 from .state import token
 
 GROUP_TYPES = {"group", "supergroup"}
@@ -125,6 +125,7 @@ async def _participate(runtime, room, uid, action, nonce, mid, update_id):
     current = not panel.get("revoke_only") and room.stage in {"active", "uncertain"}
     if action == "revoke" and key in room.grants:
         runtime.interrupt(room)
+        consent.forget(runtime, room.chat, uid)
         runtime.store.revoke(room, uid)
         try:
             if current:
@@ -160,10 +161,12 @@ async def _participate(runtime, room, uid, action, nonce, mid, update_id):
         if not delivery.member(status):
             return False
         room.panels.pop(key)
+        consent.forget(runtime, room.chat, uid)
         runtime.store.grant(room, uid, update_id)
         await _panel(runtime, room, uid)
         return True
     if action == "later":
+        consent.forget(runtime, room.chat, uid)
         room.panels.pop(key)
         runtime.store.save(room)
         return True
@@ -229,6 +232,7 @@ async def incoming(runtime, message, update_id=0):
         return
     if not room or message.content_type not in CONTENT:
         return
+    offer = None
     async with runtime.locks[chat]:
         if (runtime.rooms[chat] is not room or not room.available
                 or message.message_id <= room.last_mid or message.date.timestamp() < room.joined):
@@ -241,16 +245,18 @@ async def incoming(runtime, message, update_id=0):
         direct = _direct(runtime, room, message)
         offline = getattr(runtime, 'offline', None)
         away = runtime.admin and (runtime.admin.book.epoch or offline)
-        mentioned = bool(away and not direct and message.text and message.entities
-                         and await runtime.admin.away.mentioned(message))
+        mentioned = bool(not direct and message.text and message.entities
+                         and await consent.mentioned(runtime.bot, message))
         if not room.admin and not direct and not mentioned:
             return
         text = (message.text or "").strip()
         uid = user.id if user and not user.is_bot and not message.sender_chat else None
         valid_text = bool(uid and text and not text.startswith("/") and not message.forward_origin
                           and not message.is_automatic_forward and not message.external_reply)
+        addressed = valid_text and (direct or mentioned)
         confirmed = valid_text and direct and room.panels.get(str(uid), {}).get("await_reply")
         if confirmed:
+            consent.forget(runtime, chat, uid)
             room.panels.pop(str(uid))
             runtime.store.grant(room, uid, update_id)
         if valid_text and str(uid) in room.grants:
@@ -262,7 +268,7 @@ async def incoming(runtime, message, update_id=0):
                 room, uid=uid, text=message.text, ids=[mid], at=at, thread=thread,
                 parent=parent.message_id if parent and parent.chat.id == chat else 0,
                 kind=("away_direct" if direct else "away_tag" if mentioned else "away_talk") if away
-                else ("direct" if direct else "message"), maintenance=away or None,
+                else ("direct" if addressed else "message"), maintenance=away or None,
             )
             if away and (direct or mentioned):
                 runtime.admin.away.collect_group(room, row, offline=offline)
@@ -274,6 +280,10 @@ async def incoming(runtime, message, update_id=0):
             runtime.enqueue(room)
         if confirmed:
             await _panel(runtime, room, uid)
+        elif addressed and not away and str(uid) not in room.grants:
+            offer = consent.prepare(runtime, room, message)
+    if offer:
+        await request_runtime.after_admission(offer)
 
 
 def make_router(runtime):
@@ -299,9 +309,18 @@ def make_router(runtime):
                 return
             if delivery.member(event.new_chat_member):
                 room.know(user.id)
-            elif user.id in room.known:
-                room.known.remove(user.id)
+            else:
+                consent.forget(runtime, room.chat, user.id)
+                if user.id in room.known:
+                    room.known.remove(user.id)
             runtime.store.save(room)
+
+    @router.callback_query(F.data.startswith("notice:"))
+    async def answer_notice(query: CallbackQuery, event_update: Update):
+        if runtime.replaying:
+            return False
+        await acknowledge(query)
+        return await consent.handle(runtime, query, event_update.update_id)
 
     @router.callback_query(F.data.startswith("grp:"))
     async def manage(query: CallbackQuery, event_update: Update):

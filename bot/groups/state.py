@@ -196,4 +196,6 @@ class Room:
         if row["kind"] == "direct":
             self.replies.append(dict(kind="reply", mid=mid, seq=self.seq, uid=row["uid"],
                                      thread=row["thread"]))
-        self.arrived(mid, row["at"])
+        # Время тишины уже учтено при получении вопроса без согласия.
+        if mid > self.last_mid:
+            self.arrived(mid, row["at"])

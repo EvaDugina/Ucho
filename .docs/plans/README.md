@@ -13,6 +13,7 @@
 
 | План | Связанные документы и границы согласования |
 |---|---|
+| [Оформление сообщений Лизы и адресное согласие](lisa-telegram-formatting.md) | [План и интерактивные макеты](https://chatgpt.com/space/page_9b27a1030ad881919e1b34a90d83bdc6) · Telegram и студия |
 | [Исправление 12 проблем и повторная проверка MVP A](ucho-mvp-a-twelve.md) | [Исходный аудит](../review-mvp-a-independent-9a985bd.md) · [Результаты](../review-mvp-a-twelve-results.md) |
 | [Независимый аудит MVP A и тайм-аут студии](ucho-independent-audit-9a985bd.md) | [Отчёт по 9a985bd](../review-mvp-a-independent-9a985bd.md) · локальная проверка без сервера |
 | [Исправление 15 дефектов и повторный аудит MVP A](ucho-mvp-a-fifteen-fixes.md) | [План в Pages](https://chatgpt.com/space/page_656b87b50aa081919a5a2de43e7e6ed9) · локальный стенд, без сервера |

@@ -11,7 +11,7 @@ from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, Teleg
 from .. import config, ratelimit
 from ..errors import LLMError
 from ..owner.ledger import safe, track
-from . import delivery, voice
+from . import consent, delivery, voice
 from .state import Room
 from .store import Store
 
@@ -35,6 +35,7 @@ class Runtime:
         self.store = store or Store(bot.id)
         self.clock = clock
         self.rooms = {}
+        self.notices = {}
         self.locks = defaultdict(asyncio.Lock)
         self.tasks = {}
         self.generating = {}
@@ -60,6 +61,8 @@ class Runtime:
             return False
         admin = status.status == "administrator"
         if admin != room.admin:
+            if not admin:
+                consent.forget(self, room.chat)
             room.set_admin(admin, self.now())
             if self.admin:
                 safe(self.admin.book.visibility, room, not admin)
@@ -76,6 +79,7 @@ class Runtime:
         return getattr(permissions, "can_send_messages", None) is True
 
     def close(self, room):
+        consent.forget(self, room.chat)
         if self.admin:
             safe(self.admin.away.pause, room)
             safe(self.admin.book.event, "left:" + room.invite, "visibility", chat=room.chat,
@@ -123,6 +127,8 @@ class Runtime:
 
     async def shutdown(self):
         self.replaying = True
+        for chat in self.rooms:
+            consent.forget(self, chat)
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()
@@ -267,6 +273,7 @@ class Runtime:
                 room = Room(chat, change.chat.title or str(chat), joined=at,
                             invited_by=change.from_user.full_name)
                 if previous:
+                    consent.forget(self, chat)
                     self.interrupt(previous)
                     room.seq = room.reset = previous.seq
                     room.grants = previous.grants
@@ -282,6 +289,7 @@ class Runtime:
             if self.admin and room.admin != was_admin:
                 safe(self.admin.book.visibility, room, was_admin)
             if not room.admin:
+                consent.forget(self, chat)
                 self.interrupt(room, automatic_only=True)
             if not change.from_user.is_bot:
                 room.know(change.from_user.id)

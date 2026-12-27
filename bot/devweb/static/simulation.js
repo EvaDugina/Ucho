@@ -1,4 +1,4 @@
-import {$, ui, el, group, button, note, modal, details, pre, close} from "./controls.js";
+import {styledText, $, ui, el, group, button, note, modal, details, pre, close} from "./controls.js";
 
 // Лента восстанавливается из разрешённых событий. Черновики группы не пишем в браузер.
 export function groupChat(chat, thread, scrollEnd) {
@@ -15,7 +15,7 @@ export function groupChat(chat, thread, scrollEnd) {
     if (busy || !current()) return;
     const stamp = ++sequence;
     try {
-      const next = await ui.api(url);
+      const next = await ui.api(url + "?viewer=" + selected);
       if (!current() || stamp !== sequence) return;
       if (state && next.version !== state.version && $("dialog").open) close();
       state = next;
@@ -39,7 +39,8 @@ export function groupChat(chat, thread, scrollEnd) {
     if (picker) picker.disabled = true;
     ui.inputs();
     try {
-      const next = await ui.api(url, "POST", {action, uid:selected, version:state.version, ...values});
+      const notice = state.notice?.uid === selected ? state.notice.nonce : undefined;
+      const next = await ui.api(url, "POST", {action, uid:selected, version:state.version, notice, ...values});
       if (!current()) return;
       state = next;
       if (action === "say") input.value = "";
@@ -69,6 +70,8 @@ export function groupChat(chat, thread, scrollEnd) {
     select.onchange = () => {
       if (busy) return;
       selected = Number(select.value);
+      delete state.notice;
+      refresh();
       input.value = "";
       parent = null;
       compose();
@@ -95,8 +98,13 @@ export function groupChat(chat, thread, scrollEnd) {
         "С согласия участника тексты попадут в архив и могут уйти модели. Используй вымышленные данные."),
       line(change, p.allowed ? null : control("Не сейчас","later",{},"link")));
     panel.replaceChildren(privacy, group("sim-section",el("h3","","Права Лизы"),
-      note(state.admin ? "Наблюдает за беседой и отвечает в ветках." : "Чтобы обратиться к Лизе, нажми «Ответить» под её репликой."),
+      note(state.admin ? "Упомяни @lisa_studio_bot или ответь на реплику Лизы." : "Обратись через @lisa_studio_bot или нажми «Ответить» под репликой Лизы."),
       state.admin ? control("Снять права администратора","member") : control("Сделать администратором","admin")));
+    if (state.notice?.uid === p.uid) {
+      const actions = state.notice.details ? line(control("Назад","back")) :
+        line(change, control("Не сейчас","later"), control("Подробнее","info",{},"link"));
+      privacy.replaceChildren(el("h3","","Видит только " + p.name), note(state.notice.text), actions);
+    }
     const quiet = Math.ceil(state.quiet/60);
     const reason = state.burst ? "Порог разговора достигнут" : state.count >= state.target ?
           "Достигнут порог наблюдения" : "Порог пока не достигнут";
@@ -133,7 +141,9 @@ export function groupChat(chat, thread, scrollEnd) {
     const item = group("sim-message",head);
     const original = m.parent && state.messages.find(r=>r.id === m.parent);
     if (original) item.append(el("div","sim-quote",original.text.slice(0,100)));
-    item.append(el("div","answer",m.text),button("Ответить",()=>{
+    const answer = el("div","answer");
+    styledText(answer, m);
+    item.append(answer,button("Ответить",()=>{
       if (busy) return;
       parent = m.id;
       compose();

@@ -6,15 +6,16 @@ import json
 import logging
 import random
 import re
-from contextlib import suppress
+from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass
 from functools import lru_cache
 
-from aiogram.exceptions import TelegramBadRequest, TelegramRetryAfter
+from aiogram.exceptions import TelegramBadRequest, TelegramNotFound, TelegramRetryAfter
 from aiogram.types import MessageEntity
 
 from .. import model_context, request_runtime
 from ..config import PROMPTS_DIR
+from ..telegram_extras import EditFolder, SendFolder
 from .session_messages import pre_entity
 
 log = logging.getLogger(__name__)
@@ -33,16 +34,32 @@ def _length(text: str) -> int:
 class Finding:
     kind: str
     text: str
+    form: str = "terminal"
+
+    def rich(self):
+        title, caption = self.text.split("\n")
+        return {"blocks": [{"type": "details", "summary": title,
+                            "blocks": [{"type": "paragraph", "text": caption}]}]}
 
     def terminal_text(self) -> str:
         return self.text.replace("\n", "\n> ", 1)
 
-    def render(self, chat_id: int) -> tuple[str, list[MessageEntity]]:
+    def render(self, chat_id: int, form=None) -> tuple[str, list[MessageEntity]]:
+        if (form or self.form) == "spoiler":
+            title, caption = self.text.split("\n")
+            stem = caption.rsplit(".", 1)[0] or caption
+            # Первую часть названия видно до раскрытия.
+            head = stem[:len(stem) // 2]
+            return self.text, [
+                MessageEntity(type="code", offset=0, length=_length(title)),
+                MessageEntity(type="spoiler", offset=_length(title + "\n" + head),
+                              length=_length(stem[len(head):])),
+            ]
         if chat_id > 0 and model_context.experiment.get() is None:
             text = self.terminal_text()
             return text, [pre_entity(text)]
 
-        # В студии курсив отличает системную подпись от имени файла.
+        # В студии у двух строк отдельная вёрстка.
         title, caption = self.text.split("\n")
         size = _length(title)
         return self.text, [
@@ -107,7 +124,44 @@ async def generate_finding() -> Finding:
         {"role": "user", "content": json.dumps({"mood": f"{name}. {hint}"}, ensure_ascii=False)},
     ], temperature=1.0)
     path = "\\".join(result["folders"])
-    return Finding("files", f"C:\\ЛИЗА\\{path}\\\n{result['filename']}")
+    return Finding("files", f"C:\\ЛИЗА\\{path}\\\n{result['filename']}", result.get("form", "terminal"))
+
+
+def choose_form():
+    return random.choice(("terminal", "spoiler", "folder", "typing"))
+
+
+def unsupported(exc):
+    detail = exc.message.lower()
+    if isinstance(exc, TelegramNotFound):
+        return detail in {"not found", "method not found", "not found: method not found"}
+    return any(word in detail for word in ("rich message", "rich_message", "rich block",
+                                           "method not found", "unsupported block"))
+
+
+async def typing(bot, uid):
+    while True:
+        delay = 4
+        try:
+            async with asyncio.timeout(API_TIMEOUT):
+                await bot.send_chat_action(chat_id=uid, action="typing")
+        except TelegramRetryAfter as exc:
+            delay = max(delay, exc.retry_after)
+        except Exception:
+            return
+        await asyncio.sleep(delay)
+
+
+@asynccontextmanager
+async def while_writing(bot, uid):
+    task = asyncio.create_task(typing(bot, uid))
+    try:
+        await asyncio.sleep(0)
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 def next_delay() -> float:
@@ -166,12 +220,18 @@ class WaitingMessage:
         self.message_id: int | None = None
         self.task: asyncio.Task | None = None
         self.stopped = False
+        self.form = "terminal"
+        self.kind = "files"
 
     async def start(self) -> None:
         r = self.request
         try:
             await cleanup(r.bot, r.uid)
             request_runtime.check()
+            self.form = choose_form()
+            if self.form == "typing":
+                self.task = asyncio.create_task(typing(r.bot, r.uid))
+                return
             finding = next_finding(r.bot_id, r.uid, self.mode)
             try:
                 await self._first(finding)
@@ -186,12 +246,31 @@ class WaitingMessage:
 
     async def _edit(self, message_id: int, finding: Finding) -> None:
         r = self.request
-        text, entities = finding.render(r.uid)
+        self.kind = finding.kind
+        text, entities = finding.render(r.uid, self.form)
         async with asyncio.timeout(API_TIMEOUT):
+            if self.form == "folder":
+                await r.bot(EditFolder(chat_id=r.uid, message_id=message_id, rich_message=finding.rich()))
+                return
             await r.bot.edit_message_text(
                 text=text, entities=entities, chat_id=r.uid,
                 message_id=message_id, parse_mode=None,
             )
+
+    async def _send(self, finding: Finding):
+        r = self.request
+        self.kind = finding.kind
+        if self.form == "folder":
+            try:
+                return await r.bot(SendFolder(chat_id=r.uid, rich_message=finding.rich(), disable_notification=True))
+            except (TelegramBadRequest, TelegramNotFound) as exc:
+                if not unsupported(exc):
+                    raise
+                self.form = "terminal"
+        text, entities = finding.render(r.uid, self.form)
+        return await r.bot.send_message(
+            r.uid, text, entities=entities, disable_notification=True, parse_mode=None,
+        )
 
     async def _first(self, finding: Finding) -> None:
         r = self.request
@@ -210,16 +289,14 @@ class WaitingMessage:
             else:
                 self.message_id = old["message_id"]
         if self.message_id is None:
-            text, entities = finding.render(r.uid)
             async with asyncio.timeout(API_TIMEOUT):
-                sent = await r.bot.send_message(
-                    r.uid, text, entities=entities, disable_notification=True, parse_mode=None,
-                )
+                sent = await self._send(finding)
             self.message_id = sent.message_id
         try:
             state = request_runtime.load_state()
             request_runtime.bot_state(state, r.bot_id)["waiting"] = {
                 "request_id": r.id, "chat_id": r.uid, "message_id": self.message_id,
+                **({"form": self.form} if self.form != "terminal" else {}),
             }
             request_runtime.save_state(state, sync_parent=False)
         except Exception:

@@ -12,10 +12,11 @@ from pydantic import (
     StringConstraints,
     TypeAdapter,
     field_validator,
+    model_validator,
 )
 from pydantic_core import PydanticCustomError
 
-from . import about, moods
+from . import about, formatting, moods
 from .config import DOMAINS
 from .groups.authors import CODE
 from .lisa_text import MAX_SENTENCES, contains_link, paragraph, sentence_count
@@ -51,15 +52,32 @@ class LisaComposition(PublicText):
     mood: Text
 
 
-class LisaQuestion(LisaComposition):
+class Styled(LisaComposition):
+    spans: list[formatting.Span] = Field(default_factory=list, max_length=formatting.MAX_SPANS)
+
+    @model_validator(mode="after")
+    def validate_spans(self):
+        formatting.resolve(self.text, self.spans, self.format_mode())
+        return self
+
+    def format_mode(self):
+        return "reaction"
+
+
+class LisaQuestion(Styled):
+    def format_mode(self):
+        return "question"
+
     text: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"[^?\s][\s\S]*\?$")]
 
 
-class GroupReturn(LisaComposition):
+class GroupReturn(Styled):
     text: Annotated[str, StringConstraints(max_length=300, pattern=r"\S")]
 
 
-class WarEntry(GroupReturn):
+class WarEntry(LisaComposition):
+    text: Annotated[str, StringConstraints(max_length=300, pattern=r"\S")]
+
     @field_validator("text")
     @classmethod
     def without_links(cls, text):
@@ -69,6 +87,7 @@ class WarEntry(GroupReturn):
 
 
 class LisaWaiting(Reply):
+    form: Literal["terminal", "spoiler", "folder"] = "terminal"
     model_config = ConfigDict(extra="forbid")
     folders: list[Annotated[str, StringConstraints(
         strip_whitespace=True, max_length=30, pattern=r"^[\p{L}\d][\p{L}\d ,!«»—()-]*$",
@@ -78,7 +97,10 @@ class LisaWaiting(Reply):
     )]
 
 
-class LisaEntry(LisaComposition):
+class LisaEntry(Styled):
+    def format_mode(self):
+        return "free"
+
     @field_validator("text")
     @classmethod
     def diary_entry(cls, text: str) -> str:
@@ -211,18 +233,25 @@ def _without_author_code(answer):
 
 
 _COMPOSITIONS = {
-    "lisa_dialogue": LisaComposition, "lisa_question": LisaQuestion,
+    "lisa_dialogue": Styled, "lisa_question": LisaQuestion,
     "lisa_entry": LisaEntry, "lisa_poem": LisaComposition, "lisa_war": WarEntry,
 }
+
+
+class PlainEntry(LisaEntry):
+    def format_mode(self):
+        return "reaction"
+
+
 GROUP_SCHEMAS = {
     task: TypeAdapter(Annotated[model, AfterValidator(_without_author_code)])
-    for task, model in {**_COMPOSITIONS, "return": GroupReturn}.items()
+    for task, model in {**_COMPOSITIONS, "return": GroupReturn, "sunday": PlainEntry}.items()
 }
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
     **_COMPOSITIONS,
     "lisa_waiting": LisaWaiting,
-    "lisa_memory": DialogueMemory, "lisa_reaction": LisaEntry,
+    "lisa_memory": DialogueMemory, "lisa_reaction": PlainEntry,
     "ask": Question, "reaction": Reaction, "miniature": PublicText,
     "collector": CollectorReaction, "lisa-diary": PublicText, "collection-tour": PublicText,
     "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,

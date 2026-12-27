@@ -433,7 +433,8 @@ async def test_resume_saved_quotation(tg, calls, state):
 @pytest.mark.parametrize("history", ["erased", "no_lf", "valid", "repeated"])
 async def test_last_receipt_before_replay(tg, calls, parts, history):
     long_text = "Текст." * (50 + (parts - 1) * 670)
-    calls.return_value = {"mask": "plain", "text": long_text}
+    calls.return_value = {"mask": "plain", "text": long_text,
+                          "spans": [dict(type="spoiler", text=long_text[6:])]}
     await tg.feed({"message_id": 8101, "text": "Раз"})
     await rr.shutdown()
     letter = private_delivery.current(tg.bot.id)
@@ -453,6 +454,8 @@ async def test_last_receipt_before_replay(tg, calls, parts, history):
     if history != "repeated":
         saved = [e for e in session_log.iter_events() if e["role"] == "assistant"]
         assert len(saved) == 1 and saved[0]["text"] == long_text
+        assert saved[0]["metadata"]["entities"] == letter["metadata"]["entities"]
+        assert len(letter["part_entities"]) == parts
         assert (
             saved[0].get("telegram_message_ids", [saved[0]["telegram_message_id"]]) == letter["ids"]
         )

@@ -4,7 +4,7 @@ from __future__ import annotations
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from .. import config
+from .. import config, formatting
 from .. import lisa_lines as lines
 from ..services.session_messages import send_group_part, split_for_telegram
 from . import voice
@@ -130,13 +130,15 @@ async def tracked_part(bot, room, job, part, now, persist, **options):
 
 async def send_job(bot, store, room, job, text, now):
     parts = split_for_telegram(text)
+    marks = list(formatting.per_part(parts, job.get("entities", [])))
     for part in parts[progress(job):]:
         keyboard = None
         if job["kind"] == "sunday" and room.needs_button() and progress(job) + 1 == len(parts):
             keyboard = help_button(room, (await bot.me()).username)
         try:
             await tracked_part(bot, room, job, part, now, lambda: store.save(room),
-                               parent=job.get("mid", 0), thread=job.get("thread", 0), keyboard=keyboard)
+                               parent=job.get("mid", 0), thread=job.get("thread", 0), keyboard=keyboard,
+                               entities=marks[progress(job)])
         except BaseException:
             # Включая отмену при остановке процесса. Повтор без проверки может
             # продублировать уже принятую Telegram часть.
@@ -179,7 +181,7 @@ def confirm_job(store, room, job, now):
     at = job.get("at", now)
     store.append(room, uid=0, at=at, ids=job.get("ids", []), text=job["text"], kind=job["kind"],
                  mask=job.get("mask"), parent=job.get("mid", 0), thread=job.get("thread", 0),
-                 own=job.get("uid") == config.OWNER_TELEGRAM_ID,
+                 own=job.get("uid") == config.OWNER_TELEGRAM_ID, entities=job.get("entities"),
                  missing=job.get("manual_parts"), boundary=job.get("attempt_seq"))
     if at >= room.last_at and room.last_mid == job.get("attempt_mid", room.last_mid):
         room.appearance(at)

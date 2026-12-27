@@ -124,6 +124,8 @@ class Publisher(Review):
             item.source = event["event_id"]
             item.text = event["text"]
             mode = event["metadata"]["mode"]
+            item.source_mode = mode
+            item.entities = event["metadata"].get("entities", [])
             item.mode = mode if mode in {"poem", "war"} else "free"
             if mode == "war":
                 item.war = event["metadata"]["war"]
@@ -337,7 +339,7 @@ class Publisher(Review):
         mid = await self.ui.post("\n".join(header))
         if self.book.current(item):
             # Даже при двух одновременных генерациях текст связан со своим заголовком.
-            item.preview_mid = await self.ui.post(item.text, *actions, poem=item.poem, parent=mid)
+            item.preview_mid = await self.ui.post(item.text, *actions, poem=item.poem, parent=mid, entities=item.entities)
             self.book.save(item)
 
     async def masks(self, item):
@@ -493,6 +495,7 @@ class Publisher(Review):
             item.parent = item.thread = 0
             item.boundary = None
             item.declined = False
+            item.entities = []
             item.text = item.mask = item.edit = item.edition = ""
             await self.context_menu(item)
             return
@@ -507,6 +510,7 @@ class Publisher(Review):
                     await self.ui.post("Замена должна содержать от 1 до 300 знаков.")
                     return await self.review_card(item)
                 return await self.too_long(item, len(arg))
+            item.entities = []
             item.text = arg
             item.edit = ""
             item.manual_mask = False

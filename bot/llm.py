@@ -312,6 +312,8 @@ async def generate_json(task: str, messages: list[dict], temperature: float, *, 
         try:
             payload = from_json(reply.raw.encode(), allow_inf_nan=False)
             data = schema.validate_python(payload).model_dump(by_alias=True)
+            if data.get("spans") == []:
+                del data["spans"]
         except ValidationError as exc:
             # Полный текст ошибки Pydantic может содержать дневник.
             cause = exc.errors(include_input=False, include_context=False, include_url=False)[0]["type"]

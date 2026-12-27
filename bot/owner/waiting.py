@@ -3,10 +3,13 @@
 import json
 from uuid import uuid4
 
+from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
+
 from .. import request_runtime, session_log, userctx
 from ..atomic import atomic_write_json, sync_directory
 from ..errors import LLMError
 from ..services import dialogue_pause, waiting_messages
+from ..telegram_extras import SendFolder
 from .ledger import safe, track
 
 # В одном процессе на путь приходится одна выполняемая попытка.
@@ -70,7 +73,7 @@ async def review(actor):
         rows = session_log.iter_events(strict=True, sessions={sid})
         if any(r["role"] == "assistant" and r["session_id"] == sid for r in rows):
             close(path)
-        elif item["step"] == "accepted":
+        elif item["step"] == "accepted" or item.get("sent_id"):
             await run(actor, path, item)
         else:
             await ui.post(
@@ -94,6 +97,28 @@ async def choose(actor, path, item, retry):
         await actor.ui.post("Выбор отменён.")
 
 
+async def deliver(actor, path, item):
+    ui = actor.ui
+    ready = item["ready"]
+    form = ready["form"]
+    if form == "folder":
+        finding = waiting_messages.Finding("files", ready["text"], form)
+        try:
+            sent = await ui.bot(SendFolder(chat_id=ui.owner, rich_message=finding.rich()))
+        except (TelegramBadRequest, TelegramNotFound) as exc:
+            if not waiting_messages.unsupported(exc) or not valid(actor, item):
+                raise
+            ready.update(form="terminal", text=finding.terminal_text())
+            atomic_write_json(path, item)
+        else:
+            return sent.message_id
+    if ready["form"] == "spoiler":
+        finding = waiting_messages.Finding("files", ready["text"], "spoiler")
+        text, marks = finding.render(ui.owner)
+        return await ui.post(text, entities=[e.model_dump(exclude_none=True) for e in marks])
+    return await ui.post(ready["text"], poem=True)
+
+
 async def run(actor, path, item, text="/waiting"):
     ui = actor.ui
     sid = f"waiting-{ui.bot.id}-{item['mid']}"
@@ -109,21 +134,35 @@ async def run(actor, path, item, text="/waiting"):
             return
         item["step"] = "started"
         atomic_write_json(path, item)
-        try:
-            with track(ui.bot, "/waiting", actor.chief):
-                finding = await waiting_messages.generate_finding()
-        except LLMError as exc:
+        if "ready" not in item:
+            try:
+                async with waiting_messages.while_writing(ui.bot, ui.owner):
+                    if not valid(actor, item):
+                        return
+                    with track(ui.bot, "/waiting", actor.chief):
+                        finding = await waiting_messages.generate_finding()
+            except LLMError as exc:
+                if not valid(actor, item):
+                    return
+                await ui.post(exc.lisa_reply)
+                close(path)
+                return
             if not valid(actor, item):
                 return
-            await ui.post(exc.lisa_reply)
-            close(path)
-            return
-        if not valid(actor, item):
-            return
-        answer = finding.terminal_text()
-        mid = await ui.post(answer, poem=True)
+            form = getattr(finding, "form", "terminal")
+            answer = finding.terminal_text() if form == "terminal" else finding.text
+            item["ready"] = dict(form=form, text=answer)
+            atomic_write_json(path, item)
+        mid = item.get("sent_id")
         if not mid:
-            return
+            mid = await deliver(actor, path, item)
+            if not mid:
+                return
+            item["sent_id"] = mid
+            atomic_write_json(path, item)
+        answer = item["ready"]["text"]
+        if item["ready"]["form"] == "folder":
+            ui.store.remember_service(ui.owner, mid)
         if actor.service:
             safe(
                 actor.service.book.private,
@@ -135,7 +174,8 @@ async def run(actor, path, item, text="/waiting"):
             )
             safe(actor.service.book.private, ui.owner, item["mid"], "command", command="/waiting")
         session_log.append_required(
-            session_id=sid, role="assistant", kind="waiting", text=answer, message_id=mid
+            session_id=sid, role="assistant", kind="waiting", text=answer, message_id=mid,
+            metadata={"form": item["ready"]["form"]}
         )
         close(path)
 

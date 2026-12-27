@@ -4,14 +4,14 @@ from __future__ import annotations
 import json
 from datetime import datetime
 
-from .. import config, llm
+from .. import config, formatting, llm
 from ..llm_schema import GROUP_SCHEMAS
 from ..services import apples, garden_time, garden_weather
 from . import authors
 from .state import MOSCOW, day_start
 
 PURPOSES = {
-    "reply": "В беседе ответили на твою реплику. Повод для твоей мысли вслух — последнее сообщение в этой цепочке.",
+    "reply": "В беседе к тебе обратились. Повод для твоей мысли вслух — последнее сообщение в этой цепочке.",
     "burst": "После оживлённого разговора наступила пауза. Выскажи одно своё наблюдение о самом разговоре.",
     "random": "Беседа затихла. Выбери одну зацепившую тебя деталь из разговора за день и откликнись.",
     "sunday": "Поделись самостоятельной короткой историей из своей жизни в Венеции.",
@@ -105,6 +105,7 @@ async def generate(store, room, job, now, valid, *, virtual=False):
             )
         else:
             parts["Повод"] = purpose
+        parts["Оформление"] = formatting.instruction("reaction")
         return parts
 
     if dialogue:
@@ -131,5 +132,7 @@ async def generate(store, room, job, now, valid, *, virtual=False):
         store.save(room)
     task = "lisa_dialogue" if dialogue else "lisa_entry"
     result = await call(task, sections(job["mask"]), edition.temperature(mode, apples.MASK, 0.85),
-                        schema=GROUP_SCHEMAS[task])
+                        schema=GROUP_SCHEMAS[task if dialogue else "sunday"])
+    if valid():
+        job["entities"] = formatting.for_result(result, "reaction")
     return result["text"]

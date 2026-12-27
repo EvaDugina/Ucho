@@ -9,8 +9,18 @@ from functools import lru_cache
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, create_model
 
-from .. import config, llm, ratelimit, request_runtime, session, session_log, userctx, vault
-from ..groups import authors
+from .. import (
+    config,
+    formatting,
+    llm,
+    ratelimit,
+    request_runtime,
+    session,
+    session_log,
+    userctx,
+    vault,
+)
+from ..groups import authors, consent
 from ..services import answer_context, apples, session_messages
 from .ledger import enqueue, get, put, safe, track
 
@@ -120,10 +130,7 @@ class Maintenance:
         self.runtime = service.runtime
 
     async def mentioned(self, message):
-        names = [
-            e.extract_from(message.text).lower() for e in message.entities if e.type == "mention"
-        ]
-        return bool(names and "@" + (await self.bot.me()).username.lower() in names)
+        return await consent.mentioned(self.bot, message)
 
     def pause(self, room):
         with self.book.db() as db:
@@ -421,11 +428,13 @@ class Maintenance:
             if not self.state(key, "preparing", "sending"):
                 return
             text = result["text"]
-            sent = await session_messages.send_group_part(self.bot, chat, text)
+            entities = formatting.for_result(result, "reaction")
+            sent = await session_messages.send_group_part(self.bot, chat, text, entities=entities)
             runtime.store.append(
                 room,
                 uid=0,
                 kind="return",
+                entities=entities,
                 at=runtime.now(),
                 text=text,
                 ids=[sent.message_id],

@@ -8,7 +8,7 @@ import time
 from aiogram.exceptions import TelegramRetryAfter
 from aiogram.types import ForceReply
 
-from .. import model_context, session, session_log, userctx
+from .. import formatting, model_context, session, session_log, userctx
 from .. import request_runtime as runtime
 from ..owner.ledger import office
 from ..repositories import request_state as journal
@@ -45,6 +45,8 @@ def begin(bot, uid, parts, metadata, kind, q_num, reply):
     letter = dict(bot=bot.id, uid=uid, request=request.id, session=session.get().id,
                   status="sending", parts=parts, ids=[], metadata=dict(metadata), version=1,
                   kind=kind, q_num=q_num, reply=reply, index=0)
+    if "entities" in metadata:
+        letter["part_entities"] = list(formatting.per_part(parts, metadata["entities"]))
     if not save(letter):
         raise asyncio.CancelledError
     return letter
@@ -71,6 +73,7 @@ def confirm(letter, mid):
 def _record_prefix(letter):
     ids = letter["ids"]
     metadata = dict(letter["metadata"], delivery_request=letter["request"])
+    metadata = formatting.prefix(metadata, "".join(letter["parts"][:len(ids)]))
     if len(ids) < len(letter["parts"]):
         metadata["partial"] = True
     session_log.append_required(
@@ -123,6 +126,7 @@ def confirmed_prefix(letter, events=None):
                 or len(set(ids)) != count or ids[:prefix] != known[:prefix]
                 or ids[0] != row.get("telegram_message_id")
                 or row["text"] != "".join(parts[:count])
+                or meta.get("entities") != formatting.prefix(letter["metadata"], row["text"]).get("entities")
                 or bool(meta.get("partial")) != (count < len(parts))):
             raise ValueError("conflicting delivery")
         if count > len(known):
@@ -298,6 +302,9 @@ async def resend(bot, letter):
         try:
             if letter["metadata"]["mode"] == "poem":
                 sent = await bot.send_message(letter["uid"], part, entities=[pre_entity(part)])
+            elif "part_entities" in letter:
+                ranges = letter["part_entities"][letter["index"]]
+                sent = await bot.send_message(letter["uid"], part, parse_mode=None, entities=formatting.telegram(ranges))
             else:
                 sent = await bot.send_message(letter["uid"], safe_chat_html(part), parse_mode="HTML")
         except (Exception, asyncio.CancelledError):

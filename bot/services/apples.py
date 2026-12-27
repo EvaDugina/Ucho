@@ -9,7 +9,7 @@ from typing import Literal
 
 from pydantic import ConfigDict, TypeAdapter, ValidationInfo, create_model, model_validator
 
-from .. import command_catalog
+from .. import command_catalog, formatting
 from ..groups import authors
 from ..lisa_text import MAX_SENTENCES, paragraph
 from ..voice_config import SPEECH, Edition, Persona, ReactionOptions, check_speech
@@ -35,6 +35,12 @@ REACTION_VOICE = (
     "Не зови по имени, не давай советов, не приглашай к совместному действию и не задавай встречных вопросов."
 )
 GREETING = "apples/greeting.md"
+_LEGACY_GREETINGS = [
+    "Я Лиза. А как мне тебя называть, когда я на тебя сержусь?",
+    "Я сегодня решила первой заговорить с тобой. Что у тебя хорошего?",
+    "Мне хочется услышать от тебя какую-нибудь мелочь. Что тебя сегодня рассмешило?",
+    "Я опять всё выдумала за тебя. Расскажешь, как у тебя на самом деле прошёл день?",
+]
 GROUP_FIRST = "masks/lisa-group-first.md"
 GROUP_CHOICE = "apples/group-choice.md"
 GROUP_PUBLICATION = "apples/group-publication.md"
@@ -355,6 +361,15 @@ class AppleEdition(Edition):
                 keys = MOODS if data.get("mood_set") == "letters" else _HOUSE_MOODS
                 data = {**data, "mood_tags": {k: list(DEFAULT_MOOD_TAGS[k]) for k in keys}}
             prompts = data["prompts"]
+            # В ранее опубликованной редакции заменяем только штатные строки.
+            previous = _LEGACY_GREETINGS
+            saved = prompts.get(GREETING)
+            if isinstance(saved, str) and saved.splitlines()[:1] == previous[:1]:
+                current = _source(GREETING).splitlines()
+                updated = [current[i] if i < min(len(previous), len(current)) and line == previous[i] else line
+                           for i, line in enumerate(saved.splitlines())]
+                prompts = {**prompts, GREETING: "\n".join(updated)}
+                data = {**data, "prompts": prompts}
             if not prompts.keys() & DIALOGUE_FILES.keys():
                 prompts = {**prompts, **{path: _source(path) for path in DIALOGUE_FILES}}
                 data = {**data, "prompts": prompts}
@@ -666,6 +681,8 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
     if studio:
         studio.turn.update(disposition=chosen, dispositionName=edition.moods[chosen][0])
     sections = edition.sections(mode, disposition=chosen, dialogue=dialogue is not None)
+    if mode != "poem":
+        sections["Оформление"] = formatting.instruction(mode)
     constraints = {}
     if returning:
         instruction = (PROMPTS / "apples/return.md").read_text("utf-8")

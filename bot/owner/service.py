@@ -117,6 +117,8 @@ class Service:
                     if room.admin:
                         room.next_sunday = sunday(self.runtime.now() + 1)
                     if book.epoch:
+                        from ..groups.consent import forget
+                        forget(self.runtime, room.chat)
                         room.replies.clear()
                     self.runtime.store.save(room)
         self.start_tasks()

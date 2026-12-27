@@ -658,9 +658,22 @@ async def test_manual_edit_and_telegram_bold_utf16(rig):
     text = "🍎 Реплики · 4\n💬 Тема <a> & *"
     mid = await ui.post(text, formatted=True)
     entities = rig.sent[-1][1]["entities"]
-    assert entities[1].offset == len("🍎 Реплики · 4\n".encode("utf-16-le")) // 2
+    assert [(e.type, e.extract_from(text)) for e in entities] == [
+        ("bold", "🍎 Реплики"), ("bold", "4"), ("bold", "💬 Тема <a> & *"),
+    ]
+    assert entities[1].offset == len("🍎 Реплики · ".encode("utf-16-le")) // 2
+    assert entities[2].offset == len("🍎 Реплики · 4\n".encode("utf-16-le")) // 2
     await ui.post(text, formatted=True, replace=mid)
     assert rig.bot.edit_message_text.await_args.kwargs["entities"] == entities
+
+
+async def test_admin_marks_chat_and_exit_warning(rig):
+    text = "🚪 Беседа · -700 · На паузе\nДля возврата нужно новое приглашение."
+    await rig.service.ui.post(text, formatted=True)
+    assert [(e.type, e.extract_from(text)) for e in rig.sent[-1][1]["entities"]] == [
+        ("bold", "🚪 Беседа"), ("code", "-700"), ("bold", "На паузе"),
+        ("blockquote", "Для возврата нужно новое приглашение."),
+    ]
 
 
 async def test_late_personal_return_recovery(rig, monkeypatch):

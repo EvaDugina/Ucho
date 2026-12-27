@@ -1,15 +1,21 @@
 """Команда владельца изолирована от переписки и смены обычных находок."""
+import asyncio
 import json
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 from aiogram import Dispatcher
+from aiogram.exceptions import TelegramBadRequest
 from test_groups import CHAT, OWNER, make_rig
 
-from bot import config, session_log, userctx
+from bot import config, request_runtime, session_log, userctx
 from bot.errors import VaultError
+from bot.owner import waiting
 from bot.owner.router import make_router
+from bot.owner.ui import Panels
 from bot.services import dialogue_memory, waiting_messages
+from bot.telegram_extras import EditFolder, SendFolder
 
 pytestmark = pytest.mark.asyncio
 FINDING = {"folders": ["ЕМУ", "черновик"], "filename": "ко_мне_вписать_карандашом.txt"}
@@ -99,6 +105,105 @@ async def test_waiting_retries_format_once(owner, stub_completion, invalid):
     assert len(owner.sent) == 1 and owner.sent[0][0].text.endswith(FINDING["filename"])
     assert model.await_count == 2
     assert model.await_args_list[0].args[1][1] == model.await_args_list[1].args[1][1]
+
+
+@pytest.mark.parametrize("form", ["spoiler", "folder", "fallback"])
+async def test_waiting_chosen_form(owner, stub_completion, form):
+    model = AsyncMock(return_value=dict(FINDING, form="folder" if form == "fallback" else form))
+    stub_completion(model)
+    methods = []
+
+    async def send(bot, method, **kwargs):
+        methods.append(method)
+        if isinstance(method, SendFolder):
+            if form == "fallback":
+                raise TelegramBadRequest(method=method, message="Unsupported rich message")
+            return SimpleNamespace(message_id=999)
+        return True
+
+    owner.bot.session.side_effect = send
+    await owner.text("/waiting", uid=OWNER, chat=OWNER)
+    assert methods[0].__api_method__ == "sendChatAction"
+    if form == "folder":
+        assert len(methods) == 2 and not owner.sent
+        block, = methods[1].rich_message["blocks"]
+        assert block["blocks"][0]["text"] == FINDING["filename"]
+    else:
+        (message, options), = owner.sent
+        assert message.text.endswith(FINDING["filename"])
+        assert options["entities"][-1].type == ("pre" if form == "fallback" else "spoiler")
+    model.assert_awaited_once()
+    with userctx.user_scope(OWNER):
+        _, answer = list(session_log.iter_events())
+        assert answer["metadata"]["form"] == ("terminal" if form == "fallback" else form)
+
+
+@pytest.mark.parametrize("form", ["terminal", "spoiler", "folder", "typing"])
+async def test_temporary_form_and_cleanup(as_user, monkeypatch, form):
+    bot = AsyncMock(return_value=SimpleNamespace(message_id=4))
+    bot.id = 1
+    bot.send_message.return_value = SimpleNamespace(message_id=4)
+    request = SimpleNamespace(uid=as_user, bot=bot, bot_id=bot.id, id="first")
+    monkeypatch.setattr(waiting_messages, "choose_form", lambda: form)
+    monkeypatch.setattr(waiting_messages, "next_delay", lambda: 5)
+    waiting = waiting_messages.WaitingMessage(request)
+    await waiting.start()
+    try:
+        await asyncio.sleep(0)
+        saved = request_runtime.bot_state(request_runtime.load_state(), bot.id)["waiting"]
+        if form == "typing":
+            assert saved is None and waiting.message_id is None
+            bot.send_chat_action.assert_awaited_once_with(chat_id=as_user, action="typing")
+            bot.send_message.assert_not_awaited()
+        else:
+            assert saved["message_id"] == 4 and saved.get("form", "terminal") == form
+            finding = waiting_messages.Finding("system", "Путь\nОткрыть 👁 архив")
+            await waiting._edit(4, finding)
+            if form == "folder":
+                assert isinstance(bot.await_args_list[0].args[0], SendFolder)
+                assert isinstance(bot.await_args_list[1].args[0], EditFolder)
+            else:
+                expected = "pre" if form == "terminal" else "spoiler"
+                assert bot.edit_message_text.await_args.kwargs["entities"][-1].type == expected
+    finally:
+        await waiting.stop()
+    assert waiting.task.done()
+    assert bot.delete_message.await_count == int(form != "typing")
+    assert request_runtime.bot_state(request_runtime.load_state(), bot.id)["waiting"] is None
+
+
+async def test_uncertain_folder_reuses_ready_result_after_restart(owner, monkeypatch):
+    answer = waiting_messages.Finding("files", "Путь\nмоя_тайна.txt", "folder")
+    model = AsyncMock(return_value=answer)
+    monkeypatch.setattr(waiting_messages, "generate_finding", model)
+    calls = []
+
+    async def transport(bot, method, **kwargs):
+        if isinstance(method, SendFolder):
+            calls.append(method.rich_message)
+            if len(calls) == 1:
+                raise TimeoutError()
+            return SimpleNamespace(message_id=899)
+        return True
+
+    owner.bot.session.side_effect = transport
+    actor = SimpleNamespace(chief=True, can=lambda cmd: True, service=None,
+                            ui=Panels(owner.bot, owner.store, OWNER))
+    with userctx.user_scope(OWNER):
+        with pytest.raises(TimeoutError):
+            await waiting.accept(actor, SimpleNamespace(message_id=779, text="/waiting"))
+        (path, old), = waiting.pending_items(owner.bot.id, OWNER)
+        assert old["ready"] == {"form": "folder", "text": answer.text}
+        assert len(calls) == 1 and not owner.sent
+        await waiting.review(actor)
+        assert len(calls) == 1 and "Продолжить" in str(owner.sent[-1][0].reply_markup)
+        await waiting.choose(actor, path, old, True)
+        await waiting.choose(actor, path, old, True)
+        assert calls == [answer.rich(), answer.rich()]
+        assert not path.exists()
+        model.assert_awaited_once()
+        _, saved = list(session_log.iter_events())
+        assert saved["text"] == answer.text and saved["telegram_message_id"] == 899
 
 
 async def test_waiting_does_not_send_prompt_or_draft_on_failure(owner, stub_completion):

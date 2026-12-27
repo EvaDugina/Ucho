@@ -129,14 +129,18 @@ async def test_decision_priority(tg, monkeypatch, stub_completion, slot, decisio
     assert ask == int(slot == "alone" and decision == "что")
 
 
+@pytest.mark.parametrize("styled", [False, True])
 @pytest.mark.parametrize("fault", ["none", "first", "second", "last"])
-async def test_delivery_parts(tg, monkeypatch, fault):
+async def test_delivery_parts(tg, monkeypatch, fault, styled):
     from bot.services.session_messages import split_for_telegram
 
     text = "ЧастьА " * 600 + "ЧастьБ " * 600 + "Конец"
     parts = split_for_telegram(text, as_html=True)
     assert len(parts) == 3
-    monkeypatch.setattr(apples, "generate", AsyncMock(return_value={"mask": "plain", "text": text}))
+    result = {"mask": "plain", "text": text}
+    if styled:
+        result["spans"] = [{"type": "spoiler", "text": "ЧастьА " * 600}]
+    monkeypatch.setattr(apples, "generate", AsyncMock(return_value=result))
     old = journal.save_state
     trips = []
 
@@ -153,6 +157,8 @@ async def test_delivery_parts(tg, monkeypatch, fault):
     assert bool(trips) == (fault != "none")
     letter = delivery.current(tg.bot.id)
     assert letter["parts"] == parts
+    if styled:
+        assert [bool(m) for m in letter["part_entities"]] == [True, True, False]
     ads = [r for r in session_log.iter_events() if r["role"] == "assistant"]
     assert ads and ads[0]["telegram_message_id"]
     if letter.get("prompt"):

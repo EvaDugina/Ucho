@@ -2,7 +2,7 @@
 import logging
 from pathlib import Path
 
-from aiogram.types import FSInputFile, Message
+from aiogram.types import FSInputFile, Message, MessageEntity
 
 from .. import request_runtime
 from ..commands import set_owner_commands
@@ -30,4 +30,4 @@ async def cmd_start(message: Message, *, owner: bool = True) -> None:
 
 
 async def cmd_pebble(message: Message) -> None:
-    await message.answer("Больно.")
+    await message.answer("Больно.", parse_mode=None, entities=[MessageEntity(type="italic", offset=0, length=7)])

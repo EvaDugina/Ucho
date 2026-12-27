@@ -2,6 +2,36 @@ import {info} from "./help.js";
 // Общие элементы студии. Тексты пользователя и модели выводятся через textContent.
 export const $ = id => document.getElementById(id);
 export const ui = {};
+
+// Telegram и String.slice считают позиции в единицах UTF-16.
+export function styledText(target, message) {
+  const text = message.text;
+  if (message.form === "folder") {
+    const [title, caption] = text.split("\n");
+    const folder = el("details", "finding-folder");
+    folder.append(el("summary", "", title), el("div", "", caption));
+    target.append(folder);
+    return;
+  }
+  const tags = new Map(Object.entries({bold:"strong", italic:"em", underline:"u",
+    strikethrough:"s", spoiler:"button", code:"code", pre:"code", blockquote:"blockquote"}));
+  let pos = 0;
+  for (const {type, offset, length} of message.entities || []) {
+    if (!tags.has(type) || !Number.isInteger(offset) || !Number.isInteger(length) ||
+        offset < pos || length < 1 || offset + length > text.length) continue;
+    target.append(document.createTextNode(text.slice(pos, offset)));
+    const mark = el(tags.get(type), "", text.slice(offset, offset + length));
+    if (type === "spoiler") {
+      mark.type = "button";
+      mark.className = "tg-spoiler";
+      mark.setAttribute("aria-label","Показать скрытый текст");
+      mark.onclick = () => mark.replaceWith(document.createTextNode(mark.textContent));
+    }
+    target.append(mark);
+    pos = offset + length;
+  }
+  target.append(document.createTextNode(text.slice(pos)));
+}
 export function el(tag, cls = "", text) {
   const n = document.createElement(tag);
   n.className = cls;

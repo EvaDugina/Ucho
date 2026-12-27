@@ -1,6 +1,6 @@
 import {setupGuide} from "./guide.js";
 import {info} from "./help.js";
-import {ui, update, modal, close, note, button, row, manualMask} from "./controls.js";
+import {styledText, ui, update, modal, close, note, button, row, manualMask} from "./controls.js";
 import {page} from "./studio.js";
 import {actions, forgetArena} from "./lab.js";
 import {setupEditor} from "./editor.js";
@@ -315,7 +315,10 @@ function copyMessage(text, label) {
   return btn;
 }
 function renderFinding(box, frame) {
-  if (frame?.kind === "system") {
+  if (frame?.form === "folder" || frame?.form === "spoiler") {
+    box.replaceChildren();
+    styledText(box, frame);
+  } else if (frame?.kind === "system") {
     const [title, caption] = frame.text.split("\n");
     box.replaceChildren(document.createTextNode(title), element("span", "system-caption", caption));
   } else {
@@ -366,7 +369,7 @@ function renderTurn(turn, waiting) {
       photo.alt = "Зеркальце Лизы";
       answer.append(photo);
     }
-    if (message.text) answer.append(document.createTextNode(message.text));
+    if (message.text) styledText(answer, message);
     node.append(answer);
     if (message.text) {
       const copy = copyMessage(message.text, "Скопировать ответ Лизы");
