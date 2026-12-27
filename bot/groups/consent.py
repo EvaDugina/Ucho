@@ -186,7 +186,7 @@ async def handle(runtime, query, update_id):
             except (TelegramAPIError, OSError, TimeoutError):
                 return False
             room.panels.pop(str(uid), None)
-            runtime.store.grant(room, uid, update_id, question=dict(
+            runtime.store.grant(room, uid, update_id, sender=query.from_user, question=dict(
                 uid=uid, text=item.text, ids=[item.mid], at=item.at, thread=item.thread,
                 parent=item.parent, kind="direct", entities=item.entities))
             runtime.interrupt(room, automatic_only=True)

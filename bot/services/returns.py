@@ -70,7 +70,7 @@ def collect(bot, message, *, reviewed=False, live=False):
                 return True
             if not reviewed and service and service.book.epoch and not users.is_allowed(uid):
                 return False  # ручное отсутствие имеет собственную очередь
-        _enqueue(bot, message, text, state, live=live)
+        _enqueue(bot, message, text, state, live=live, reviewed=reviewed)
     return True
 
 
@@ -121,7 +121,7 @@ def _recover_writing(record, bot_id):
         seal(record)
 
 
-def _enqueue(bot, message, text, state, *, live):
+def _enqueue(bot, message, text, state, *, live, reviewed=False):
     uid, mid = message.chat.id, message.message_id
     service = office(bot)
     parent = message.reply_to_message
@@ -145,6 +145,11 @@ def _enqueue(bot, message, text, state, *, live):
         batch["live"] = True
     if text.startswith("/"):
         batch["commands"] = True
+        # Групповые и служебные ссылки не открывают личный разговор.
+        command, _, args = text.partition(" ")
+        if service and command.partition("@")[0] == "/start" and not args.lstrip().startswith(("g_", "adm_")):
+            safe(service.book.private, uid, 0, "start", at=message.date.timestamp(),
+                 sender=None if reviewed else message.from_user)
     if not text.startswith("/"):
         sid = batch["sid"]
         # ID сессии известен до append, даже при обрыве между записью и seen.
@@ -168,7 +173,8 @@ def _enqueue(bot, message, text, state, *, live):
         batch.pop("writing", None)
         batch["messages"].append(event["event_id"])
         if service:
-            safe(service.book.private, uid, mid, "message", at=message.date.timestamp())
+            safe(service.book.private, uid, mid, "message", at=message.date.timestamp(),
+                 sender=None if reviewed else message.from_user)
     if live:
         seal(record)
     record["seen"].append(identity)

@@ -227,13 +227,13 @@ class Maintenance:
                         self.collect_group(room, row)
 
     def collect_private(self, message, *, start=False):
-        self._private(message.chat.id, message.message_id, start)
+        self._private(message.chat.id, message.message_id, start, sender=message.from_user)
 
-    def _private(self, uid, mid, start=False):
+    def _private(self, uid, mid, start=False, *, sender=None):
         actor = self.book.person(uid)
         epoch = self.book.epoch
         if not start:
-            self.book.private(uid, mid, "message", epoch=epoch)
+            self.book.private(uid, mid, "message", epoch=epoch, sender=sender)
         with self.book.db() as db:
             if not start:
                 key = f"dm:{epoch}:{actor}"

@@ -126,7 +126,8 @@ async def _write(bot: Bot, **kwargs):
 
 
 async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None, chosen=None,
-                 snapshot=None, redo=False, reply=None, order=None, recover=False, returning=None, offline=None):
+                 snapshot=None, redo=False, reply=None, order=None, recover=False, returning=None, offline=None,
+                 sender=None):
     uid = userctx.current_uid()
     service = office(bot)
     version = _command_version(bot, mode)
@@ -289,7 +290,7 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
         if previous:
             safe(service.book.private, uid, sent.message_id, "variant")
         elif not event:
-            safe(service.book.private, uid, order or sent.message_id, "command", command=mode)
+            safe(service.book.private, uid, order or sent.message_id, "command", command=mode, sender=sender)
     current.dialogue_input = snapshot
     if event and current.pending_answer_event_id == event["event_id"]:
         current.pending_answer = current.pending_answer_event_id = current.pending_voice = None

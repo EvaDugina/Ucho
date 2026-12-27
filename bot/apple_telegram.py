@@ -153,16 +153,20 @@ async def start(message: Message):
     if (message.text or "").partition(" ")[2].startswith("g_"):
         return
 
+    # Новое сообщение может отменить приветствие до запуска его задачи.
+    # Сам факт знакомства и профиль уже должны быть видны владельцу.
+    if service := office(message.bot):
+        safe(service.book.private, message.chat.id, 0, "start", at=message.date.timestamp(),
+             sender=message.from_user)
+
     async def work():
         if not model_context.experiment.get() and (grant := profile(message.bot, message.chat.id)):
             await update_delegate(message.bot, message.chat.id, grant)
         await cmd_start(message, owner=_can_manage())
         request_runtime.check()
-        if service := office(message.bot):
-            safe(service.book.private, message.chat.id, 0, "start", at=message.date.timestamp())
-            if service.book.epoch and not _can_manage():
-                service.away.collect_private(message, start=True)
-                return
+        if service and service.book.epoch and not _can_manage():
+            service.away.collect_private(message, start=True)
+            return
         old = _new_entry()
         if old:
             await remove_buttons(message.bot, message.chat.id, old)
@@ -194,7 +198,7 @@ async def command(message: Message, command: CommandObject):
             await cmd_pebble(message)
             if service := office(message.bot):
                 safe(service.book.private, message.chat.id, message.message_id, "pebble",
-                     at=message.date.timestamp())
+                     at=message.date.timestamp(), sender=message.from_user)
             return
         retry = active and active.is_retry
         old = None if retry else _new_entry()
@@ -205,7 +209,8 @@ async def command(message: Message, command: CommandObject):
         if not retry and mode not in record.get("sources", {}) and mode not in record.get("source_overrides", {}):
             await _menu(message, mode, old, reply)
             return
-        await _write(message.bot, mode=mode, old_button=old, order=message.message_id, reply=reply)
+        await _write(message.bot, mode=mode, old_button=old, order=message.message_id, reply=reply,
+                     sender=message.from_user)
 
     active = model_context.experiment.get()
     await request_runtime.run(message.bot, message.chat.id, f"message:{message.message_id}", work,
@@ -247,7 +252,8 @@ async def select_context(callback: CallbackQuery):
         return True
 
     async def work():
-        await _write(callback.bot, mode=target["mode"], order=target["order"], reply=target.get("reply"))
+        await _write(callback.bot, mode=target["mode"], order=target["order"], reply=target.get("reply"),
+                     sender=callback.from_user)
 
     await request_runtime.run(callback.bot, uid, key, work, claim=claim, resume=retry)
 
@@ -323,7 +329,8 @@ async def react(message: Message):
             reply_to_message_id=message.reply_to_message.message_id if message.reply_to_message else None,
         )
         if service:
-            safe(service.book.private, message.chat.id, message.message_id, "message", at=message.date.timestamp())
+            safe(service.book.private, message.chat.id, message.message_id, "message",
+                 at=message.date.timestamp(), sender=message.from_user)
             if pending:
                 service.book.status(pending[0], "merging")
                 prepared["returning"] = pending

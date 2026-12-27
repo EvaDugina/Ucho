@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from .. import backup, config
 from ..services import apples, dialogue_pause
 from ..services.session_messages import split_for_telegram
-from . import economy, health
+from . import contacts, economy, health
 from .compose import Unavailable
 from .ledger import local, span
 from .reports import SCOPES, Report
@@ -100,7 +100,8 @@ class Dashboard:
             f"👥 Аудитория · без владельца\n{summary(book)}"
         )
         actions = [(title, self.screen, key) for key, title in TITLES.items()]
-        actions += [("🔔 Уведомления", self.alerts), ("👥 Администраторы", self.team.home)]
+        actions += [("🔔 Уведомления", self.alerts), ("👤 Пользователи", self.users),
+                    ("👥 Администраторы", self.team.home)]
         if self.runtime:
             actions += [
                 ("Беседы 💬", self.list_rooms),
@@ -118,6 +119,45 @@ class Dashboard:
             ("Состояние бота 🩺", self.status),
             ("🔄 Обновить", self.home),
         )
+
+    async def users(self, section="all", page=0, lookup=True):
+        self.require_owner()
+        book = self.service.book
+        # Перечитываем действующие согласия. В кнопках нет ни имён, ни снимка списка.
+        users = contacts.roster(book)
+        active = sum(person.status == "active" for person in users.values())
+        started = sum(bool(person.started) for person in users.values())
+        selected = [uid for uid, person in users.items() if section in ("all", person.status)]
+        total = len(selected)
+        size = 12
+        pages = max(1, (total + size - 1) // size)
+        page = min(page, pages - 1)
+        start = page * size
+        visible = selected[start:start + size]
+        if lookup and await contacts.fill_missing(self.ui.bot, book, {uid: users[uid].sources for uid in visible}):
+            return await self.users(section, page, lookup=False)
+        lines = [
+            f"👤 Пользователи · {len(users)}",
+            f"Нажали /start · {started}",
+            f"Из них активны · {active} из {started}",
+            f"Неактивны · {started - active} из {started}",
+            f"Без /start · {len(users) - started}",
+            "",
+            f"{contacts.FILTERS[section]} · {total}",
+        ]
+        if pages > 1:
+            lines.append(f"Страница {page + 1} из {pages}")
+        if not total:
+            lines.append("Пользователей пока нет.")
+        for uid in visible:
+            lines.append(contacts.label(uid, contacts.latest(book, uid, users[uid].sources)))
+        actions = [(("✓ " if key == section else "") + title, self.users, key)
+                   for key, title in contacts.FILTERS.items()]
+        if page:
+            actions.append(("← Назад", self.users, section, page - 1))
+        if page + 1 < pages:
+            actions.append(("Ещё →", self.users, section, page + 1))
+        await self.panel("\n".join(lines), *actions, ("В меню", self.home))
 
     async def screen(self, section, period="today", scope=0, page=0):
         book = self.service.book

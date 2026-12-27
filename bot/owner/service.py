@@ -12,6 +12,7 @@ from datetime import timedelta
 
 from .. import lisa_mode, userctx
 from ..groups.state import sunday
+from . import contacts
 from .access import Directory, profiles
 from .compose import Unavailable
 from .ledger import Ledger, encode, enqueue, get, local, notice, put, safe, span
@@ -199,6 +200,8 @@ class Service:
         if topic == "pause":
             return f"⚠️ Диалог {data['uid']} приостановлен. Входящие сохраняются. Открой «Требуют решения» в /admin."
         if topic == "new":
+            if data.get("start"):
+                return "🌱 Новый собеседник · /start в личке"
             return "🌱 Новый собеседник · " + (
                 "впервые в личке" if data["private"] else "впервые ответил Лизе в группе"
             )
@@ -267,6 +270,9 @@ class Service:
                     ui = Panels(self.bot, self.ui.store, recipient)
                 with userctx.user_scope(recipient):
                     text = self.alert(data) if kind == "alert" else self.digest(data, grant)
+                    if not grant and kind == "alert" and data["topic"] in {"new", "private"}:
+                        if label := await contacts.alert_label(self.bot, self.book, key):
+                            text += "\n" + label
                     if not self.away.state(key, "preparing", "sending"):
                         return
                     mid = await ui.post(text, formatted=True)

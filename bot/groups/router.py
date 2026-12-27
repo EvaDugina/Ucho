@@ -268,7 +268,7 @@ async def incoming(runtime, message, update_id=0):
             if direct:
                 runtime.store.bind_reply(room, parent, thread)
             row = runtime.store.append(
-                room, uid=uid, text=message.text, ids=[mid], at=at, thread=thread,
+                room, uid=uid, text=message.text, ids=[mid], at=at, thread=thread, sender=user,
                 entities=reply_quote.source(message, message.text).get("entities") if addressed else None,
                 parent=parent.message_id if parent and parent.chat.id == chat else 0,
                 kind=("away_direct" if direct else "away_tag" if mentioned else "away_talk") if away

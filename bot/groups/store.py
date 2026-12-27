@@ -143,6 +143,17 @@ class Store:
             raise ValueError("Недопустимое расположение журнала")
         return folder
 
+    def write_contact(self, chat, tag, profile):
+        # Профиль недоступен в том числе из старого снимка после отзыва согласия.
+        key = self._key(chat, tag).read_bytes()
+        _write(self._dir(chat) / f"contact-{tag}.bin", _seal(key, profile))
+
+    def read_contact(self, chat, tag):
+        key = self._key(chat, tag).read_bytes()
+        path = self._dir(chat) / f"contact-{tag}.bin"
+        if path.is_file() and not path.is_symlink():
+            return json.loads(Fernet(key).decrypt(path.read_bytes()))
+
     def _permit(self, room):
         return self._key(room.chat).with_name("publication.epoch")
 
@@ -230,7 +241,7 @@ class Store:
         self._finish_grant(room)
         return room
 
-    def _finish_grant(self, room):
+    def _finish_grant(self, room, sender=None):
         # Только после явного «Позволяю». Временная запись зашифрована ключом
         # периода согласия и исчезает при фиксации очереди вместе с новым seq.
         pending = room.panels.get("_accepted")
@@ -241,11 +252,11 @@ class Store:
                 and room.seq == pending["after"]):
             key = self._key(room.chat, tag).read_bytes()
             question = json.loads(Fernet(key).decrypt(pending["data"].encode("ascii")))
-            self.append(room, **question)
+            self.append(room, **question, sender=sender)
         room.panels.pop("_accepted")
         self.save(room)
 
-    def grant(self, room, uid, update_id=0, *, question=None):
+    def grant(self, room, uid, update_id=0, *, question=None, sender=None):
         if str(uid) not in room.grants:
             tag = token()
             _write(self._key(room.chat, tag), Fernet.generate_key())
@@ -260,7 +271,7 @@ class Store:
                                             data=_seal(key, question).decode("ascii"))
         self.save(room)
         if question is not None:
-            self._finish_grant(room)
+            self._finish_grant(room, sender)
 
     def revoke(self, room, uid):
         tag = room.grants.get(str(uid))
@@ -277,6 +288,7 @@ class Store:
             os.close(fd)
         for path in self._raw(room).glob(f"*.{tag}.bin"):
             path.unlink()
+        (self._dir(room.chat) / f"contact-{tag}.bin").unlink(missing_ok=True)
         if room.panels.get("_accepted", {}).get("uid") == uid:
             room.panels.pop("_accepted")
         del room.grants[str(uid)]
@@ -300,7 +312,7 @@ class Store:
 
     def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None,
                missing=None, boundary=None, publication=None, maintenance=None, mode=None, own=False,
-               manual_mask=False, entities=None, quote_range=None, wartime=None):
+               manual_mask=False, entities=None, quote_range=None, wartime=None, sender=None):
         tag = room.grants[str(uid)] if uid else "room"
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
@@ -338,7 +350,7 @@ class Store:
             room.missing_ids += len(missing or [])
         if self.ledger:
             from ..owner.ledger import safe
-            safe(self.ledger.group, room, row)
+            safe(self.ledger.group, room, row, sender=sender)
         return row
 
     def bind_reply(self, room, original, thread):

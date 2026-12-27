@@ -41,7 +41,7 @@ async def accept(actor, message):
         return
     item = dict(bot=ui.bot.id, uid=ui.owner, version=ui.version, mid=mid, step="accepted")
     atomic_write_json(path, item)
-    await run(actor, path, item, message.text)
+    await run(actor, path, item, message.text, sender=message.from_user)
 
 
 def pending_items(bot_id, uid):
@@ -119,7 +119,7 @@ async def deliver(actor, path, item):
     return await ui.post(ready["text"], poem=True)
 
 
-async def run(actor, path, item, text="/waiting"):
+async def run(actor, path, item, text="/waiting", *, sender=None):
     ui = actor.ui
     sid = f"waiting-{ui.bot.id}-{item['mid']}"
     rows = session_log.iter_events(strict=True, sessions={sid})
@@ -172,7 +172,8 @@ async def run(actor, path, item, text="/waiting"):
                 command="/waiting",
                 size=len(answer),
             )
-            safe(actor.service.book.private, ui.owner, item["mid"], "command", command="/waiting")
+            safe(actor.service.book.private, ui.owner, item["mid"], "command", command="/waiting",
+                 sender=sender)
         session_log.append_required(
             session_id=sid, role="assistant", kind="waiting", text=answer, message_id=mid,
             metadata={"form": item["ready"]["form"]}

@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from .. import config, lisa_mode, userctx
 from ..atomic import atomic_write_text
 from ..groups.state import MOSCOW
-from . import access
+from . import access, contacts
 
 log = logging.getLogger(__name__)
 operation = ContextVar("admin_operation", default=None)
@@ -221,12 +221,14 @@ class Ledger:
         with self.db() as db:
             db.execute("UPDATE queue SET state=?,mid=? WHERE key=?", (state, mid, key))
 
-    def event(self, key, kind, *, actor="", chat=0, own=0, at=None, **data):
+    def event(self, key, kind, *, actor="", chat=0, own=0, at=None, sender=None, **data):
         at = self.now() if at is None else int(at)
         if at < self.start:
             return False
-        active = kind in {"message", "direct", "pebble", "command"}
-        ids = self.people_map() if active and not own else {}
+        ids = self.people_map() if kind in contacts.CONTACTS and not own else {}
+        if sender and not sender.is_bot and ids.get(actor) == sender.id:
+            # Повторный /start обновляет профиль при прежнем ключе знакомства.
+            safe(contacts.remember, self, sender, actor, chat, at)
         with self.db() as db:
             inserted = db.execute(
                 "INSERT OR IGNORE INTO events VALUES(?,?,?,?,?,?,?)",
@@ -247,18 +249,18 @@ class Ledger:
             if chat and data.get("seq"):
                 cursor = "cursor:" + data["invite"]
                 put(db, cursor, max(get(db, cursor, 0), data["seq"]))
-            if active and not own and actor in ids:
+            if actor in ids:
                 refs = [ref for ref, uid in ids.items() if uid == ids[actor]]
                 args = ",".join("?" for _ in refs)
                 prior = db.execute(
                     f"""SELECT min(at), max(chat=0), count(*) FROM events
-                    WHERE actor IN ({args}) AND kind IN ('message','direct','pebble','command') AND key<>?""",
-                    (*refs, key),
+                    WHERE actor IN ({args}) AND kind IN ({contacts.KINDS}) AND key<>?""",
+                    (*refs, *contacts.CONTACTS, key),
                 ).fetchone()
                 if not prior[2]:
                     if not chat and not get(db, "alert:new", True) and get(db, "alert:private", True):
                         enqueue(db, "dm:" + key, "alert", topic="private", first=True)
-                    notice(db, "new:" + key, "new", private=not chat, first=True)
+                    notice(db, "new:" + key, "new", private=not chat, first=True, start=kind == "start")
                 elif not chat and not prior[1]:
                     notice(db, "dm:" + key, "private", first=prior[0] > at)
             return True
@@ -274,14 +276,15 @@ class Ledger:
         )
         return actor
 
-    def group(self, room, row):
+    def group(self, room, row, *, sender=None):
         actor = room.grants.get(str(row["uid"]), "")
         kind = row["kind"]
         incoming = bool(row["uid"])
         key = f"g:{room.chat}:{row['invite']}:{row['seq']}"
         self.event(
             key,
-            ("direct" if kind in {"direct", "away_direct"} else "talk") if incoming else "sent",
+            ("direct" if kind in {"direct", "away_direct", "away_tag"} else "talk") if incoming else "sent",
+            sender=sender,
             chat=room.chat,
             at=row["at"],
             actor=actor,
