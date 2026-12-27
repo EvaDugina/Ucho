@@ -52,6 +52,19 @@ class LisaComposition(PublicText):
     mood: Text
 
 
+class PlainDialogue(LisaComposition):
+    @field_validator("text")
+    @classmethod
+    def no_blank_lines(cls, text: str) -> str:
+        if any(not line.strip() for line in text.strip().splitlines()):
+            raise ValueError("Реплика должна быть без пустых строк")
+        return text
+
+
+class Dialogue(PlainDialogue):
+    quote: formatting.Fragment | None = None
+
+
 class Styled(LisaComposition):
     spans: list[formatting.Span] = Field(default_factory=list, max_length=formatting.MAX_SPANS)
 
@@ -71,7 +84,7 @@ class LisaQuestion(Styled):
     text: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"[^?\s][\s\S]*\?$")]
 
 
-class GroupReturn(Styled):
+class GroupReturn(PlainDialogue):
     text: Annotated[str, StringConstraints(max_length=300, pattern=r"\S")]
 
 
@@ -97,10 +110,7 @@ class LisaWaiting(Reply):
     )]
 
 
-class LisaEntry(Styled):
-    def format_mode(self):
-        return "free"
-
+class PlainEntry(LisaComposition):
     @field_validator("text")
     @classmethod
     def diary_entry(cls, text: str) -> str:
@@ -108,6 +118,11 @@ class LisaEntry(Styled):
         if sentence_count(text) > MAX_SENTENCES:
             raise PydanticCustomError("lisa_too_long", "Больше трёх предложений в записи Лизы")
         return text
+
+
+class LisaEntry(PlainEntry, Styled):
+    def format_mode(self):
+        return "free"
 
 
 DIALOGUE_BATCH_SIZE = 4
@@ -233,25 +248,22 @@ def _without_author_code(answer):
 
 
 _COMPOSITIONS = {
-    "lisa_dialogue": Styled, "lisa_question": LisaQuestion,
+    "lisa_dialogue": Dialogue, "lisa_question": LisaQuestion,
     "lisa_entry": LisaEntry, "lisa_poem": LisaComposition, "lisa_war": WarEntry,
 }
 
 
-class PlainEntry(LisaEntry):
-    def format_mode(self):
-        return "reaction"
-
-
 GROUP_SCHEMAS = {
     task: TypeAdapter(Annotated[model, AfterValidator(_without_author_code)])
-    for task, model in {**_COMPOSITIONS, "return": GroupReturn, "sunday": PlainEntry}.items()
+    for task, model in {
+        **_COMPOSITIONS, "return": GroupReturn, "sunday": PlainEntry, "plain": PlainDialogue,
+    }.items()
 }
 
 SCHEMAS = {name: TypeAdapter(schema) for name, schema in {
     **_COMPOSITIONS,
     "lisa_waiting": LisaWaiting,
-    "lisa_memory": DialogueMemory, "lisa_reaction": PlainEntry,
+    "lisa_memory": DialogueMemory, "lisa_reaction": PlainEntry, "lisa_plain": PlainDialogue,
     "ask": Question, "reaction": Reaction, "miniature": PublicText,
     "collector": CollectorReaction, "lisa-diary": PublicText, "collection-tour": PublicText,
     "communication": Guidance, "select_mask": MaskProposal, "process": Analysis,

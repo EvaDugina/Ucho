@@ -416,9 +416,9 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
         if mode == "war":
             sections.pop("О войне", None)
             sections["О войне"] = war_voice.rules()
-        if style := formatting.instruction(mode):
+        if style := formatting.instruction("plain" if mode == "reaction" else mode):
             sections["Оформление"] = style
-        result = await call(task, sections, temperature, GROUP_SCHEMAS[task])
+        result = await call(task, sections, temperature, GROUP_SCHEMAS["plain" if mode == "reaction" else task])
         if reviewer and "history" in data and not await participates(runtime, group(runtime, item), reviewer):
             raise Unavailable("Участие изменилось. Повтори правку по карточке.")
         require_access()

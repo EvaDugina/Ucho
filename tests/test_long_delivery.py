@@ -32,13 +32,13 @@ async def test_entity_crossing_boundary(as_user, interrupt):
     session.start()
     text = "🐈 " + "я" * 3980 + "<&*_😀" * 60 + "\u2028вторая\u2029строка"
     span = dict(type="spoiler", text="<&*_😀" * 60)
-    ranges = formatting.resolve(text, [span], "reaction")
+    ranges = formatting.resolve(text, [span], "free")
     send = AsyncMock(side_effect=[SimpleNamespace(message_id=11),
                                   asyncio.CancelledError() if interrupt else SimpleNamespace(message_id=12)])
     try:
         await session_messages.send_question(
             SimpleNamespace(send_message=send), as_user, q_num=1, text=text, plain=True,
-            metadata={"mode": "reaction", "entities": ranges})
+            metadata={"mode": "free", "entities": ranges})
         assert not interrupt
     except asyncio.CancelledError:
         assert interrupt

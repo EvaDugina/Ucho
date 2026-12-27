@@ -23,7 +23,14 @@ from ..errors import LLMError
 from ..owner.access import profile
 from ..owner.ledger import office, safe, track
 from ..private_controls import variant_buttons
-from . import answer_context, apples, dialogue_pause, private_delivery, session_messages
+from . import (
+    answer_context,
+    apples,
+    dialogue_pause,
+    private_delivery,
+    reply_quote,
+    session_messages,
+)
 from .telegram_voices import remove_buttons
 
 
@@ -199,6 +206,10 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
         metadata["entities"] = entities
     if event:
         metadata.update(dialogue=True, answer_to=event["event_id"])
+        if not series and mode == "reaction" and telegram_ids.ChatMessages.current().message_id(event):
+            fragment = reply_quote.select(result.get("quote"), text, event.get("metadata", {}).get("quote_input"))
+            if fragment:
+                metadata["reply_quote"] = fragment
     else:
         metadata["order"] = order
         if context.get("reply"):

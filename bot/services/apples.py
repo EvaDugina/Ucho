@@ -52,6 +52,12 @@ _LEGACY_GREETINGS = [
     "Мне хочется услышать от тебя какую-нибудь мелочь. Что тебя сегодня рассмешило?",
     "Я опять всё выдумала за тебя. Расскажешь, как у тебя на самом деле прошёл день?",
 ]
+_PREVIOUS_GREETINGS = [
+    "Гречневая крупа. Откуда такая нежность?",
+    "Двое едят вишни из одной миски. С какой по счёту вишни им уже можно целоваться?",
+    "Я бы велела по воскресеньям подавать всему городу завтрак в постель. Только кто бы кому его нёс?",
+    "Человек занимает за столом совсем немного места. Отчего же, когда он уходит, пустеет вся комната?",
+]
 GROUP_FIRST = "masks/lisa-group-first.md"
 GROUP_CHOICE = "apples/group-choice.md"
 GROUP_PUBLICATION = "apples/group-publication.md"
@@ -60,7 +66,7 @@ MEMORY = "apples/dialogue-memory.md"
 DIALOGUE_FILES = {
     DIALOGUE_CHOOSER: "Настроение в разговоре",
     DIALOGUE: "Разговор от лица Лизы", SAMPLES: "Примеры прямой речи",
-    GREETING: "Вопросы после зеркальца", MEMORY: "Память разговора",
+    GREETING: "Реплики после зеркальца", MEMORY: "Память разговора",
 }
 MASK = "apples"
 DESCRIPTION = "Лиза пишет о своём. Настроение меняет и предмет записи, и манеру речи."
@@ -388,14 +394,18 @@ class AppleEdition(Edition):
                 data = {**data, "mood_tags": {k: list(DEFAULT_MOOD_TAGS[k]) for k in keys}}
             prompts = data["prompts"]
             # В ранее опубликованной редакции заменяем только штатные строки.
-            previous = _LEGACY_GREETINGS
             saved = prompts.get(GREETING)
-            if isinstance(saved, str) and saved.splitlines()[:1] == previous[:1]:
+            if isinstance(saved, str):
                 current = _source(GREETING).splitlines()
-                updated = [current[i] if i < min(len(previous), len(current)) and line == previous[i] else line
-                           for i, line in enumerate(saved.splitlines())]
-                prompts = {**prompts, GREETING: "\n".join(updated)}
-                data = {**data, "prompts": prompts}
+                previous = list(zip(_LEGACY_GREETINGS, _PREVIOUS_GREETINGS))
+                lines = saved.splitlines(keepends=True)
+                for i, (old, new, line) in enumerate(zip(previous, current, lines)):
+                    text = line.rstrip("\r\n")
+                    if text in old and text != new:
+                        lines[i] = new + line[len(text):]
+                if (updated := "".join(lines)) != saved:
+                    prompts = {**prompts, GREETING: updated}
+                    data = {**data, "prompts": prompts}
             if not prompts.keys() & DIALOGUE_FILES.keys():
                 prompts = {**prompts, **{path: _source(path) for path in DIALOGUE_FILES}}
                 data = {**data, "prompts": prompts}
@@ -424,8 +434,9 @@ class AppleEdition(Edition):
             raise ValueError("Заполните инструкции публикации в беседу.")
         if any(not self.prompts[path].strip() for path in DIALOGUE_FILES):
             raise ValueError("Заполните тексты разговора.")
-        if any(line.strip() and not line.strip().endswith("?") for line in self.prompts[GREETING].splitlines()):
-            raise ValueError("Каждая строка приветствия должна заканчиваться вопросом.")
+        first = next((s.strip() for s in self.prompts[GREETING].splitlines() if s.strip()), "")
+        if not first.endswith("?"):
+            raise ValueError("Первая реплика знакомства должна заканчиваться вопросом.")
         if not self.prompts[QUESTION_FILE].strip():
             raise ValueError("Заполните инструкцию для вопроса Лизы.")
         if not self.prompts[POEM_FILE].strip():
@@ -727,10 +738,12 @@ async def generate(mode: str, *, day_part: str | None = None, text: str = "", we
         studio.turn.update(disposition=chosen, dispositionName=edition.moods[chosen][0])
     sections = edition.sections(mode, disposition=chosen, dialogue=dialogue is not None, sources=sources)
     if mode != "poem":
-        sections["Оформление"] = formatting.instruction(mode)
+        direct = task == "lisa_dialogue" and not returning
+        sections["Оформление"] = formatting.instruction("plain" if mode == "reaction" and not direct else mode)
     constraints = {}
     if returning:
         instruction = (PROMPTS / "apples/return.md").read_text("utf-8")
+        constraints["schema"] = llm.SCHEMAS["lisa_plain"]
         if returning == "group":
             from ..llm_schema import GROUP_SCHEMAS
             constraints["schema"] = GROUP_SCHEMAS["return"]

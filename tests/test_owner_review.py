@@ -61,6 +61,25 @@ async def test_limit_for_source_and_manual_revision(rig, size):
     assert [row["text"] for row in rig.rows()[1:]] == ["Б" * 300]
 
 
+async def test_private_quote_never_leaves_dialogue(rig):
+    await rig.active()
+    source = rig.send(OWNER, "Я тут.")
+    with userctx.user_scope(OWNER):
+        session_log.append_required(
+            session_id="owner", role="assistant", kind="reaction", text=source.text,
+            message_id=source.message_id, reply_to_message_id=72,
+            metadata={"mode": "reaction", "lisa_mask": "plain",
+                      "reply_quote": {"quote": "не для группы", "quote_position": 0}},
+        )
+    await private(rig, "/send", source)
+    preview = await click(rig, "Во все")
+    assert preview.text == source.text and "не для группы" not in str(rig.sent)
+    await click(rig, "Отправить")
+    row = rig.rows()[-1]
+    assert row["text"] == source.text and not row["parent"] and "quote_range" not in row
+    assert "не для группы" not in str(rig.sent)
+
+
 @pytest.mark.parametrize("manual", [False, True])
 async def test_publication_keeps_only_matching_formatting(rig, manual):
     await rig.active()

@@ -363,6 +363,11 @@ function renderTurn(turn, waiting) {
       continue;
     }
     const answer = element("div", message.preformatted ? "answer poem" : "answer");
+    if (message.quote) {
+      const quote = element("div", "sim-quote");
+      styledText(quote, message.quote);
+      answer.append(quote);
+    }
     if (message.photo) {
       const photo = element("img");
       photo.src = message.photo;

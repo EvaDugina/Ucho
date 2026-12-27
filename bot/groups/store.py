@@ -300,13 +300,16 @@ class Store:
 
     def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None,
                missing=None, boundary=None, publication=None, maintenance=None, mode=None, own=False,
-               manual_mask=False, entities=None):
+               manual_mask=False, entities=None, quote_range=None):
         tag = room.grants[str(uid)] if uid else "room"
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
                    thread=thread, kind=kind, mask=mask, invite=room.invite)
         if entities:
             row["entities"] = entities
+        if quote_range:
+            # После отзыва согласия не должно остаться копии чужих слов у бота.
+            row["quote_range"] = quote_range
         if missing:
             row["missing"] = missing
         if publication:

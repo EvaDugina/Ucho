@@ -51,7 +51,9 @@ async def notify(bot, store, room):
 
 def confirm_first(store, room, now):
     first = room.first
-    store.append(room, uid=0, at=first.get("at", now), text=voice.greeting(), ids=first.get("ids", []),
+    text = voice.greeting()
+    store.append(room, uid=0, at=first.get("at", now), text=text, ids=first.get("ids", []),
+                 entities=voice.greeting_entities(text),
                  kind="first" if first.get("ids") else "manual")
     room.stage = "active"
     room.appearance(first.get("at", now))
@@ -69,7 +71,8 @@ async def welcome(bot, store, room, now):
         first.update(sending=True, at=now)
         store.save(room)
         try:
-            sent = await send_group_part(bot, room.chat, voice.greeting(), keyboard=keyboard)
+            text = voice.greeting()
+            sent = await send_group_part(bot, room.chat, text, keyboard=keyboard, entities=voice.greeting_entities(text))
         except (TelegramBadRequest, TelegramRetryAfter):
             # Явный отказ Telegram отличается от тайм-аута с неизвестным исходом.
             first.clear()
@@ -129,6 +132,10 @@ async def tracked_part(bot, room, job, part, now, persist, **options):
 
 
 async def send_job(bot, store, room, job, text, now):
+    def omit_quote():
+        job.pop("reply_quote", None)
+        store.save(room)
+
     parts = split_for_telegram(text)
     marks = list(formatting.per_part(parts, job.get("entities", [])))
     for part in parts[progress(job):]:
@@ -138,6 +145,7 @@ async def send_job(bot, store, room, job, text, now):
         try:
             await tracked_part(bot, room, job, part, now, lambda: store.save(room),
                                parent=job.get("mid", 0), thread=job.get("thread", 0), keyboard=keyboard,
+                               quote=job.get("reply_quote") if not progress(job) else None, on_rejected=omit_quote,
                                entities=marks[progress(job)])
         except BaseException:
             # Включая отмену при остановке процесса. Повтор без проверки может
@@ -179,7 +187,9 @@ def resolve_job(store, room, nonce, seen, now):
 
 def confirm_job(store, room, job, now):
     at = job.get("at", now)
+    quote = job.get("reply_quote")
     store.append(room, uid=0, at=at, ids=job.get("ids", []), text=job["text"], kind=job["kind"],
+                 quote_range=[quote["quote_position"], formatting.units(quote["quote"])] if quote else None,
                  mask=job.get("mask"), parent=job.get("mid", 0), thread=job.get("thread", 0),
                  own=job.get("uid") == config.OWNER_TELEGRAM_ID, entities=job.get("entities"),
                  missing=job.get("manual_parts"), boundary=job.get("attempt_seq"))

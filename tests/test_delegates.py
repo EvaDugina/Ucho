@@ -355,6 +355,38 @@ async def test_restart_after_partial_review_delivery(rig):
         assert sum(m.chat.id == chat and m.text == "Ответ Лизы" for m, _ in r.sent) == 1
 
 
+@pytest.mark.parametrize("mode", ["free", "question"])
+@pytest.mark.parametrize("hidden", [False, True])
+async def test_source_style_survives_review_and_restart(rig, mode, hidden):
+    r = rig
+    await r.active()
+    grant(r)
+    text = "Я привезла яблоки." + (" Будешь?" if mode == "question" else "")
+    source = r.send(EDITOR, text)
+    marks = [{"type": "spoiler", "offset": 11, "length": 6}] if hidden else []
+    with userctx.user_scope(EDITOR):
+        session_log.append_required(
+            session_id="editor", role="assistant", kind="question" if mode == "question" else "miniature",
+            text=text, message_id=source.message_id, metadata={"mode": mode, "entities": marks, "lisa_mask": "plain"},
+        )
+    await dm(r, "/send", parent=source)
+    await tap(r, "Рассылка на согласование")
+    await tap(r, "📩")
+    mount(r)
+    r.service = office(r.bot)
+    await private(r, "/admin")
+    await click(r, "Требуют")
+    await click(r, "📩")
+    await click(r, "✅", last(r, OWNER))
+    shown = set()
+    for message, options in r.sent:
+        if message.text == text and message is not source:
+            shown.add(message.chat.id)
+            assert [e.extract_from(text) for e in options.get("entities") or []] == (["яблоки"] if hidden else [])
+    assert shown == {EDITOR, OWNER, CHAT}
+    assert r.rows()[-1]["text"] == text and r.rows()[-1].get("entities", []) == marks
+
+
 async def test_review_pending_after_restart_and_limit(rig):
     r = rig
     await r.active()

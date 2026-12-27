@@ -31,7 +31,14 @@ from .middleware import AccessMiddleware
 from .owner.access import profile
 from .owner.ledger import office, safe
 from .private_controls import _button, variant_buttons
-from .services import answer_context, apples, dialogue_memory, private_delivery, session_messages
+from .services import (
+    answer_context,
+    apples,
+    dialogue_memory,
+    private_delivery,
+    reply_quote,
+    session_messages,
+)
 from .services.conversation_service import prepare_probe_answer
 from .services.entrypoints import cmd_pebble, cmd_start
 from .services.private_reply import (
@@ -285,6 +292,8 @@ async def react(message: Message):
         session.get().id = retry["session_id"] if retry else input_session
         reply = answer_context.quote(message)
         metadata = {"dialogue": True, "reply": reply}
+        if source := reply_quote.source(message, text):
+            metadata["quote_input"] = source
         service = office(message.bot)
         guest = service and not _can_manage()
         if guest and service.book.epoch:

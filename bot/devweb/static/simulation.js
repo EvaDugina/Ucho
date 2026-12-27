@@ -1,5 +1,16 @@
 import {styledText, $, ui, el, group, button, note, modal, details, pre, close} from "./controls.js";
 
+function excerpt(original, [start, size]) {
+  const quote = el("div","sim-quote");
+  const entities = (original.entities || []).flatMap(mark => {
+    const left = Math.max(start, mark.offset);
+    const right = Math.min(start + size, mark.offset + mark.length);
+    return left < right ? [{...mark,offset:left-start,length:right-left}] : [];
+  });
+  styledText(quote,{text:original.text.slice(start,start+size),entities});
+  return quote;
+}
+
 // Лента восстанавливается из разрешённых событий. Черновики группы не пишем в браузер.
 export function groupChat(chat, thread, scrollEnd) {
   const url = "chats/" + chat.id + "/group";
@@ -85,7 +96,9 @@ export function groupChat(chat, thread, scrollEnd) {
       control("Стикер","sticker",{parent},"link")));
     if (reply) {
       const cancel = button("Отменить",()=>{parent=null;compose();input.focus();},"link");
-      author.append(line(el("span","sim-quote","Ответ · "+reply.text.slice(0,60)),cancel));
+      const preview = excerpt(reply,[0,60]);
+      preview.prepend("Ответ · ");
+      author.append(line(preview,cancel));
     }
     ui.inputs();
   }
@@ -140,7 +153,7 @@ export function groupChat(chat, thread, scrollEnd) {
     const head = group("speaker",el("b","",speaker),el("small","",meta));
     const item = group("sim-message",head);
     const original = m.parent && state.messages.find(r=>r.id === m.parent);
-    if (original) item.append(el("div","sim-quote",original.text.slice(0,100)));
+    if (original) item.append(excerpt(original,m.quoteRange || [0,100]));
     const answer = el("div","answer");
     styledText(answer, m);
     item.append(answer,button("Ответить",()=>{

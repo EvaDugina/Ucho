@@ -746,7 +746,7 @@ async def test_private_start_dialogue_and_unauthorized_buttons(tg, stub_completi
     await tg.feed("Помнишь моё имя?", uid=guest)
     history = json.loads(model.await_args.args[1][1]["content"])["history"]
     assert [m["text"] for m in history[:3]] == [question.text, "Саша", LONG_ENTRY["text"]]
-    assert history[3]["text"].endswith("?") and history[3]["text"] != question.text
+    assert history[3]["text"] == "Супу на одну тарелку."
     assert not session_log.iter_events() and userctx.current_uid() == tg.uid
 
 
@@ -1052,12 +1052,15 @@ async def test_start_excludes_only_last_sent_caption(tg, stub_completion, monkey
     monkeypatch.setattr(start_caption, "choice", draw)
 
     previous = None
-    for number in sequence:
+    greetings = ["Гречневая крупа. Откуда такая нежность?", "Супу на одну тарелку.",
+                 "Я нитку с первого раза вдела.", "Я тут читала вслух."]
+    for index, number in enumerate(sequence):
         await tg.feed("/start")
         candidates, = draw.call_args.args
         assert sorted(candidates) == sorted({1, 2, 3, 5, 8, 11} - {previous})
         menu, photo, question = [call.args[1] for call in tg.bot.session.await_args_list]
-        assert isinstance(question, SendMessage) and question.text.endswith("?") and question.reply_markup is None
+        assert isinstance(question, SendMessage) and question.reply_markup is None
+        assert question.text == greetings[1 + (index - 1) % 3 if index else 0]
         assert isinstance(menu, SetMyCommands) and menu.commands == apple_telegram.BOT_COMMANDS
         assert isinstance(photo, SendPhoto) and photo.chat_id == tg.uid
         assert photo.has_spoiler and photo.photo.filename == "start-mirror.jpg"
@@ -1560,7 +1563,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         if "message" in task_input and kwargs.get("stream"):
             if not comparing:
                 assert any(e["text"] == task_input["message"] for e in session_log.iter_events())
-            return Stream({**REACTION, "text": "Сидела весь день.\n\nУстала."})
+            return Stream({**REACTION, "text": "Сидела весь день.\nУстала.", "quote": {"text": "Альбом"}})
         answer = ENTRY
         if "Выбери одно преобладающее настроение" in system:
             answer = CHOSEN if "plain — " in system else {"mask": "faith"}
@@ -1646,7 +1649,8 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert turn["disposition"] == "plain" and payload["text"] in turn["steps"][1]["system"]
         assert not weather_http.get.called
         msg = turn["messages"][-1]
-        assert msg["text"] == turn["steps"][1]["result"]["text"] == "Сидела весь день.\n\nУстала."
+        assert msg["text"] == turn["steps"][1]["result"]["text"] == "Сидела весь день.\nУстала."
+        assert msg["quote"] == {"text": "Альбом", "entities": []}
         assert turn["checks"]["sentences"] == 2
         assert msg["buttons"][0]["value"] == apples.ANOTHER
         assert [(b["label"], b["value"]) for b in msg["buttons"][1:-1]] == [
@@ -1714,7 +1718,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         monkeypatch.setattr(start_caption, "choice", min)
         welcome = await send(text="/start")
         mirror, greeting = welcome["messages"]
-        assert greeting["text"].endswith("?")
+        assert greeting["text"] == "Супу на одну тарелку."
         assert not welcome["steps"] and mirror["photo"] == "/start-mirror.jpg"
         assert mirror["preformatted"] and mirror["text"] == start_caption.CAPTIONS[1]
         assert not (await send(text="/mirror"))["steps"]
@@ -1766,7 +1770,7 @@ async def test_web_inspector_history_and_place(tmp_path, monkeypatch, weather_ht
         assert len(saved[-1]["messages"][0]["buttons"]) == 17
         welcome = await send(text="/start")
         mirror, next_greeting = welcome["messages"]
-        assert next_greeting["text"].endswith("?") and next_greeting["text"] != greeting["text"]
+        assert next_greeting["text"] == "Я нитку с первого раза вдела."
         assert not welcome["steps"] and mirror["preformatted"]
         assert "sticker" not in mirror and mirror["photo"] == "/start-mirror.jpg"
         assert mirror["text"] == start_caption.CAPTIONS[2]

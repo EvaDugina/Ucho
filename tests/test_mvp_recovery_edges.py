@@ -345,10 +345,11 @@ async def test_jsonl_append(tg, monkeypatch, mode):
     )
 
 
-async def test_recorded_spans_must_match(tg, monkeypatch):
+async def test_recorded_spans_must_match(tg, monkeypatch, old_dialogue_marks):
     gen = model(monkeypatch)
     gen.return_value["spans"] = [{"type": "spoiler", "text": "ответ"}]
     await tg.feed({"message_id": 113, "text": "Вопрос"})
+    old_dialogue_marks.undo()
     await rr.shutdown()
     (path,) = session_log._sessions_dir().glob("*.jsonl")
     rows = [json.loads(line) for line in path.read_text().splitlines()]

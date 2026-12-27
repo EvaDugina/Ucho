@@ -13,7 +13,7 @@ from .. import request_runtime as runtime
 from ..owner.ledger import office
 from ..repositories import request_state as journal
 from ..validation import safe_chat_html
-from . import dialogue_pause
+from . import dialogue_pause, reply_quote
 
 log = logging.getLogger(__name__)
 ASK = "Не уверена, дошло ли моё письмо. Прислать его ещё раз?"
@@ -50,6 +50,12 @@ def begin(bot, uid, parts, metadata, kind, q_num, reply):
     if not save(letter):
         raise asyncio.CancelledError
     return letter
+
+
+def omit_quote(letter):
+    letter["metadata"].pop("reply_quote", None)
+    if not save(letter):
+        raise asyncio.CancelledError
 
 
 def confirm(letter, mid):
@@ -127,6 +133,7 @@ def confirmed_prefix(letter, events=None):
                 or ids[0] != row.get("telegram_message_id")
                 or row["text"] != "".join(parts[:count])
                 or meta.get("entities") != formatting.prefix(letter["metadata"], row["text"]).get("entities")
+                or meta.get("reply_quote") != letter["metadata"].get("reply_quote")
                 or bool(meta.get("partial")) != (count < len(parts))):
             raise ValueError("conflicting delivery")
         if count > len(known):
@@ -306,7 +313,11 @@ async def resend(bot, letter):
                 ranges = letter["part_entities"][letter["index"]]
                 sent = await bot.send_message(letter["uid"], part, parse_mode=None, entities=formatting.telegram(ranges))
             else:
-                sent = await bot.send_message(letter["uid"], safe_chat_html(part), parse_mode="HTML")
+                quote = letter["metadata"].get("reply_quote") if not letter["index"] else None
+                sent = await reply_quote.send(
+                    bot, letter["uid"], safe_chat_html(part), parse_mode="HTML",
+                    parent=letter["reply"] if quote else None, quote=quote, on_rejected=lambda: omit_quote(letter),
+                )
         except (Exception, asyncio.CancelledError):
             letter["status"] = "resend_unknown"
             save(letter)

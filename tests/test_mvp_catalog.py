@@ -28,15 +28,17 @@ def test_catalog():
     assert catalog.BY_NAME["war"].modes == catalog.BY_NAME["waiting"].modes == ()
 
 
-def test_published_greeting_keeps_edited_lines():
+@pytest.mark.parametrize("version", [apples._LEGACY_GREETINGS, apples._PREVIOUS_GREETINGS])
+def test_published_greeting_keeps_edited_lines(version):
     data = apples.baseline().model_dump()
-    original = list(apples._LEGACY_GREETINGS)
+    original = list(version)
     original[2] = "Сколько дней в одном дне?"
-    data["prompts"][apples.GREETING] = "\n".join(original)
+    data["prompts"][apples.GREETING] = "\r\n".join(original) + "\r\n"
     edition = apples.AppleEdition.model_validate(data)
     lines = edition.prompts[apples.GREETING].splitlines()
     assert lines[0] == "Гречневая крупа. Откуда такая нежность?"
-    assert lines[1] != original[1] and lines[2] == original[2] and lines[3] != original[3]
+    assert lines[1:] == ["Супу на одну тарелку.", original[2], "Я тут читала вслух."]
+    assert edition.prompts[apples.GREETING] == "\r\n".join(lines) + "\r\n"
     assert data["prompts"][apples.GREETING].splitlines() == original
 
 

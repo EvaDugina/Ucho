@@ -13,6 +13,7 @@
 
 | План | Связанные документы и границы согласования |
 |---|---|
+| [Формы реплик, цитаты и возвращения](lisa-telegram-forms.md) | [Редакция 87](https://chatgpt.com/space/page_9b27a1030ad881919e1b34a90d83bdc6) · Личка, беседа, публикации и студия |
 | [Конструктор инструкций Лизы](lisa-instructions.md) | [План](https://chatgpt.com/space/page_f4b4ece46fc4819197d0630df67bb9b0) · [Семь этапов реализации](https://chatgpt.com/space/page_1cec19ba08088191bea712fd6f9a682a) |
 | [Оформление сообщений Лизы и адресное согласие](lisa-telegram-formatting.md) | [План и интерактивные макеты](https://chatgpt.com/space/page_9b27a1030ad881919e1b34a90d83bdc6) · Telegram и студия |
 | [Исправление 12 проблем и повторная проверка MVP A](ucho-mvp-a-twelve.md) | [Исходный аудит](../review-mvp-a-independent-9a985bd.md) · [Результаты](../review-mvp-a-twelve-results.md) |

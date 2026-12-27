@@ -431,11 +431,12 @@ async def test_resume_saved_quotation(tg, calls, state):
 
 @pytest.mark.parametrize("parts", [1, 2, 3])
 @pytest.mark.parametrize("history", ["erased", "no_lf", "valid", "repeated"])
-async def test_last_receipt_before_replay(tg, calls, parts, history):
+async def test_last_receipt_before_replay(tg, calls, parts, history, old_dialogue_marks):
     long_text = "Текст." * (50 + (parts - 1) * 670)
     calls.return_value = {"mask": "plain", "text": long_text,
                           "spans": [dict(type="spoiler", text=long_text[6:])]}
     await tg.feed({"message_id": 8101, "text": "Раз"})
+    old_dialogue_marks.undo()
     await rr.shutdown()
     letter = private_delivery.current(tg.bot.id)
     assert len(letter["ids"]) == parts

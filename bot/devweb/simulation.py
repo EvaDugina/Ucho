@@ -409,7 +409,7 @@ class Simulation(Runtime):
                      window=sum(1 for at, _ in room.window if at >= now - QUIET),
                      authors=len({uid for at, uid in room.window if at >= now - QUIET}),
                      messages=[dict(id=r["ids"][0], parent=r["parent"], text=r["text"], uid=r["uid"],
-                                    entities=r.get("entities", []),
+                                    entities=r.get("entities", []), quoteRange=r.get("quote_range"),
                                     label=PEOPLE.get(r["uid"]) or LABELS.get(r["kind"], "Лиза"),
                                     mask=apples.MOODS.get(r["mask"], ("",))[0],
                                     time=datetime.fromtimestamp(r["at"], MOSCOW).strftime("%H:%M"))

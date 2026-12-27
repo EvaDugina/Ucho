@@ -8,6 +8,7 @@ from aiogram.exceptions import TelegramAPIError
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 
 from .. import config, lisa_lines
+from ..services import reply_quote
 from ..telegram_extras import DeleteNotice, EditNotice, SendPrivateNotice
 from . import delivery
 from .state import token
@@ -38,6 +39,7 @@ class Notice:
     parent: int
     deadline: int
     text: str = field(repr=False)
+    entities: list = field(default_factory=list, repr=False)
     nonce: str = field(default_factory=token)
     identifier: int = 0
     details: bool = False
@@ -98,7 +100,7 @@ def prepare(runtime, room, message):
     item = Notice(room.invite, room.publication_epoch, uid, message.message_id, int(message.date.timestamp()),
                   (message.message_thread_id or 0) if message.is_topic_message else 0,
                   parent.message_id if parent and parent.chat.id == chat else 0,
-                  runtime.now() + TTL, message.text)
+                  runtime.now() + TTL, message.text, entities=reply_quote.source(message, message.text).get("entities", []))
     runtime.notices[chat, uid] = item
     item.timer = asyncio.get_running_loop().call_later(TTL, forget, runtime, chat, uid)
 
@@ -186,7 +188,7 @@ async def handle(runtime, query, update_id):
             room.panels.pop(str(uid), None)
             runtime.store.grant(room, uid, update_id, question=dict(
                 uid=uid, text=item.text, ids=[item.mid], at=item.at, thread=item.thread,
-                parent=item.parent, kind="direct"))
+                parent=item.parent, kind="direct", entities=item.entities))
             runtime.interrupt(room, automatic_only=True)
             runtime.enqueue(room)
         forget(runtime, chat, uid)

@@ -8,27 +8,46 @@ from aiogram.types import MessageEntity
 from pydantic import BaseModel, ConfigDict, Field
 
 ACCENTS = {"bold", "italic", "underline"}
+QUOTE_STYLES = ACCENTS | {"strikethrough", "spoiler", "custom_emoji", "date_time"}
 CREATIVE = {"free", "weather", "question"}
 MAX_SPANS = 12
 
 
-class Span(BaseModel):
+class Fragment(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    type: Literal["bold", "italic", "underline", "strikethrough", "spoiler"]
     text: str = Field(min_length=1, pattern=r"\S")
     occurrence: int = Field(default=1, ge=1)
+
+    def start(self, source):
+        start = 0
+        for _ in range(self.occurrence):
+            pos = source.find(self.text, start)
+            if pos < 0:
+                return None
+            start = pos + len(self.text)
+        return pos
+
+
+class Span(Fragment):
+    type: Literal["spoiler"]
 
 
 def instruction(mode):
     if mode in ("poem", "war"):
         return ""
-    choices = ("Выбери одну форму для всего ответа: акценты (bold, italic, underline), "
-               "зачёркнутая правка (strikethrough) или тайна (spoiler). "
-               if mode in CREATIVE else "Разрешён только spoiler на части реплики. ")
+    if mode not in CREATIVE:
+        plain = "Пиши обычным текстом без выделений, разметки и пустых строк. "
+        if mode not in {"reaction", "reply"}:
+            return plain + "Верни только text и mood."
+        source = "message" if mode == "reaction" else "последнего сообщения участника в history"
+        return (plain + "Можно ответить обычной репликой или на точную цитату из " + source + ". "
+                'Только во втором случае добавь к text и mood поле "quote": '
+                '{"text":"точный фрагмент","occurrence":1}. Номер вхождения с единицы. '
+                "Не повторяй цитату в ответе. Не цитируй другие сообщения.")
     question = ("Сам вопрос всегда виден. Скрывать можно только часть вступления, "
                 "отделённого от вопроса точкой, восклицательным знаком или переносом строки. "
                 if mode == "question" else "")
-    return ("Оформи слова на свой вкус. Обычный текст уместен всегда. " + choices + question +
+    return ("Обычный текст или спойлер на части реплики. Другие выделения исключены. " + question +
             "В text оставь чистый текст без разметки. Для выделения можешь добавить к text и mood "
             'поле JSON spans, например [{"type":"spoiler","text":"одну тайну","occurrence":1}]. '
             "Укажи точный фрагмент text и номер его вхождения с единицы. Не пересекай фрагменты. "
@@ -39,12 +58,13 @@ def units(text):
     return len(text.encode("utf-16-le")) // 2
 
 
-def _check(text, entries, mode):
+def _check(text, entries, mode, *, saved=False):
     if not isinstance(entries, list) or len(entries) > MAX_SPANS:
         raise ValueError("Некорректный список выделений")
     if not entries:
         return
-    if mode in ("poem", "war"):
+    # В старых доставках остаются диапазоны, которых больше нет в схеме генерации.
+    if mode not in CREATIVE and not (saved and mode == "reaction"):
         raise ValueError("Оформление этого режима фиксировано")
     kinds = set()
     end = 0
@@ -68,7 +88,7 @@ def _check(text, entries, mode):
             raise ValueError("Должна остаться видимая часть реплики")
         if mode == "question" and not re.search(r"[.!…\n]\s*[^?\s][^?]*\?\s*$", rest):
             raise ValueError("Вопрос должен быть виден целиком")
-    elif mode not in CREATIVE or not (kinds <= ACCENTS or kinds == {"strikethrough"}):
+    elif not saved or mode not in CREATIVE or not (kinds <= ACCENTS or kinds == {"strikethrough"}):
         raise ValueError("Такое сочетание форм недоступно")
 
 
@@ -76,12 +96,9 @@ def resolve(text, spans, mode):
     ranges = []
     for value in spans:
         span = value if isinstance(value, Span) else Span.model_validate(value)
-        start = 0
-        for _ in range(span.occurrence):
-            pos = text.find(span.text, start)
-            if pos < 0:
-                raise ValueError("Фрагмент отсутствует в ответе")
-            start = pos + len(span.text)
+        pos = span.start(text)
+        if pos is None:
+            raise ValueError("Фрагмент отсутствует в ответе")
         ranges.append(dict(type=span.type, offset=units(text[:pos]), length=units(span.text)))
     ranges.sort(key=lambda e: e["offset"])
     _check(text, ranges, mode)
@@ -120,15 +137,36 @@ def prefix(metadata, text):
     return dict(metadata, entities=slice_ranges(metadata["entities"], 0, units(text)))
 
 
+def _check_quote(value):
+    if (not isinstance(value, dict) or value.keys() - {"quote", "quote_position", "quote_entities"}
+            or type(value.get("quote_position")) is not int or value["quote_position"] < 0
+            or not isinstance(value.get("quote"), str) or not value["quote"].strip() or len(value["quote"]) > 1024
+            or not isinstance(value.get("quote_entities", []), list)):
+        raise ValueError("Некорректная цитата")
+    raw = value["quote"].encode("utf-16-le")
+    for mark in value.get("quote_entities", []):
+        entity = MessageEntity.model_validate(mark, strict=True)
+        end = entity.offset + entity.length
+        if (entity.type not in QUOTE_STYLES or entity.offset < 0 or entity.length < 1 or end * 2 > len(raw)):
+            raise ValueError("Некорректное выделение цитаты")
+        # В цитате допустимы вложенные выделения, но каждая граница должна быть целой.
+        raw[entity.offset * 2:end * 2].decode("utf-16-le")
+
+
 def validate_delivery(letter):
     meta = letter["metadata"]
+    if "reply_quote" in meta:
+        if (meta["mode"] != "reaction" or "entities" in meta
+                or type(letter.get("reply")) is not int or letter["reply"] <= 0):
+            raise ValueError("Недопустимый адресат цитаты")
+        _check_quote(meta["reply_quote"])
     if "entities" not in meta and "part_entities" not in letter:
         return
     if "entities" not in meta:
         raise ValueError("Неизвестная версия выделений")
     entries = meta["entities"]
     parts = letter["parts"]
-    _check("".join(parts), entries, meta["mode"])
+    _check("".join(parts), entries, meta["mode"], saved=True)
     expected = list(per_part(parts, entries))
     actual = letter.get("part_entities")
     if actual != expected or any(type(e[k]) is not int for part in actual for e in part for k in ("offset", "length")):

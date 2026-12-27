@@ -118,6 +118,8 @@ class LocalTransport(BaseSession):
                 chat.show_waiting(turn["id"], number, text, entities)
             return message
         output = {"id": number, "text": text}
+        if (parent := getattr(method, "reply_parameters", None)) and parent.quote:
+            output["quote"] = {"text": parent.quote, "entities": styles(parent.quote_entities)}
         if marks := styles(entities):
             output["entities"] = marks
         if name == "sendRichMessage":

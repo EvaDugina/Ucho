@@ -37,6 +37,20 @@ from bot import userctx, vault  # noqa: E402
 _uid_counter = itertools.count(1000)
 
 
+@pytest.fixture
+def old_dialogue_marks(monkeypatch):
+    """Собрать незавершённое письмо в формате прошлой версии до проверки восстановления."""
+    from bot import formatting
+
+    def resolve_old(result, mode):
+        assert mode == "reaction"
+        return formatting.resolve(result["text"], result.get("spans", []), "free")
+
+    with monkeypatch.context() as previous:
+        previous.setattr(formatting, "for_result", resolve_old)
+        yield previous
+
+
 @pytest.fixture(autouse=True)
 def waiting_form(monkeypatch):
     # Проверки доставки считают части по ID. Случайную подачу проверяем отдельно.

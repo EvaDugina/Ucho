@@ -4,6 +4,7 @@ import json
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.methods import SendMessage
 from mvp_harness import call_info, dispatcher, rawstate
 from test_apples import CHOSEN, REACTION
 from test_preflight_boundaries import backlog, dm, drain, uncertain
@@ -131,7 +132,7 @@ async def test_decision_priority(tg, monkeypatch, stub_completion, slot, decisio
 
 @pytest.mark.parametrize("styled", [False, True])
 @pytest.mark.parametrize("fault", ["none", "first", "second", "last"])
-async def test_delivery_parts(tg, monkeypatch, fault, styled):
+async def test_delivery_parts(tg, monkeypatch, fault, styled, old_dialogue_marks):
     from bot.services.session_messages import split_for_telegram
 
     text = "ЧастьА " * 600 + "ЧастьБ " * 600 + "Конец"
@@ -140,6 +141,8 @@ async def test_delivery_parts(tg, monkeypatch, fault, styled):
     result = {"mask": "plain", "text": text}
     if styled:
         result["spans"] = [{"type": "spoiler", "text": "ЧастьА " * 600}]
+    else:
+        result["quote"] = {"text": "Письмо"}
     monkeypatch.setattr(apples, "generate", AsyncMock(return_value=result))
     old = journal.save_state
     trips = []
@@ -153,6 +156,7 @@ async def test_delivery_parts(tg, monkeypatch, fault, styled):
 
     monkeypatch.setattr(journal, "save_state", save)
     await backlog(tg, [dm(tg.uid, 73, "Письмо")])
+    old_dialogue_marks.undo()
     monkeypatch.setattr(journal, "save_state", old)
     assert bool(trips) == (fault != "none")
     letter = delivery.current(tg.bot.id)
@@ -168,6 +172,36 @@ async def test_delivery_parts(tg, monkeypatch, fault, styled):
     await backlog(tg, [])
     actual = [parts.index(t) + 1 for t in call_info(tg) if t in parts]
     assert actual == [1, 2, 3]
+    # Возвращение после отсутствия всегда без цитаты, даже для одной реплики.
+    assert all(m.reply_parameters is None for m in tg.calls if isinstance(m, SendMessage) and m.text in parts)
+
+
+@pytest.mark.parametrize("lost", [0, 1])
+async def test_confirm_retry_of_direct_quote(tg, stub_completion, lost):
+    from bot.services.session_messages import split_for_telegram
+
+    answer = dict(REACTION, text="Мы здесь. " * 480, quote={"text": "Письмо"})
+    stub_completion(AsyncMock(side_effect=[CHOSEN, answer]))
+    parts = split_for_telegram(answer["text"], as_html=True)
+    assert len(parts) == 2
+
+    async def timeout(bot, method, **kwargs):
+        if isinstance(method, SendMessage) and method.text == parts[lost]:
+            raise TimeoutError
+        return await tg.transport(bot, method, **kwargs)
+
+    tg.bot.session.side_effect = timeout
+    await tg.feed({"message_id": 73, "text": "Письмо"})
+    await rr.shutdown()
+    letter = delivery.current(tg.bot.id)
+    assert letter["index"] == lost and letter["status"] == "unknown"
+    parent = {"message_id": letter["prompt"], "date": 10, "chat": {"id": tg.uid, "type": "private"}}
+    tg.bot.session.side_effect = tg.transport
+    await backlog(tg, [dm(tg.uid, 2029, "да", parent)])
+    sent = [m for m in tg.calls if isinstance(m, SendMessage) and m.text in parts]
+    assert [m.text for m in sent] == parts
+    assert sent[0].reply_parameters.quote == "Письмо" and sent[0].reply_parameters.message_id == 73
+    assert sent[1].reply_parameters is None
 
 
 @pytest.mark.parametrize("status", ["unmodified", "known", "wrong", "lost"])

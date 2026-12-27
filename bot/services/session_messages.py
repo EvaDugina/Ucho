@@ -9,12 +9,12 @@ from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
     MessageEntity,
-    ReplyParameters,
 )
 
 from .. import formatting, model_context, request_runtime, session, session_log
 from ..validation import safe_chat_html
 from ..voice_config import TELEGRAM_VOICES
+from . import reply_quote
 
 DOMAIN_LABELS = {
     "ethics": "Этика",
@@ -79,13 +79,13 @@ def split_for_telegram(text: str, *, limit: int = TG_MSG_LIMIT, as_html: bool = 
     return parts
 
 
-async def send_group_part(bot, chat_id, text, *, parent=0, thread=0, keyboard=None, poem=False, entities=None):
+async def send_group_part(bot, chat_id, text, *, parent=0, thread=0, keyboard=None, poem=False, entities=None,
+                          quote=None, on_rejected=None):
     """Запись частей принадлежит журналу группы, личной сессии здесь нет."""
-    return await bot.send_message(
-        chat_id, text, parse_mode=None, reply_markup=keyboard,
-        message_thread_id=thread or None,
+    return await reply_quote.send(
+        bot, chat_id, text, parse_mode=None, reply_markup=keyboard, parent=parent, quote=quote,
+        message_thread_id=thread or None, on_rejected=on_rejected,
         entities=[pre_entity(text)] if poem else formatting.telegram(entities or []),
-        reply_parameters=ReplyParameters(message_id=parent, allow_sending_without_reply=False) if parent else None,
     )
 
 
@@ -116,6 +116,12 @@ async def send_question(
     letter = (private_delivery.begin(bot, chat_id, parts, details, event_kind, q_num, reply_to_message_id)
               if standalone and current else None)
     delivered: list[Message] = []
+
+    def omit_quote():
+        details.pop("reply_quote", None)
+        if letter:
+            private_delivery.omit_quote(letter)
+
     # Самостоятельная запись не открывает следующий вопрос и не предлагает сменить голос.
     selectable = not standalone and plain and model_context.minimal() and details.get("answer_to")
     try:
@@ -141,7 +147,11 @@ async def send_question(
             elif selectable and i == len(parts) - 1:
                 mask = details.get("variant") or details["voice"]["mask"]
                 kwargs["reply_markup"] = voice_buttons(mask)
-            delivered.append(await bot.send_message(chat_id, body, **kwargs))
+            quote = details.get("reply_quote") if not i else None
+            delivered.append(await reply_quote.send(
+                bot, chat_id, body, parent=reply_to_message_id if quote else None, quote=quote,
+                on_rejected=omit_quote, **kwargs,
+            ))
             if letter:
                 private_delivery.confirm(letter, delivered[-1].message_id)
     finally:

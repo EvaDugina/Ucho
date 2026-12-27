@@ -15,22 +15,38 @@ export function styledText(target, message) {
   }
   const tags = new Map(Object.entries({bold:"strong", italic:"em", underline:"u",
     strikethrough:"s", spoiler:"button", code:"code", pre:"code", blockquote:"blockquote"}));
+  // У цитаты Telegram может быть спойлер внутри курсива или наоборот.
+  const marks = (message.entities || []).filter(({type,offset,length}) =>
+    tags.has(type) && Number.isInteger(offset) && Number.isInteger(length) &&
+    offset >= 0 && length > 0 && offset + length <= text.length
+  ).sort((a,b) => a.offset - b.offset || b.length - a.length);
   let pos = 0;
-  for (const {type, offset, length} of message.entities || []) {
-    if (!tags.has(type) || !Number.isInteger(offset) || !Number.isInteger(length) ||
-        offset < pos || length < 1 || offset + length > text.length) continue;
-    target.append(document.createTextNode(text.slice(pos, offset)));
-    const mark = el(tags.get(type), "", text.slice(offset, offset + length));
+  const stack = [{node:target, end:text.length}];
+  function appendUntil(end) {
+    if (end > pos) stack.at(-1).node.append(document.createTextNode(text.slice(pos,end)));
+    pos = end;
+  }
+  for (const {type, offset, length} of marks) {
+    while (stack.at(-1).end <= offset) {
+      appendUntil(stack.at(-1).end);
+      stack.pop();
+    }
+    if (offset + length > stack.at(-1).end) continue;
+    appendUntil(offset);
+    const mark = el(tags.get(type));
     if (type === "spoiler") {
       mark.type = "button";
       mark.className = "tg-spoiler";
       mark.setAttribute("aria-label","Показать скрытый текст");
-      mark.onclick = () => mark.replaceWith(document.createTextNode(mark.textContent));
+      mark.onclick = () => mark.replaceWith(...mark.childNodes);
     }
-    target.append(mark);
-    pos = offset + length;
+    stack.at(-1).node.append(mark);
+    stack.push({node:mark,end:offset + length});
   }
-  target.append(document.createTextNode(text.slice(pos)));
+  while (stack.length) {
+    appendUntil(stack.at(-1).end);
+    stack.pop();
+  }
 }
 export function el(tag, cls = "", text) {
   const n = document.createElement(tag);

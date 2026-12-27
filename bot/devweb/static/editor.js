@@ -110,7 +110,7 @@ export function setupEditor(close) {
     }
     if (path === "apples/greeting.md" || path === "apples/dialogue-memory.md") {
       const hint = path === "apples/greeting.md"
-        ? "Один вопрос на строку. Первый для знакомства, остальные для следующих запусков."
+        ? "Одна реплика на строку. Первая — вопрос при знакомстве. Остальные идут по кругу при возвращении и могут быть без вопроса."
         : "Перед следующим ответом с памятью Лиза разбирает пропущенные ходы порциями до четырёх.";
       modal(catalog.labels[path], note(hint), pre(promptText.value));
       return;

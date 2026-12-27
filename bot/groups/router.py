@@ -13,6 +13,7 @@ from .. import lisa_lines as lines
 from ..callbacks import acknowledge
 from ..owner.ledger import safe
 from ..owner.reports import update_marks
+from ..services import reply_quote
 from . import consent, delivery, voice
 from .state import token
 
@@ -211,7 +212,8 @@ def _direct(runtime, room, message):
             and (not message.is_topic_message or original.message_thread_id == message.message_thread_id)):
         return False
     # При ручном подтверждении ID не был известен до первого ответа.
-    if (not room.first.get("ids") and original.text == voice.greeting()
+    greeting = voice.greeting()
+    if (not room.first.get("ids") and original.text in (greeting, greeting.replace("\n", " "))
             and original.date.timestamp() >= room.joined):
         room.first["ids"] = [original.message_id]
     return True
@@ -266,6 +268,7 @@ async def incoming(runtime, message, update_id=0):
                 runtime.store.bind_reply(room, parent, thread)
             row = runtime.store.append(
                 room, uid=uid, text=message.text, ids=[mid], at=at, thread=thread,
+                entities=reply_quote.source(message, message.text).get("entities") if addressed else None,
                 parent=parent.message_id if parent and parent.chat.id == chat else 0,
                 kind=("away_direct" if direct else "away_tag" if mentioned else "away_talk") if away
                 else ("direct" if addressed else "message"), maintenance=away or None,

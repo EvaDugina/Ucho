@@ -7,6 +7,7 @@ from test_groups import CHAT, channel, make_rig, user
 
 from bot import formatting, llm
 from bot.groups import consent
+from bot.llm_schema import Completion
 from bot.telegram_extras import DeleteNotice, EditNotice, SendPrivateNotice
 
 pytestmark = pytest.mark.asyncio
@@ -39,6 +40,29 @@ def button(r, action="yes", uid=2):
                                       message_thread_id=item.thread or None, text=consent.ASK))
     return {"callback_query": {"id": str(r.n), "from": user(uid), "chat_instance": "g",
                                "message": msg, "data": f"notice:{item.nonce}:{action}"}}
+
+
+async def test_quote_after_grant_uses_only_the_latest_message(rig):
+    hello = await rig.active()
+    await rig.text("Мимо", parent=hello)
+    in_topic = hello.model_copy(update={"message_thread_id": 20, "is_topic_message": True})
+    msg = await rig.text("🍏 Рядом и рядом", parent=in_topic, is_topic_message=True, message_thread_id=20,
+                         entities=[dict(type="italic", offset=11, length=5)])
+    llm._completion.assert_not_awaited()
+    llm._completion.side_effect = [
+        Completion('{"mask":"plain"}', "stub"),
+        Completion('{"text":"Побудь.","mood":"тихо","quote":{"text":"рядом"}}', "stub"),
+    ]
+    await rig.feed(button(rig))
+    sent, options = rig.sent[-1]
+    params = options["reply_parameters"]
+    assert sent.text == "Побудь." and options["message_thread_id"] == 20
+    assert params.message_id == msg.message_id and not params.allow_sending_without_reply
+    assert params.quote == "рядом" and params.quote_position == 11
+    assert params.quote_entities[0].type == "italic" and params.quote_entities[0].offset == 0
+    assert rig.rows()[-1]["quote_range"] == [11, 5]
+    rig.store.revoke(rig.room, 2)
+    assert "рядом" not in str(rig.rows())
 
 
 async def test_last_across_topics_and_one_answer(rig):

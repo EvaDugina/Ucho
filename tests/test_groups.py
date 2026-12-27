@@ -22,7 +22,7 @@ from bot.services import apples, garden_weather
 
 OWNER = 11
 CHAT = -700
-FIRST = ("Пока собиралась с духом вам написать, вычистила в доме всё серебро. "
+FIRST = ("Пока собиралась с духом вам написать, вычистила в доме всё серебро.\n"
          "Одну только ложечку приберегла на случай, если вы не сразу ответите!")
 
 
@@ -178,6 +178,9 @@ async def test_invitations_buttons_and_independent_chats(rig):
     assert len(rig.sent) == 3
     welcome = rig.sent[-1][0]
     assert welcome.text == FIRST
+    spoiler, = rig.sent[-1][1]["entities"]
+    assert spoiler.type == "spoiler" and spoiler.extract_from(FIRST) == "на случай, если вы не сразу ответите!"
+    assert rig.rows()[0]["entities"] == voice.greeting_entities(FIRST)
     assert welcome.reply_markup.inline_keyboard[0][0].url.endswith("g_" + rig.room.invite)
     assert rig.room.stage == "active"
     assert rig.rows()[0]["ids"] == [welcome.message_id]
@@ -204,7 +207,7 @@ async def test_lost_first_confirmation_restart(rig, repeat):
     assert rig.room.stage == "active" and len(rig.rows()) == 1
     await rig.agree()
     await rig.text("Как ложечка?", parent=rig.sent[1][0] if not repeat else rig.sent[3][0])
-    assert FIRST in llm._completion.await_args.args[1][1]["content"]
+    assert FIRST in [r["text"] for r in json.loads(llm._completion.await_args.args[1][1]["content"])["history"]]
 
 
 @pytest.mark.asyncio
@@ -389,7 +392,7 @@ async def test_burst_and_day_threshold(rig):
     await rig.tick()
     assert rig.rows()[-1]["kind"] == "burst"
     payload = llm._completion.await_args.args[1][1]["content"]
-    assert "Заранее" in payload and FIRST not in payload
+    assert "Заранее" in payload and FIRST not in [r["text"] for r in json.loads(payload)["history"]]
     rig.room.target = 15
     for i in range(15):
         await rig.text(f"Реплика {i}")
@@ -397,7 +400,7 @@ async def test_burst_and_day_threshold(rig):
     await rig.tick()
     assert rig.rows()[-1]["kind"] == "random"
     payload = llm._completion.await_args.args[1][1]["content"]
-    assert FIRST in payload and "Ответ Лизы" in payload
+    assert FIRST in [r["text"] for r in json.loads(payload)["history"]] and "Ответ Лизы" in payload
     assert rig.room.count == 0
     assert day_start(at("2026-04-12 04:59")) == at("2026-04-11 05:00")
     assert day_start(at("2026-04-12 05:00")) == at("2026-04-12 05:00")
@@ -619,7 +622,8 @@ async def test_day_rolls_while_waiting_and_no_cross_chat_history(rig):
     await rig.tick()
     assert rig.rows()[-1]["kind"] == "random"
     prompt = llm._completion.await_args.args[1][1]["content"]
-    assert first.text in prompt and "Ночь 0" in prompt and "Нет согласия" not in prompt
+    history = [row["text"] for row in json.loads(prompt)["history"]]
+    assert first.text in history and "Ночь 0" in history and "Нет согласия здесь" not in history
 
 
 @pytest.mark.asyncio

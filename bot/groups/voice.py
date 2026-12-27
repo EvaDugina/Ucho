@@ -6,7 +6,7 @@ from datetime import datetime
 
 from .. import config, formatting, llm
 from ..llm_schema import GROUP_SCHEMAS
-from ..services import apples, garden_time, garden_weather
+from ..services import apples, garden_time, garden_weather, reply_quote
 from . import authors
 from .state import MOSCOW, day_start
 
@@ -20,6 +20,13 @@ PURPOSES = {
 
 def greeting():
     return (apples.PROMPTS / apples.GROUP_FIRST).read_text("utf-8").strip()
+
+
+def greeting_entities(text):
+    ending = "на случай, если вы не сразу ответите!"
+    if not text.endswith(ending):
+        return []
+    return [{"type": "spoiler", "offset": formatting.units(text[:-len(ending)]), "length": formatting.units(ending)}]
 
 
 def _rows(store, room, job):
@@ -44,7 +51,7 @@ def _json(data):
     return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
 
 
-def history(store, room, job, budget):
+def history(store, room, job, budget, *, source=None):
     rows = []
     for row in _rows(store, room, job):
         item = authors.message(store, room.chat, row)
@@ -53,6 +60,8 @@ def history(store, room, job, budget):
             if not rows:
                 raise ValueError("Для последней реплики недостаточно места")
             break
+        if not rows and source is not None and job["kind"] == "reply" and row["uid"] == job.get("uid"):
+            source.update(text=row["text"], entities=row.get("entities", []))
         rows.append(item)
     rows.reverse()
     return rows
@@ -112,14 +121,16 @@ async def generate(store, room, job, now, valid, *, virtual=False):
             )
         else:
             parts["Повод"] = purpose
-        parts["Оформление"] = formatting.instruction("reaction")
+        parts["Оформление"] = formatting.instruction("reply" if kind == "reply" else "plain")
         return parts
 
+    source = {}
     if dialogue:
         # Маску ещё не выбрали. Один и тот же фрагмент должен поместиться с любой из 15.
         sizes = [len("\n\n".join(sections(k).values()).encode()) for k in edition.choices()]
         sizes.append(len("\n\n".join(chooser.values()).encode()))
-        data["history"] = history(store, room, job, config.GROUP_CONTEXT_BYTES - max(sizes) - len(_json(data).encode()) - 8192)
+        budget = config.GROUP_CONTEXT_BYTES - max(sizes) - len(_json(data).encode()) - 8192
+        data["history"] = history(store, room, job, budget, source=source)
         if not data["history"]:
             return None
 
@@ -138,8 +149,11 @@ async def generate(store, room, job, now, valid, *, virtual=False):
         job["mask"] = choice["mask"]
         store.save(room)
     task = "lisa_dialogue" if dialogue else "lisa_entry"
+    schema = "sunday" if not dialogue else task if kind == "reply" else "plain"
     result = await call(task, sections(job["mask"]), edition.temperature(mode, apples.MASK, 0.85),
-                        schema=GROUP_SCHEMAS[task if dialogue else "sunday"])
+                        schema=GROUP_SCHEMAS[schema])
     if valid():
-        job["entities"] = formatting.for_result(result, "reaction")
+        job.pop("reply_quote", None)
+        if source and (quote := reply_quote.select(result.get("quote"), source["text"], source)):
+            job["reply_quote"] = quote
     return result["text"]
