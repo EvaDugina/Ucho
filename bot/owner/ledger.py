@@ -11,7 +11,7 @@ from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from datetime import datetime, timedelta
 
-from .. import config, userctx
+from .. import config, lisa_mode, userctx
 from ..atomic import atomic_write_text
 from ..groups.state import MOSCOW
 from . import access
@@ -161,6 +161,11 @@ class Ledger:
                     put(db, "maintenance", self.epoch)
                 put(db, "restored", marker)
                 put(db, "gap", True)
+            # Выбор для уже принятой серии переживает и окончание перерыва, и перезапуск.
+            self.maintenance_wartime = get(db, "maintenance_wartime")
+            if self.maintenance_wartime is None and self.epoch:
+                self.maintenance_wartime = lisa_mode.state()[0]
+                put(db, "maintenance_wartime", self.maintenance_wartime)
         if (self.root / "users").is_symlink():
             raise ValueError("Недопустимый каталог пользователей")
         for path in (self.root / "users").glob(f"*/.ucho/actor-{bot_id}"):

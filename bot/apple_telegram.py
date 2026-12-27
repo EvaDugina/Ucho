@@ -10,6 +10,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from . import (
     lisa_lines,
+    lisa_mode,
     model_context,
     ratelimit,
     request_runtime,
@@ -298,6 +299,7 @@ async def react(message: Message):
         guest = service and not _can_manage()
         if guest and service.book.epoch:
             metadata["maintenance"] = service.book.epoch
+            metadata["wartime"] = service.book.maintenance_wartime
             service.away.mark_private(message.chat.id)
             retry or session_log.append_required(
                 session_id=session.get().id, role="user", kind="note", text=text,
@@ -307,7 +309,14 @@ async def react(message: Message):
             session.persist_required()
             service.away.collect_private(message)
             return {"maintenance": True}
-        answer_context.attach_question(message, metadata)
+        pending = safe(service.away.pending, message.chat.id) if guest else None
+        if pending and service.book.maintenance_wartime is not None:
+            # Дополнение до начала отправки входит в тот же ответ и ту же историю.
+            metadata["wartime"] = service.book.maintenance_wartime
+            with lisa_mode.using(metadata["wartime"]):
+                answer_context.attach_question(message, metadata)
+        else:
+            answer_context.attach_question(message, metadata)
         prepared = prepare_probe_answer(
             text, message_id=message.message_id, at=message.date, event_kind="note",
             metadata=metadata, raw_event_id=retry["event_id"] if retry else None,
@@ -315,7 +324,7 @@ async def react(message: Message):
         )
         if service:
             safe(service.book.private, message.chat.id, message.message_id, "message", at=message.date.timestamp())
-            if guest and (pending := safe(service.away.pending, message.chat.id)):
+            if pending:
                 service.book.status(pending[0], "merging")
                 prepared["returning"] = pending
         prepared["old_button"] = old

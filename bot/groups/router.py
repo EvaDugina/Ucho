@@ -246,9 +246,10 @@ async def incoming(runtime, message, update_id=0):
         at = int(message.date.timestamp())
         direct = _direct(runtime, room, message)
         offline = getattr(runtime, 'offline', None)
-        away = runtime.admin and (runtime.admin.book.epoch or offline)
         mentioned = bool(not direct and message.text and message.entities
                          and await consent.mentioned(runtime.bot, message))
+        # Проверка упоминания может уступить управление переключению обслуживания.
+        away = runtime.admin and (runtime.admin.book.epoch or offline)
         if not room.admin and not direct and not mentioned:
             return
         text = (message.text or "").strip()
@@ -272,6 +273,7 @@ async def incoming(runtime, message, update_id=0):
                 parent=parent.message_id if parent and parent.chat.id == chat else 0,
                 kind=("away_direct" if direct else "away_tag" if mentioned else "away_talk") if away
                 else ("direct" if addressed else "message"), maintenance=away or None,
+                wartime=runtime.admin.book.maintenance_wartime if away and runtime.admin.book.epoch else None,
             )
             if away and (direct or mentioned):
                 runtime.admin.away.collect_group(room, row, offline=offline)

@@ -10,9 +10,10 @@ import time
 from contextvars import ContextVar
 from datetime import timedelta
 
-from .. import userctx
+from .. import lisa_mode, userctx
 from ..groups.state import sunday
 from .access import Directory, profiles
+from .compose import Unavailable
 from .ledger import Ledger, encode, enqueue, get, local, notice, put, safe, span
 from .ui import Panels
 
@@ -87,15 +88,25 @@ class Service:
         with book.db() as db:
             if bool(get(db, name)) == enabled:
                 return
+            if name == "maintenance" and enabled:
+                # У чата одна очередь возвращения. Не заменяем её, пока готовится
+                # ответ за предыдущий перерыв. Сбои остаются на сверку в /admin.
+                if db.execute(
+                    """SELECT 1 FROM queue WHERE kind IN ('group','dm')
+                       AND state IN ('waiting','preparing','merging','sending') LIMIT 1"""
+                ).fetchone():
+                    raise Unavailable(
+                        "Лиза ещё отвечает за прошлый перерыв. Дождись окончания ответов "
+                        "и снова включи обслуживание."
+                    )
             put(db, name, value)
             if name == "maintenance":
                 if enabled:
+                    wartime = lisa_mode.state()[0]
+                    put(db, "maintenance_wartime", wartime)
                     if self.runtime:
                         for room in self.runtime.rooms.values():
                             put(db, f"floor:{room.chat}", [value, room.seq])
-                    db.execute(
-                        "UPDATE queue SET state='skipped' WHERE kind IN ('group','dm') AND state IN ('waiting','preparing','merging','failed')"
-                    )
                 else:
                     db.execute(
                         "UPDATE queue SET state='waiting' WHERE state='held' AND kind IN ('dm','group')"
@@ -106,6 +117,8 @@ class Service:
                     )
         if name == "maintenance":
             book.epoch = value
+            if enabled:
+                book.maintenance_wartime = wartime
         else:
             book.stop = value
         if self.runtime:

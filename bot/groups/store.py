@@ -300,13 +300,15 @@ class Store:
 
     def append(self, room, *, uid, at, text, ids, parent=0, thread=0, kind="message", mask=None,
                missing=None, boundary=None, publication=None, maintenance=None, mode=None, own=False,
-               manual_mask=False, entities=None, quote_range=None):
+               manual_mask=False, entities=None, quote_range=None, wartime=None):
         tag = room.grants[str(uid)] if uid else "room"
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
                    thread=thread, kind=kind, mask=mask, invite=room.invite)
-        # В истории важен режим на момент доставки, даже для старого готового текста.
-        if lisa_mode.state()[0]:
+        # Для /send важен момент доставки. Серия за обслуживание хранит свой режим.
+        if wartime is None:
+            wartime = lisa_mode.state()[0]
+        if wartime:
             row["wartime"] = True
         if entities:
             row["entities"] = entities

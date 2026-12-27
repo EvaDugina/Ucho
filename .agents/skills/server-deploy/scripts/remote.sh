@@ -194,7 +194,7 @@ notify_owner() {
 }
 
 rollback() {
-    local active layout
+    local active layout previous_version candidate_version
     blocked=identity
     # Нельзя перезаписать чужую параллельную сборку или переключить другой проект.
     [[ $(image_id "$backup") == "$previous" ]] || return 1
@@ -214,9 +214,12 @@ rollback() {
         [[ $(live_layout) == "$layout" ]] || return 1
         check_volume "$layout" || return 1
         blocked=version
-        [[ $(docker image inspect --format '{{index .Config.Labels "org.ucho.recovery"}}' "$previous") == 1 ]] || return 1
+        previous_version=$(docker image inspect --format '{{index .Config.Labels "org.ucho.recovery"}}' "$previous") || return 1
+        candidate_version=$(docker image inspect --format '{{index .Config.Labels "org.ucho.recovery"}}' "$candidate") || return 1
+        # Одинаковых меток недостаточно, если пакет не знает этот формат.
+        [[ $previous_version == 2 && $candidate_version == "$previous_version" ]] || return 1
         blocked=state
-        docker run --rm --pull never --network none --volumes-from "$active:ro" "$candidate" python -m deploy.check_rollback || return 1
+        docker run --rm --pull never --network none --volumes-from "$active:ro" "$candidate" python -m deploy.check_rollback "$previous_version" || return 1
         [[ $(inspect_bot '{{.Id}} {{.Image}} {{.State.Status}}') == "$active $candidate exited" ]] || return 1
         check_volume "$layout" || return 1
     else

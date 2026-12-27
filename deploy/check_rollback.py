@@ -1,7 +1,11 @@
 """Проверка остановленного кандидата через read-only том. Без токена и импорта бота."""
 import json
 import os
+import sys
 from pathlib import Path
+
+# Образ с меткой 1 не разделяет истории и не понимает новые черновики и настройки.
+RECOVERY_VERSION = "2"
 
 
 def check_state(path):
@@ -21,10 +25,12 @@ def check_state(path):
                 raise ValueError("unresolved delivery")
 
 
-def check(root):
+def check(root, *, previous_version):
     def failed(error):
         raise error
 
+    if previous_version != RECOVERY_VERSION:
+        raise ValueError("incompatible recovery version")
     if not root.is_dir() or root.is_symlink() or (root / ".ucho/restored").exists():
         raise ValueError("manual inspection required")
     for directory, folders, files in os.walk(root, onerror=failed):
@@ -40,4 +46,7 @@ def check(root):
 
 
 if __name__ == "__main__":
-    check(Path("/vault"))
+    # Старый пакет выпуска не передаёт метку. Такой откат тоже запрещён.
+    if len(sys.argv) != 2:
+        raise SystemExit("previous recovery version required")
+    check(Path("/vault"), previous_version=sys.argv[1])

@@ -151,7 +151,7 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
     if old_button:
         await remove_buttons(bot, uid, old_button)
     series = offline or (service.away.series(returning[1]) + [event] if returning else [])
-    if series:
+    if offline:
         series = [row for row in series if row["metadata"].get("wartime", False) == lisa_mode.current()]
     if snapshot is None:
         snapshot = await answer_context.capture(

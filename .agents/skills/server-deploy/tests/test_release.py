@@ -61,8 +61,11 @@ case "$*" in
         cat volume;;
     'image inspect '*)
         if [[ $4 == *org.ucho.recovery* ]]; then
-            [[ $5 == "$old" && $fault != unmarked ]] || exit 1
-            echo 1
+            case "$5" in
+                "$old") [[ $fault != unmarked ]] || exit 1; echo "$old_contract";;
+                "$new") [[ $fault != unmarked_new ]] || exit 1; echo "$new_contract";;
+                *) exit 46;;
+            esac
             exit
         fi
         if [[ $5 == sha256:* ]]; then echo "$5"; else cat "$5"; fi;;
@@ -95,8 +98,8 @@ case "$*" in
             *) exit 45;;
         esac;;
     'run --rm --pull never --network none '*)
-        if [[ $* == *deploy.check_rollback ]]; then
-            [[ $* == *"--volumes-from $id:ro $new python -m deploy.check_rollback" && $status == exited && ! -f pending && $fault != unreadable ]]
+        if [[ $* == *deploy.check_rollback* ]]; then
+            [[ $* == *"--volumes-from $id:ro $new python -m deploy.check_rollback 2" && $status == exited && ! -f pending && $fault != unreadable ]]
             exit
         fi
         if [[ $* == *"--volumes-from "*"python -m deploy.check_storage" ]]; then
@@ -118,7 +121,7 @@ case "$*" in
     'exec '*)
         [[ $* == *'python -m deploy.verify_menu' ]]
         if [[ $image == "$new" && $fault == pending ]]; then touch pending; exit 1; fi
-        [[ ! $fault =~ ^(stop_failed|unmarked|unreadable)$ ]]
+        [[ ! $fault =~ ^(stop_failed|unmarked|unmarked_new|unreadable)$ ]]
         [[ $fault != both && ( $fault != menu || $image != "$new" ) ]];;
     'logs '*)
         echo 'aiogram.dispatcher - Run polling for bot'
@@ -139,6 +142,7 @@ class ReleaseTest(unittest.TestCase):
         self.env = dict(
             PATH=f"{self.lab}:/usr/bin:/bin", HOME=folder.name, LAB=folder.name,
             GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_NOSYSTEM="1",
+            old_contract="2", new_contract="2",
             old=self.old, new=self.new, config="c" * 64, updated="f" * 64, next="d" * 64, fault="",
         )
         self.git("init", "--bare", "origin")
@@ -391,6 +395,26 @@ notify_owner
 
     def test_unmarked_version(self):
         self.blocked("unmarked", "version")
+
+    def test_unmarked_candidate(self):
+        self.blocked("unmarked_new", "version")
+
+    def incompatible(self, previous, candidate):
+        self.env.update(old_contract=previous, new_contract=candidate)
+        self.blocked("menu", "version")
+        self.assertNotIn("deploy.check_rollback", (self.lab / "calls").read_text())
+
+    def test_legacy_reader(self):
+        self.incompatible("1", "2")
+
+    def test_legacy_candidate(self):
+        self.incompatible("2", "1")
+
+    def test_equal_unknown_versions(self):
+        self.incompatible("3", "3")
+
+    def test_equal_obsolete_versions(self):
+        self.incompatible("1", "1")
 
     def test_read_failed(self):
         self.blocked("unreadable", "state")

@@ -326,10 +326,12 @@ class Maintenance:
             await self.dm_return(uid, key, data["epoch"])
 
     async def dm_return(self, uid, key, epoch):
-        wartime = lisa_mode.current()
-        events = [e for e in self.series(epoch) if e["metadata"].get("wartime", False) == wartime]
+        events = self.series(epoch)
         if not events:
             return self.book.status(key, "skipped")
+        # У старых очередей метки могут различаться. Берём только вход этого
+        # перерыва целиком, а голос и предыдущую историю — одного режима.
+        wartime = events[-1]["metadata"].get("wartime", False)
         with track(self.bot, "Возвращение в личку"), lisa_mode.using(wartime):
             async with ratelimit.public(uid=uid):
                 sources = answer_context.current(self.bot.id, "reaction")
@@ -396,11 +398,12 @@ class Maintenance:
                 after = self.floor(db, room, data["epoch"])
             rows = [
                 r
-                for r in lisa_mode.history(runtime.store.events(room, after=after))
+                for r in runtime.store.events(room, after=after)
                 if r.get("maintenance") == data["epoch"]
             ]
             if not any(r["kind"] in {"away_tag", "away_direct"} for r in rows):
                 return self.book.status(key, "skipped")
+            wartime = rows[0].get("wartime", False)
             tags = {room.grants[str(r["uid"])] for r in rows}
             boundary = room.seq
 
@@ -414,7 +417,7 @@ class Maintenance:
                 and room.invite == data["invite"]
             )
 
-        with track(self.bot, "Возвращение в беседу"):
+        with track(self.bot, "Возвращение в беседу"), lisa_mode.using(wartime):
             async with ratelimit.public(chat=chat):
                 try:
                     with request_runtime.require_context(valid):
@@ -439,6 +442,7 @@ class Maintenance:
                 room,
                 uid=0,
                 kind="return",
+                wartime=wartime,
                 entities=entities,
                 at=runtime.now(),
                 text=text,
