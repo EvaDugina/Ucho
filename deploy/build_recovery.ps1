@@ -13,6 +13,7 @@ foreach ($sha in $old,$base) {
 }
 git archive --format=tar $tree -- deploy/Reserve.Dockerfile bot/main.py bot/owner/dashboard.py bot/owner/service.py `
     bot/llm_schema.py bot/llm.py bot/owner/flow.py bot/owner/router.py bot/owner/compose.py bot/owner/war.py `
+    bot/owner/news_pages.py bot/services/news_day.py bot/services/war_news.py tests/test_news_day.py `
     bot/services/news_format.py bot/services/war_voice.py prompts/apples/war.md prompts/apples/war-examples.md `
     prompts/apples/war-choice.md `
     tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py tests/smoke/test_war_news.py `
@@ -23,5 +24,5 @@ $reader = docker image inspect --format '{{.Id}}' "ucho-reserve:$tree"
 docker run --rm --network none --read-only --tmpfs /tmp:rw,size=256m,mode=1777 $reader `
     pytest -p no:cacheprovider --tb=short tests/smoke tests/test_reserve.py tests/test_rollback_guard.py tests/test_mvp_receipts.py `
     tests/test_admin_expansion.py tests/test_lisa_thought.py tests/test_mvp_revocation.py tests/test_owner.py tests/test_delegates.py `
-    tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py
+    tests/test_news_day.py tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py
 Write-Output "RESERVE VERIFIED $tree $reader"

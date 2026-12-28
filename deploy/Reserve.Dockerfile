@@ -1,5 +1,5 @@
 # Основа взята из проверенной ревизии. Переносим только аварийный вход,
-# права, доставку, валидацию состояния, формат сохранённых /news и тесты.
+# права, доставку, валидацию состояния, чтение выпуска /news и тесты.
 ARG BASE=ucho-base:ae89d93ab4335a9084511da14146b69d217af233
 FROM ${BASE}
 ARG SAFE_TREE
@@ -8,12 +8,13 @@ LABEL org.ucho.recovery="3" \
       org.ucho.reserve="ae89d93ab4335a9084511da14146b69d217af233" \
       org.ucho.overlay="${SAFE_TREE}"
 COPY bot/main.py bot/llm_schema.py bot/llm.py bot/
-COPY bot/owner/dashboard.py bot/owner/service.py bot/owner/flow.py bot/owner/router.py bot/owner/compose.py bot/owner/war.py bot/owner/
+COPY bot/owner/dashboard.py bot/owner/service.py bot/owner/flow.py bot/owner/router.py bot/owner/compose.py bot/owner/war.py bot/owner/news_pages.py bot/owner/
 COPY bot/repositories/request_state.py bot/repositories/
 COPY bot/services/private_delivery.py bot/services/news_format.py bot/services/war_voice.py bot/services/
+COPY bot/services/news_day.py bot/services/war_news.py bot/services/
 COPY prompts/apples/war.md prompts/apples/war-examples.md prompts/apples/war-choice.md prompts/apples/
 COPY deploy/check_rollback.py deploy/check_storage.py deploy/
 COPY tests/test_rollback_guard.py tests/test_reserve.py tests/
-COPY tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py tests/
+COPY tests/test_news_day.py tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py tests/
 COPY tests/smoke/test_war_news.py tests/smoke/
 CMD ["python", "-m", "bot.main", "--reserve"]
