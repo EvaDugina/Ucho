@@ -450,7 +450,7 @@ class WarMenu:
             notice = ("Не удалось получить ответ модели." if isinstance(exc, LLMError) else
                       "Не удалось прочитать достаточно сведений о событии. Запись не создана.")
             if isinstance(exc, voice.NoDetail):
-                notice = "Среди прочитанных новостей нет живой человеческой подробности. Запись не создана."
+                notice = "Лиза не нашла среди прочитанных новостей повода для дневника. Запись не создана."
             if self.revision is not None:
                 return await self.ui.post(notice)
             await self.post(notice, ("Другой повод", self.act, key, "menu"),

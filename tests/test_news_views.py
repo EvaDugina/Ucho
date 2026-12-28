@@ -18,18 +18,39 @@ rig = admin_rig
 model = news_model
 
 
-async def test_only_automatic_selection_requires_a_human_detail(rig, monkeypatch):
-    row = article(text="По заявлению делегации, перемирие начнётся в полночь первого января.")
+@pytest.mark.parametrize("title, report", [
+    ("Перемирие", "По заявлению делегации, перемирие начнётся в полночь первого января."),
+    ("Исполнили мечту сына погибшего", "Мальчику устроили встречу с любимым актёром. Он расспрашивал его о съёмках."),
+])
+async def test_diary_selection_rules_apply_only_to_automatic_choice(rig, monkeypatch, title, report):
+    row = article(title=title, text=report)
     call = AsyncMock(side_effect=[Completion('{"choice":null}', "stub"), Completion('{"choice":1}', "stub")])
     monkeypatch.setattr(llm, "_completion", call)
     monkeypatch.setattr(war_news, "collect", AsyncMock(return_value=(["АиФ"], [row])))
     await private(rig, "/news")
-    assert "нет живой человеческой подробности" in (await click(rig, "Лиза выберет")).text
+    refusal = await click(rig, "Лиза выберет")
+    assert "не нашла среди прочитанных новостей повода для дневника" in refusal.text
+    assert "Другой повод" in buttons(refusal)
     call.assert_awaited_once()
     assert await war_voice.choose([row]) == row
     auto, manual = [c.args[1][0]["content"] for c in call.await_args_list]
     assert "обязательна живая человеческая подробность" in auto
+    assert "благодетели, подарки или исполненные мечты" in auto and "благодетели" not in manual
+    assert "истории о возвращении обычной жизни" in auto
     assert "Владелец уже выбрал" in manual and "обязательна" not in manual
+
+
+async def test_return_to_daily_life_reaches_selector_even_when_helpers_are_mentioned(monkeypatch):
+    gift = article(title="Исполнили мечту", text="Фонд подарил мальчику встречу с любимым актёром.")
+    lift = article(title="Лифт снова работает", text=(
+        "После обстрела волонтёры помогли запустить лифт. Жительница девятого этажа "
+        "впервые за неделю вышла из квартиры за хлебом."
+    ))
+    call = AsyncMock(return_value=Completion('{"choice":2}', "stub"))
+    monkeypatch.setattr(llm, "_completion", call)
+    assert await war_voice.choose([gift, lift], automatic=True) == lift
+    _, data = call.await_args.args[1]
+    assert [item["text"] for item in json.loads(data["content"])] == [gift["text"], lift["text"]]
 
 
 async def test_same_article_in_three_views_and_transfer_after_restart(rig, model, monkeypatch):
