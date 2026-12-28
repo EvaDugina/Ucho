@@ -150,7 +150,8 @@ async def test_transition(tg, stub_completion, monkeypatch, tmp_path):
             await write_thought(tg, stub_completion)
             sid = request_state.load_state()["bots"]["1"]["latest"]["entry"]["session_id"]
             war = dict(material={"url": "https://example.org/story"}, view="link", wartime=False)
-            news_format.prepare(war, "Пишу на ощупь.", lead="В городе нет света.", anchor="нет света")
+            news_format.prepare(war, dict(heading="Опять без света.", text="Пишу на ощупь.",
+                                          lead="В городе нет света.", anchor="на ощупь"))
             text, entities = news_format.render(war)
             session_log.append_required(session_id=sid, role="assistant", kind="war", text=text, message_id=9555,
                                         metadata={"mode": "war", "war": war, "entities": entities, "wartime": False})
@@ -192,8 +193,8 @@ async def test_transition(tg, stub_completion, monkeypatch, tmp_path):
         assert dialogue_memory.reply_for(tg.bot.id, mid) == {"role": "assistant", "text": THOUGHT["text"]}
         news, = (e for e in session_log.iter_events() if e["kind"] == "war")
         rendered, marks = news_format.render(news["metadata"]["war"])
-        assert news["text"] == rendered == "В городе нет света. Пишу на ощупь."
-        assert marks == news["metadata"]["entities"] and len(marks) == 1
+        assert news["text"] == rendered == "Опять без света.\nПишу на ощупь."
+        assert marks == news["metadata"]["entities"] and [m["type"] for m in marks] == ["italic", "text_link"]
     elif stage in {"hold", "release"}:
         await reserve_step(tg, stage, tmp_path, monkeypatch)
     else:

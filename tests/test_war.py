@@ -20,7 +20,9 @@ from bot.services import war_voice
 
 rig = admin_rig
 TEXT = "По предварительным данным, семьи из приграничного района смогут вернуться домой после разминирования."
-ANSWER = "Сколько я сегодня раз начинала писать, что ненавижу войну. И всякий раз такое чувство, будто я расписалась в получении."
+HEADING = "Может быть, разрешат вернуться домой."
+LINE = "Сколько я сегодня раз начинала писать, что ненавижу войну. И всякий раз такое чувство, будто я расписалась в получении."
+ANSWER = HEADING + "\n" + LINE
 URL = "https://example.org/event"
 LEAD = "Семьи смогут вернуться домой, если район разминируют."
 
@@ -45,10 +47,12 @@ def model(monkeypatch):
             payload = {"mask": "plain"}
         elif task == "war_choice":
             payload = {"choice": 1}
+        elif task == "war_anchor":
+            payload = {"anchor": "вернуться домой"}
         else:
             assert task == "lisa_war"
             assert "Единственное основание для новости" in messages[0]["content"]
-            payload = {"text": ANSWER, "mood": "тихо", "lead": LEAD, "anchor": "вернуться домой"}
+            payload = {"heading": HEADING, "text": LINE, "mood": "тихо", "lead": LEAD, "anchor": "ненавижу войну"}
         return Completion(json.dumps(payload), "stub")
     stub = AsyncMock(side_effect=call)
     monkeypatch.setattr(llm, "_completion", stub)
@@ -107,18 +111,21 @@ async def test_private_addresses_never_reach_socket(url, monkeypatch):
 
 def test_war_limit_and_no_links():
     schema = GROUP_SCHEMAS["lisa_war"]
-    data = {"text": "я" * (299 - len(LEAD)), "mood": "тихо", "lead": LEAD, "anchor": "вернуться домой"}
+    data = {"heading": HEADING, "text": "я" * (299 - len(LEAD)), "mood": "тихо", "lead": LEAD, "anchor": "я"}
     schema.validate_python(data)
-    entry = schema.validate_python(dict(data, text="Вечер.\n\nГасила свет."))
+    entry = schema.validate_python(dict(data, text="Вечер.\n\nГасила свет.", anchor="свет"))
     assert entry.text == "Вечер. Гасила свет."
     with pytest.raises(ValidationError, match="дословно"):
-        schema.validate_python(dict(data, text=ANSWER, anchor="ненавижу войну"))
+        schema.validate_python(dict(data, text=LINE, anchor="вернуться домой"))
+    for heading in ("", " ", "Две\nстроки", URL, "я" * (len(LEAD) + 1)):
+        with pytest.raises(ValidationError):
+            schema.validate_python(dict(data, heading=heading))
     for text in ("", data["text"] + "я", "я" * 301, URL, "Подробнее на aif.ru"):
         with pytest.raises(ValidationError):
             schema.validate_python(dict(data, text=text))
     for lead in ("", "  ", "Два\nабзаца", URL, "я" * 141):
         with pytest.raises(ValidationError):
-            schema.validate_python(dict(data, text="я", lead=lead, anchor=lead[:1]))
+            schema.validate_python(dict(data, text="я", lead=lead))
 
 
 @pytest.mark.asyncio

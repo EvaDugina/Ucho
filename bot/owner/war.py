@@ -512,7 +512,7 @@ class WarMenu:
         if details := voice.preview(war):
             await self.ui.post(details)
             self.check(key)
-        news_format.prepare(war, result["text"], lead=result["lead"], anchor=result["anchor"])
+        news_format.prepare(war, result)
         await self.show_entry(key, sid, war)
 
     async def switch(self, key, sid, war, view, *, mid=None):

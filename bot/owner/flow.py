@@ -4,7 +4,8 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime
 
-from .. import lisa_mode, session_log, telegram_ids
+from .. import lisa_mode, ratelimit, session_log, telegram_ids
+from ..errors import LLMError
 from ..groups.state import MOSCOW
 from ..lisa_text import contains_link
 from ..services import apples, news_format, war_voice
@@ -129,12 +130,10 @@ class Publisher(Review):
             item.entities = event["metadata"].get("entities", [])
             item.mode = mode if mode in {"poem", "war"} else "free"
             if mode == "war":
-                item.war = event["metadata"]["war"]
-                if "line" in item.war:
-                    # У старой записи ссылка могла стоять прямо в дневнике.
-                    war = item.war
-                    news_format.prepare(war, war["line"], lead=war.get("lead"), anchor=war.get("anchor"))
-                    item.text, item.entities = news_format.render(war)
+                item.war = dict(event["metadata"]["war"])
+                if "heading" not in item.war:
+                    # Только новый перенос. Открытие уже существующего черновика не повод менять его текст.
+                    item.war["reformat"] = True
             item.audience = "none"
         await self.act(item.id, item.version, "open")
 
@@ -255,6 +254,29 @@ class Publisher(Review):
         item.frozen = True
         self.book.save(item)
 
+    async def restore_entry(self, item):
+        war = item.war
+        if not war.get("material", {}).get("text"):
+            raise Unavailable("Нет сохранённого материала для этой записи. Пришли его через /news.")
+        async with ratelimit.public(uid=item.owner):
+            result = await war_voice.personal(war, previous=war.get("line") or item.text)
+        if not self.book.current(item):
+            raise Unavailable("Черновик недоступен.")
+        news_format.prepare(war, result)
+        item.text, item.entities = news_format.render(war)
+        del war["reformat"]
+        self.book.save(item)
+
+    async def link_entry(self, item):
+        async with ratelimit.public(uid=item.owner):
+            fragment = await war_voice.choose_anchor(item.war["line"])
+        if not self.book.current(item):
+            raise Unavailable("Черновик недоступен.")
+        item.war["anchor"] = fragment
+        item.war["view"] = "link"
+        item.text, item.entities = news_format.render(item.war)
+        self.book.save(item)
+
     async def view(self, item):
         if item.stage == REVIEW:
             return await self.review_card(item)
@@ -267,6 +289,8 @@ class Publisher(Review):
         if item.mode == "war" and not item.war:
             await self.war.start(target=(item.id, item.version))
             return
+        if item.mode == "war" and item.war.get("reformat"):
+            await self.restore_entry(item)
         if not item.audience or (not item.source and not item.flags and not item.context_ready):
             await self.perform(item, "refresh")
             return
@@ -399,7 +423,7 @@ class Publisher(Review):
             health.record(None, publication=item)
             self.book.discard(item)
 
-    async def act(self, pid, version, action, arg=None):
+    async def act(self, pid, version, action, arg=None, *, entities=None):
         item = draft_state.begin(self.book, pid, version)
         if item.stage == REVIEW and action == "open" and not self.chief:
             if item.owner == self.ui.owner and self.visible(item):
@@ -412,7 +436,7 @@ class Publisher(Review):
             draft_state.advance(self.book, item, action)
             title = COMMANDS[item.mode].title if item.mode else "Готовая реплика"
             with track(self.runtime.bot, "/send · " + title, self.chief), lisa_mode.using(item.wartime):
-                await self.perform(item, action, arg)
+                await self.perform(item, action, arg, entities=entities)
         except Unavailable as exc:
             if not self.book.current(item) or item.stage != "draft":
                 raise
@@ -424,7 +448,7 @@ class Publisher(Review):
         finally:
             self.busy.discard(pid)
 
-    async def perform(self, item, action, arg=None):
+    async def perform(self, item, action, arg=None, *, entities=None):
         if action == "submit":
             return await self.submit(item)
         if action in {"return", "reject"}:
@@ -460,8 +484,12 @@ class Publisher(Review):
             await self.context_menu(item)
             return
         if action == "news_view":
-            if (not self.chief or item.mode != "war" or "line" not in item.war
-                    or arg not in news_format.available(item.war)):
+            if not self.chief or item.mode != "war" or "line" not in item.war:
+                raise Unavailable("Этот вид записи недоступен.")
+            if arg == "link" and news_format.needs_anchor(item.war):
+                await self.link_entry(item)
+                return await self.view(item)
+            if arg not in news_format.available(item.war):
                 raise Unavailable("Этот вид записи недоступен.")
             item.war["view"] = arg
             item.text, item.entities = news_format.render(item.war)
@@ -503,7 +531,11 @@ class Publisher(Review):
             if action == "ask_return":
                 prompt = "Ответь на это сообщение замечаниями для автора."
             elif action == "ask_replace" and item.mode == "war":
-                prompt = "Пришли только новую реплику Лизы до 300 знаков. Цитату и ссылку добавляет бот."
+                budget = LIMIT - news_format.prefix_size(item.war)
+                prompt = f"Пришли только новую реплику Лизы до {budget} знаков. Заголовок или цитату добавит бот."
+                if item.war.get("view") == "link":
+                    prompt += (" Выдели слова и прикрепи ссылку на исходную статью средствами Telegram. "
+                               "Если пропустишь ссылку, Лиза сама выберет фразу.")
             mid = await self.ui.post(prompt, reply=True)
             self.edits[mid] = (item.id, item.version, action.removeprefix("ask_"))
             return
@@ -524,6 +556,7 @@ class Publisher(Review):
         if action == "audience":
             item.audience = arg
         if action == "replace":
+            auto = False
             if item.mode == "war" and contains_link(arg):
                 await self.ui.post("Убери ссылку из реплики. Источник останется в предпросмотре.")
                 return await self.view(item)
@@ -533,14 +566,32 @@ class Publisher(Review):
                     return await self.review_card(item)
                 return await self.too_long(item, len(arg))
             if item.mode == "war":
-                news_format.prepare(item.war, arg, lead=item.war.get("lead"), anchor=item.war.get("anchor"))
-                item.text, item.entities = news_format.render(item.war)
+                try:
+                    war = news_format.manual(item.war, arg, entities)
+                except ValueError as exc:
+                    await self.ui.post(str(exc))
+                    return await self.view(item)
+                view = war.get("view", "plain")
+                size = len(arg) + news_format.prefix_size(war)
+                if size > LIMIT:
+                    return await self.too_long(item, size)
+                auto = view == "link" and news_format.needs_anchor(war)
+                if view not in news_format.available(war):
+                    war["view"] = "plain"
+                item.war = war
+                item.text, item.entities = news_format.render(war)
             else:
                 item.entities = []
                 item.text = arg
             item.edit = ""
             item.manual_mask = False
             self.book.save(item)
+            if auto:
+                # Сохраняем правку до запроса. При сбое можно повторить только выбор фразы.
+                try:
+                    await self.link_entry(item)
+                except LLMError:
+                    await self.ui.post("Правка сохранена. Не удалось выбрать фразу. Нажми «Со ссылкой» ещё раз.")
         else:
             if not self.chief and self.runtime.paused():
                 raise Unavailable("Идёт обслуживание. Продолжи работу после возвращения Лизы.")

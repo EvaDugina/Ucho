@@ -7,11 +7,11 @@ ENV UCHO_VERSION=reserve-${SAFE_TREE}
 LABEL org.ucho.recovery="3" \
       org.ucho.reserve="ae89d93ab4335a9084511da14146b69d217af233" \
       org.ucho.overlay="${SAFE_TREE}"
-COPY bot/main.py bot/llm_schema.py bot/
-COPY bot/owner/dashboard.py bot/owner/service.py bot/owner/flow.py bot/owner/
+COPY bot/main.py bot/llm_schema.py bot/llm.py bot/
+COPY bot/owner/dashboard.py bot/owner/service.py bot/owner/flow.py bot/owner/router.py bot/owner/compose.py bot/owner/war.py bot/owner/
 COPY bot/repositories/request_state.py bot/repositories/
-COPY bot/services/private_delivery.py bot/services/news_format.py bot/services/
-COPY prompts/apples/war.md prompts/apples/war-examples.md prompts/apples/
+COPY bot/services/private_delivery.py bot/services/news_format.py bot/services/war_voice.py bot/services/
+COPY prompts/apples/war.md prompts/apples/war-examples.md prompts/apples/war-choice.md prompts/apples/
 COPY deploy/check_rollback.py deploy/check_storage.py deploy/
 COPY tests/test_rollback_guard.py tests/test_reserve.py tests/
 COPY tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py tests/

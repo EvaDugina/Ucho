@@ -209,7 +209,8 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
     r = full
     generate = AsyncMock(return_value=SimpleNamespace(terminal_text=lambda: "Тестовая находка"))
     monkeypatch.setattr(waiting_messages, "generate_finding", generate)
-    personal = AsyncMock(return_value={"text": "Тестовая реплика", "anchor": "Повод", "lead": "Повод."})
+    personal = AsyncMock(return_value={"heading": "Здесь.", "text": "Тестовая реплика",
+                                       "anchor": "реплика", "lead": "Повод."})
     monkeypatch.setattr(war_voice, "personal", personal)
     await private(r, "/news")
     monkeypatch.setattr("bot.services.war_news.collect", AsyncMock(return_value=(["АСИ"], [{"text": "Новость"}])))
@@ -227,7 +228,7 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
         counts.append(len(r.sent) - n)
     print("replay /waiting and /news", counts, "generations", generate.await_count, personal.await_count)
     assert counts == [1, 2] and generate.await_count == 1 and personal.await_count == 1
-    assert [msg.text for msg, _ in r.sent[-2:]] == ["Ленты прочитаны · АСИ", "Тестовая реплика"]
+    assert [msg.text for msg, _ in r.sent[-2:]] == ["Ленты прочитаны · АСИ", "Здесь.\nТестовая реплика"]
     await r.dp.feed_update(r.bot, dm(802, "/news"))
     assert personal.await_count == 2
 

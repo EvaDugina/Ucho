@@ -264,7 +264,7 @@ def make_router(bot, runtime):
             await run(actor, actor.ui.post, "Пришли непустой текст ответом на запрос правки.")
             return
         edit = actor.publisher.edits.pop(mid)
-        await run(actor, actor.publisher.act, *edit, message.text)
+        await run(actor, actor.publisher.act, *edit, message.text, entities=message.entities)
 
     def war_input(message: Message):
         if message.chat.type != "private" or not (message.text or message.forward_origin):

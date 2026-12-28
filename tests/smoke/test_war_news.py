@@ -18,7 +18,8 @@ async def test_preserve_qualifications_and_keep_source_private(monkeypatch, wart
     material["url"] = "https://example.org/news"
     model = AsyncMock(side_effect=[
         Completion('{"choice":1}', "stub"),
-        Completion(json.dumps({"text": answer, "mood": "тихо", "lead": text, "anchor": "обмен"}), "stub"),
+        Completion(json.dumps({"heading": "Готовят обмен.", "text": answer, "mood": "тихо",
+                               "lead": text, "anchor": "рубашку"}), "stub"),
     ])
     monkeypatch.setattr(llm, "_completion", model)
     occasion = {"kind": "own", "material": await war_voice.choose([material])}
@@ -30,5 +31,9 @@ async def test_preserve_qualifications_and_keep_source_private(monkeypatch, wart
     assert "Грела в ладонях воск для новой свечки.\n" in system["content"]
     assert "Что она мне, собственно, сделает?" in system["content"]
     assert "Без пересказа" in system["content"]
+    assert "Дышала на маленькое зеркальце, пока не запотело. Жива, представьте себе." in system["content"]
+    assert "Смешной здесь можешь оказаться ты сама" in system["content"]
+    assert "внутри text" in system["content"]
+    assert "вместо heading" in system["content"]
     assert json.loads(data["content"]) == {"news": {"text": text, "source": material["source"]}}
     assert material["url"] not in data["content"]

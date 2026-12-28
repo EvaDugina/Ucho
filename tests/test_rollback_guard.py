@@ -74,10 +74,12 @@ def test_new_screen_or_sealed_draft_requires_reserve(tmp_path, file):
     check(tmp_path, previous_version="3")
 
 
-def test_closed_news_page_still_has_a_link_in_raw(tmp_path):
+@pytest.mark.parametrize("fields", [{}, {"heading": "Опять без света.", "anchor": "на ощупь"}])
+def test_closed_news_page_still_has_a_link_in_raw(tmp_path, fields):
     path = tmp_path / "users/1/00_raw/sessions/news.jsonl"
     path.parent.mkdir(parents=True)
     war = dict(line="Пишу на ощупь.", lead="В городе нет света.", anchor="нет света", view="link")
+    war.update(fields)
     path.write_text(json.dumps(dict(kind="war", metadata={"war": war})) + "\n")
     assert select(tmp_path, previous_version="2") == "reserve"
     assert select(tmp_path, previous_version="3") == "previous"

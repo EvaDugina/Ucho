@@ -12,7 +12,9 @@ foreach ($sha in $old,$base) {
         docker build --build-arg "UCHO_VERSION=$sha" --build-arg "PYTHON_BASE_IMAGE=$PythonImage" -t "ucho-base:$sha" -
 }
 git archive --format=tar $tree -- deploy/Reserve.Dockerfile bot/main.py bot/owner/dashboard.py bot/owner/service.py `
-    bot/llm_schema.py bot/owner/flow.py bot/services/news_format.py prompts/apples/war.md prompts/apples/war-examples.md `
+    bot/llm_schema.py bot/llm.py bot/owner/flow.py bot/owner/router.py bot/owner/compose.py bot/owner/war.py `
+    bot/services/news_format.py bot/services/war_voice.py prompts/apples/war.md prompts/apples/war-examples.md `
+    prompts/apples/war-choice.md `
     tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py tests/smoke/test_war_news.py `
     bot/repositories/request_state.py bot/services/private_delivery.py deploy/check_rollback.py deploy/check_storage.py `
     tests/test_rollback_guard.py tests/test_reserve.py |

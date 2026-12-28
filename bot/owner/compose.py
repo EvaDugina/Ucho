@@ -431,7 +431,7 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer):
             raise Unavailable("Участие изменилось. Повтори правку по карточке.")
         require_access()
         if mode == "war":
-            news_format.prepare(item.war, result["text"], lead=result["lead"], anchor=result["anchor"])
+            news_format.prepare(item.war, result)
             item.text, item.entities = news_format.render(item.war)
         else:
             item.entities = formatting.for_result(result, mode)
