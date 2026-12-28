@@ -252,6 +252,8 @@ async def test_publication_with_own_material_and_edits(rig, model):
     prompt = await click(rig, "Сказать, что изменить")
     fixed = await private(rig, "Короче", prompt)
     assert fixed.text == ANSWER
+    generated, edited = [c.args[1][0]["content"] for c in model.await_args_list if c.args[0] == "lisa_war"]
+    assert all(war_voice.rules() in system for system in (generated, edited))
     assert json.loads(model.await_args.args[1][1]["content"])["news"]["text"] == TEXT
     prompt = await click(rig, "Править текст")
     assert (await private(rig, ANSWER + " " + URL, prompt)).text == ANSWER

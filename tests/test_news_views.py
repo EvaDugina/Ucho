@@ -105,10 +105,12 @@ async def test_link_uses_material_url_and_utf16_after_edit(rig, model, monkeypat
     await click(rig, "Без адресата")
     await click(rig, "Со ссылкой")
     prompt = await click(rig, "Править текст")
-    text = "🍎 Я ненавижу войну."
+    note = "О возвращении домой.\n"
+    text = note + "🍎 Я ненавижу войну."
     assert (await private(rig, text, prompt)).text == text
     link, = rig.sent[-1][1]["entities"]
-    assert link.offset == 5 and link.url == URL and link.extract_from(text) == "ненавижу войну"
+    assert link.offset == len(note) + 5
+    assert link.url == URL and link.extract_from(text) == "ненавижу войну"
     clean = await click(rig, "Только Лиза")
     assert clean.text == text and not rig.sent[-1][1]["entities"]
     await click(rig, "Отправить")
