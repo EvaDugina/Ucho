@@ -130,6 +130,11 @@ class Publisher(Review):
             item.mode = mode if mode in {"poem", "war"} else "free"
             if mode == "war":
                 item.war = event["metadata"]["war"]
+                if "line" in item.war:
+                    # У старой записи ссылка могла стоять прямо в дневнике.
+                    war = item.war
+                    news_format.prepare(war, war["line"], lead=war.get("lead"), anchor=war.get("anchor"))
+                    item.text, item.entities = news_format.render(war)
             item.audience = "none"
         await self.act(item.id, item.version, "open")
 

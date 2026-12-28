@@ -1,9 +1,8 @@
 """Три оформления одной дневниковой записи. Источник и адрес принадлежат программе."""
 from __future__ import annotations
 
-from razdel import sentenize
-
 from .. import formatting
+from ..lisa_text import paragraph
 from . import war_news
 
 LABELS = {"quote": "С цитатой", "link": "Со ссылкой", "plain": "Только Лиза"}
@@ -20,21 +19,22 @@ def _url(material):
 
 
 def prepare(war, text, *, lead, anchor):
-    """При правке сохраняем слова Лизы отдельно от пояснения и пересчитываем границы ссылки."""
-    war["line"] = text
+    """Правка дневника не меняет фразу для ссылки в отдельном описании."""
+    war["line"] = paragraph(text)
     war["lead"] = lead
-    anchor = (anchor or "").strip()
-    war["anchor"] = anchor if anchor and anchor in text else next(sentenize(text)).text
+    war["anchor"] = (anchor or "").strip()
     if war.get("view") not in available(war):
         war["view"] = "plain"
 
 
 def available(war):
     result = {}
-    if war.get("lead") and len(war["lead"]) + 2 + len(war["line"]) <= 300:
+    lead = war.get("lead")
+    if lead and len(lead) + 1 + len(paragraph(war["line"])) <= 300:
         result["quote"] = LABELS["quote"]
-    if _url(war["material"]):
-        result["link"] = LABELS["link"]
+        # В старых записях модель выбирала фрагмент в словах Лизы.
+        if war.get("anchor") and war["anchor"] in lead and _url(war["material"]):
+            result["link"] = LABELS["link"]
     result["plain"] = LABELS["plain"]
     return result
 
@@ -44,14 +44,16 @@ def alternatives(war):
 
 
 def render(war):
-    line = war["line"]
-    view = war["view"]
+    line = paragraph(war["line"])
+    view = war["view"] if war["view"] in available(war) else "plain"
     if view == "quote":
         quote = war["lead"]
-        return quote + "\n\n" + line, [dict(type="blockquote", offset=0, length=formatting.units(quote))]
+        return quote + "\n" + line, [dict(type="blockquote", offset=0, length=formatting.units(quote))]
     if view == "link":
+        lead = war["lead"]
         fragment = war["anchor"]
-        start = line.index(fragment)
-        return line, [dict(type="text_link", offset=formatting.units(line[:start]),
-                           length=formatting.units(fragment), url=_url(war["material"]))]
+        start = lead.index(fragment)
+        link = dict(type="text_link", offset=formatting.units(lead[:start]),
+                    length=formatting.units(fragment), url=_url(war["material"]))
+        return lead + " " + line, [link]
     return line, []

@@ -48,7 +48,7 @@ def model(monkeypatch):
         else:
             assert task == "lisa_war"
             assert "Единственное основание для новости" in messages[0]["content"]
-            payload = {"text": ANSWER, "mood": "тихо", "lead": LEAD, "anchor": "ненавижу войну"}
+            payload = {"text": ANSWER, "mood": "тихо", "lead": LEAD, "anchor": "вернуться домой"}
         return Completion(json.dumps(payload), "stub")
     stub = AsyncMock(side_effect=call)
     monkeypatch.setattr(llm, "_completion", stub)
@@ -107,14 +107,18 @@ async def test_private_addresses_never_reach_socket(url, monkeypatch):
 
 def test_war_limit_and_no_links():
     schema = GROUP_SCHEMAS["lisa_war"]
-    data = {"text": "я" * (298 - len(LEAD)), "mood": "тихо", "lead": LEAD, "anchor": "я"}
+    data = {"text": "я" * (299 - len(LEAD)), "mood": "тихо", "lead": LEAD, "anchor": "вернуться домой"}
     schema.validate_python(data)
+    entry = schema.validate_python(dict(data, text="Вечер.\n\nГасила свет."))
+    assert entry.text == "Вечер. Гасила свет."
+    with pytest.raises(ValidationError, match="дословно"):
+        schema.validate_python(dict(data, text=ANSWER, anchor="ненавижу войну"))
     for text in ("", data["text"] + "я", "я" * 301, URL, "Подробнее на aif.ru"):
         with pytest.raises(ValidationError):
             schema.validate_python(dict(data, text=text))
     for lead in ("", "  ", "Два\nабзаца", URL, "я" * 141):
         with pytest.raises(ValidationError):
-            schema.validate_python(dict(data, text="я", lead=lead))
+            schema.validate_python(dict(data, text="я", lead=lead, anchor=lead[:1]))
 
 
 @pytest.mark.asyncio

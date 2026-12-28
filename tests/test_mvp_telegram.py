@@ -209,7 +209,7 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
     r = full
     generate = AsyncMock(return_value=SimpleNamespace(terminal_text=lambda: "Тестовая находка"))
     monkeypatch.setattr(waiting_messages, "generate_finding", generate)
-    personal = AsyncMock(return_value={"text": "Тестовая реплика", "anchor": "реплика", "lead": "Повод."})
+    personal = AsyncMock(return_value={"text": "Тестовая реплика", "anchor": "Повод", "lead": "Повод."})
     monkeypatch.setattr(war_voice, "personal", personal)
     await private(r, "/news")
     monkeypatch.setattr("bot.services.war_news.collect", AsyncMock(return_value=(["АСИ"], [{"text": "Новость"}])))
