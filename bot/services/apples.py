@@ -83,6 +83,8 @@ MASK_FILE = "masks/lisa-apples.md"
 LANGUAGE_FILE = "apples/language.md"
 POEM_FILE = "apples/poem.md"
 WAR_FILE = "apples/war.md"
+WAR_CHOICE = "apples/war-choice.md"
+WAR_EXAMPLES = "apples/war-examples.md"
 QUESTION_FILE = "apples/question.md"
 THOUGHT_FILE = "apples/thought.md"
 EXAMPLES_FILE = "apples/examples.txt"
@@ -681,7 +683,7 @@ def published():
 
 
 def validate_prompts():
-    if not _source(WAR_FILE).strip():
+    if not all(_source(path).strip() for path in (WAR_FILE, WAR_CHOICE, WAR_EXAMPLES)):
         raise ValueError("Нужны правила /news.")
     war_files = (wartime.PERSONA, wartime.EXAMPLES, wartime.QUESTION)
     if not all(map(wartime.read, war_files)) or set(wartime.HINTS) != set(MOODS):

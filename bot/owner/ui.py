@@ -100,7 +100,7 @@ class Panels:
             try:
                 await self.bot.edit_message_text(text, chat_id=self.owner, message_id=replace,
                                                  parse_mode=None, reply_markup=keyboard,
-                                                 entities=styles(0))
+                                                 entities=styles(0), **formatting.link_options(marks[0]))
             except TelegramBadRequest:
                 # Старый экран мог быть удалён. Открываем новый с одноразовыми кнопками.
                 pass
@@ -114,7 +114,7 @@ class Panels:
                                                reply_parameters=ReplyParameters(
                                                    message_id=parent, allow_sending_without_reply=not require_parent
                                                ) if parent else None,
-                                               entities=styles(i),
+                                               entities=styles(i), **formatting.link_options(marks[i]),
                                                reply_markup=keyboard if i == len(parts) - 1 else None)
             if self.store:
                 self.store.remember_service(self.owner, sent.message_id)

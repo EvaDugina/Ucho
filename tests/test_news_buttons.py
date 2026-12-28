@@ -121,7 +121,7 @@ async def test_clicks_during_writing(rig, edits, feeds, model, monkeypatch, repl
         entered.set()
         await release.wait()
         answers.append(war["material"]["title"])
-        return answers[-1]
+        return {"text": answers[-1], "anchor": "Событие", "lead": "Повод.", "mood": "тихо"}
 
     monkeypatch.setattr(war_voice, "personal", write)
     first = await select(rig)

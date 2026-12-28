@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 from typing import Literal
 
-from aiogram.types import MessageEntity
+from aiogram.types import LinkPreviewOptions, MessageEntity
 from pydantic import BaseModel, ConfigDict, Field
 
 ACCENTS = {"bold", "italic", "underline"}
@@ -120,7 +120,10 @@ def slice_ranges(entries, start, size):
         left = max(start, e["offset"])
         right = min(start + size, e["offset"] + e["length"])
         if left < right:
-            result.append(dict(type=e["type"], offset=left - start, length=right - left))
+            mark = dict(type=e["type"], offset=left - start, length=right - left)
+            if e["type"] == "text_link":
+                mark["url"] = e["url"]
+            result.append(mark)
     return result
 
 
@@ -134,6 +137,13 @@ def per_part(parts, entries):
 
 def telegram(entries):
     return [MessageEntity(**e) for e in entries] or None
+
+
+def link_options(entries):
+    # У встроенной ссылки на новость должна остаться только фраза Лизы.
+    if any(e["type"] == "text_link" for e in entries or ()):
+        return {"link_preview_options": LinkPreviewOptions(is_disabled=True)}
+    return {}
 
 
 def prefix(metadata, text):

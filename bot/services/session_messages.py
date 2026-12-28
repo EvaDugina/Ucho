@@ -86,6 +86,7 @@ async def send_group_part(bot, chat_id, text, *, parent=0, thread=0, keyboard=No
         bot, chat_id, text, parse_mode=None, reply_markup=keyboard, parent=parent, quote=quote,
         message_thread_id=thread or None, on_rejected=on_rejected,
         entities=[pre_entity(text)] if poem else formatting.telegram(entities or []),
+        **formatting.link_options(entities),
     )
 
 

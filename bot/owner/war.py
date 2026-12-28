@@ -9,7 +9,7 @@ from ..atomic import atomic_write_json
 from ..callbacks import remove_stale
 from ..errors import LLMError
 from ..groups.state import token
-from ..services import dialogue_memory, dialogue_pause, waiting_messages
+from ..services import dialogue_memory, dialogue_pause, news_format, waiting_messages
 from ..services import war_news as news
 from ..services import war_voice as voice
 from ..validation import safe_user_text
@@ -108,6 +108,7 @@ class WarMenu:
         self.pending = None
         self.running = None
         self.current = None
+        self.reply_mid = None
         self.target = self.parent = None
         self.prompt = self.material = self.origin = None
         self.step = "source"
@@ -159,6 +160,13 @@ class WarMenu:
         job = WarMenu(self.ui, selection=self.pages)
         key = job.current = token()
         job.check(key)
+        if action == "view":
+            mid = query.message.message_id
+            async with self.pages.lock:
+                screen = self.pages.load().get("screens", {}).get(str(mid))
+                if not screen or not query.data.startswith(f"news:{screen[0]}:"):
+                    return
+                return await job.switch(key, *arg, mid=mid)
         session_log.append_required(session_id=f"war-{self.ui.bot.id}-{key}",
                                     role="user", kind="war", text="/news")
 
@@ -433,6 +441,8 @@ class WarMenu:
             self.check(key)
             notice = ("Не удалось получить ответ модели." if isinstance(exc, LLMError) else
                       "Не удалось прочитать достаточно сведений о событии. Запись не создана.")
+            if isinstance(exc, voice.NoDetail):
+                notice = "Среди прочитанных новостей нет живой человеческой подробности. Запись не создана."
             if self.revision is not None:
                 return await self.ui.post(notice)
             await self.post(notice, ("Другой повод", self.act, key, "menu"),
@@ -466,7 +476,7 @@ class WarMenu:
             materials = [await news.read(row)]
             war = {"kind": "list", "feeds": names}
         elif action == "again":
-            war = arg
+            war = dict(arg)
         else:
             raise Unavailable("Выбери режим /news.")
         self.check(key)
@@ -474,28 +484,45 @@ class WarMenu:
             self.check(key)
             if action != "again":
                 async with ratelimit.public(uid=self.ui.owner):
-                    war["material"] = await voice.choose(materials)
+                    war["material"] = await voice.choose(materials, automatic=action == "auto")
                 self.check(key)
             if not self.target:
                 if action != "again":
                     war["wartime"] = wartime
                 with lisa_mode.using(war["wartime"]):
                     async with ratelimit.public(uid=self.ui.owner):
-                        text = await voice.personal(war)
+                        result = await voice.personal(war)
         self.check(key)
         if self.target:
             return await self.publisher.act(*self.target, "occasion", war)
         if details := voice.preview(war):
             await self.ui.post(details)
             self.check(key)
+        news_format.prepare(war, result["text"], lead=result["lead"], anchor=result["anchor"])
+        await self.show_entry(key, sid, war)
+
+    async def switch(self, key, sid, war, view, *, mid=None):
+        self.check(key)
+        if view not in news_format.available(war):
+            raise Unavailable("Этот вид записи недоступен.")
+        await self.show_entry(key, sid, dict(war, view=view), replace=mid or self.reply_mid)
+
+    async def show_entry(self, key, sid, war, *, replace=None):
+        text, entities = news_format.render(war)
         if self.revision is not None:
-            mid = await self.pages.post(text, sid, self.pages.variants(sid))
+            mid = await self.pages.post(text, sid, self.pages.variants(sid, war),
+                                        entities=entities, replace=replace)
         else:
+            views = [(label, self.switch, key, sid, war, view) for label, view in news_format.alternatives(war)]
             mid = await self.post(text, ("Ещё вариант", self.act, key, "again", war),
-                                  ("Другой повод", self.act, key, "menu"), widths=(2,),
+                                  ("Другой повод", self.act, key, "menu"), *views,
+                                  widths=(2,), entities=entities, replace=replace,
                                   parent=self.parent, require_parent=True)
+            if key == self.current:
+                self.reply_mid = mid
         if mid:
             session_log.append_required(session_id=sid, role="assistant", kind="war", text=text,
-                                        message_id=mid, metadata={"mode": "war", "war": war, "wartime": war["wartime"]})
-            if service := office(self.ui.bot):
+                                        message_id=mid, metadata={"mode": "war", "war": war,
+                                                                  "entities": entities, "wartime": war["wartime"]})
+            if mid != replace and (service := office(self.ui.bot)):
                 safe(service.book.private, self.ui.owner, mid, "sent", command="/news", size=len(text))

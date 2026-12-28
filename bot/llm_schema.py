@@ -103,13 +103,21 @@ class GroupReturn(PlainDialogue):
 
 class WarEntry(LisaComposition):
     text: Annotated[str, StringConstraints(max_length=300, pattern=r"\S")]
+    lead: Annotated[str, StringConstraints(strip_whitespace=True, max_length=140, pattern=r"^[^\r\n]+$")]
+    anchor: Text
 
-    @field_validator("text")
+    @field_validator("text", "lead")
     @classmethod
     def without_links(cls, text):
         if contains_link(text):
             raise ValueError("В реплике не должно быть ссылок")
         return text
+
+    @model_validator(mode="after")
+    def with_lead(self):
+        if len(self.lead) + 2 + len(self.text) > 300 or CODE.search(self.lead):
+            raise ValueError("Пояснение не подходит для публикации")
+        return self
 
 
 class LisaWaiting(Reply):

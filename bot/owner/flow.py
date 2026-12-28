@@ -7,7 +7,7 @@ from datetime import datetime
 from .. import lisa_mode, session_log, telegram_ids
 from ..groups.state import MOSCOW
 from ..lisa_text import contains_link
-from ..services import apples, war_voice
+from ..services import apples, news_format, war_voice
 from . import compose, delivery, draft_state, health, preferences
 from .access import profile
 from .compose import AUDIENCES, COMMANDS, Unavailable
@@ -328,6 +328,9 @@ class Publisher(Review):
             actions.append(self.button(item, label, "send"))
         if not self.chief and (not item.everyone or item.via_review) and self.has(item, "submit"):
             actions.append(self.button(item, "📩 На согласование", "submit"))
+        if self.chief and item.mode == "war" and "line" in item.war:
+            actions.extend(self.button(item, label, "news_view", key)
+                           for label, key in news_format.alternatives(item.war))
         if item.edit and self.has(item, "edit") and self.has(item, "generate"):
             header.append("Последняя правка не применена. Показана предыдущая версия.")
             actions.append(self.button(item, "Повторить правку", "repeat_edit"))
@@ -451,6 +454,14 @@ class Publisher(Review):
             self.book.save(item)
             await self.context_menu(item)
             return
+        if action == "news_view":
+            if (not self.chief or item.mode != "war" or "line" not in item.war
+                    or arg not in news_format.available(item.war)):
+                raise Unavailable("Этот вид записи недоступен.")
+            item.war["view"] = arg
+            item.text, item.entities = news_format.render(item.war)
+            self.book.save(item)
+            return await self.view(item)
         if action in {"period", "toggle", "continue"}:
             draft_state.configure(item, action, arg)
             await self.context_menu(item, update=True, confirm=action == "continue")
@@ -486,6 +497,8 @@ class Publisher(Review):
                       f"Пришли весь новый текст одним ответом до {LIMIT} знаков с пробелами и переносами.")
             if action == "ask_return":
                 prompt = "Ответь на это сообщение замечаниями для автора."
+            elif action == "ask_replace" and item.mode == "war":
+                prompt = "Пришли только новую реплику Лизы до 300 знаков. Цитату и ссылку добавляет бот."
             mid = await self.ui.post(prompt, reply=True)
             self.edits[mid] = (item.id, item.version, action.removeprefix("ask_"))
             return
@@ -514,8 +527,12 @@ class Publisher(Review):
                     await self.ui.post("Замена должна содержать от 1 до 300 знаков.")
                     return await self.review_card(item)
                 return await self.too_long(item, len(arg))
-            item.entities = []
-            item.text = arg
+            if item.mode == "war":
+                news_format.prepare(item.war, arg, lead=item.war.get("lead"), anchor=item.war.get("anchor"))
+                item.text, item.entities = news_format.render(item.war)
+            else:
+                item.entities = []
+                item.text = arg
             item.edit = ""
             item.manual_mask = False
             self.book.save(item)

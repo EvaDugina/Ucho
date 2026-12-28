@@ -22,6 +22,7 @@ rig = admin_rig
 TEXT = "По предварительным данным, семьи из приграничного района смогут вернуться домой после разминирования."
 ANSWER = "Сколько я сегодня раз начинала писать, что ненавижу войну. И всякий раз такое чувство, будто я расписалась в получении."
 URL = "https://example.org/event"
+LEAD = "Семьи смогут вернуться домой, если район разминируют."
 
 
 def article(**kw):
@@ -33,7 +34,7 @@ def news_pair(rig, start):
     (source, _), (reply, _) = rig.sent[start:]
     assert source.reply_markup is None and ANSWER not in source.text
     assert reply.text == ANSWER
-    assert buttons(reply) == ["Ещё вариант", "Другой повод"]
+    assert buttons(reply) == ["Ещё вариант", "Другой повод", "С цитатой"] + (["Со ссылкой"] if URL in source.text else [])
     return source, reply
 
 
@@ -47,7 +48,7 @@ def model(monkeypatch):
         else:
             assert task == "lisa_war"
             assert "Единственное основание для новости" in messages[0]["content"]
-            payload = {"text": ANSWER, "mood": "тихо"}
+            payload = {"text": ANSWER, "mood": "тихо", "lead": LEAD, "anchor": "ненавижу войну"}
         return Completion(json.dumps(payload), "stub")
     stub = AsyncMock(side_effect=call)
     monkeypatch.setattr(llm, "_completion", stub)
@@ -106,10 +107,14 @@ async def test_private_addresses_never_reach_socket(url, monkeypatch):
 
 def test_war_limit_and_no_links():
     schema = GROUP_SCHEMAS["lisa_war"]
-    schema.validate_python({"text": "я" * 300, "mood": "тихо"})
-    for text in ("", "я" * 301, URL, "Подробнее на aif.ru"):
+    data = {"text": "я" * (298 - len(LEAD)), "mood": "тихо", "lead": LEAD, "anchor": "я"}
+    schema.validate_python(data)
+    for text in ("", data["text"] + "я", "я" * 301, URL, "Подробнее на aif.ru"):
         with pytest.raises(ValidationError):
-            schema.validate_python({"text": text, "mood": "тихо"})
+            schema.validate_python(dict(data, text=text))
+    for lead in ("", "  ", "Два\nабзаца", URL, "я" * 141):
+        with pytest.raises(ValidationError):
+            schema.validate_python(dict(data, text="я", lead=lead))
 
 
 @pytest.mark.asyncio

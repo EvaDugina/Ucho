@@ -10,6 +10,7 @@ from .. import session_log, userctx
 from ..atomic import atomic_write_json
 from ..callbacks import remove_buttons
 from ..groups.state import token
+from ..services import news_format
 from ..services import war_news as news
 from .compose import Unavailable
 
@@ -85,20 +86,26 @@ class NewsPages:
         await self.post(text, start, choices)
 
     @staticmethod
-    def variants(sid):
-        return [("Ещё вариант", "again", sid), ("Другой повод", "menu", None)]
+    def variants(sid, war):
+        choices = [("Ещё вариант", "again", war), ("Другой повод", "menu", None)]
+        if "line" in war:
+            choices.extend((label, "view", (sid, war, view)) for label, view in news_format.alternatives(war))
+        return choices
 
-    async def post(self, text, screen, choices):
+    async def post(self, text, screen, choices, *, entities=None, replace=None):
         data = self.data
         key = token()
         builder = InlineKeyboardBuilder()
         for index, (label, _, _) in enumerate(choices):
             builder.button(text=label, callback_data=f"news:{key}:{index}")
-        mid = await self.ui.post(text, markup=builder.adjust(2 if isinstance(screen, str) else 1).as_markup())
+        mid = await self.ui.post(text, markup=builder.adjust(2 if isinstance(screen, str) else 1).as_markup(),
+                                 entities=entities, replace=replace)
         if mid:
             if data is not self.data:
                 await remove_buttons(self.ui.bot, self.ui.owner, mid)
             else:
+                if replace and mid != replace:
+                    data["screens"].pop(str(replace), None)
                 data["screens"][str(mid)] = [key, screen]
                 atomic_write_json(self.path, data)
         return mid
@@ -110,8 +117,16 @@ class NewsPages:
         if not entry:
             return None
         key, screen = entry
+        if not query.data.startswith(f"news:{key}:"):
+            return None
         if isinstance(screen, str):
-            choices = self.variants(screen)
+            # Одна запись может сменить оформление, сохранив свой ID в Telegram.
+            events = session_log.iter_events(strict=True, sessions={screen})
+            war = next((e["metadata"]["war"] for e in reversed(events) if e["role"] == "assistant"
+                        and e["kind"] == "war" and e["telegram_message_id"] == mid), None)
+            if not war:
+                raise Unavailable("Не удалось найти исходную запись.")
+            choices = self.variants(screen, war)
         else:
             _, choices = page(data["names"], data["rows"], screen)
         for index, (_, action, value) in enumerate(choices):
@@ -123,12 +138,5 @@ class NewsPages:
                 atomic_write_json(self.path, data)
                 if action == "pick":
                     value = data["rows"][value], data["names"]
-                if action == "again":
-                    # Источник и режим взяты из записи именно этой реплики.
-                    events = session_log.iter_events(strict=True, sessions={value})
-                    value = next((e["metadata"]["war"] for e in events if e["role"] == "assistant"
-                                  and e["kind"] == "war" and e["telegram_message_id"] == mid), None)
-                    if not value:
-                        raise Unavailable("Не удалось найти исходную запись.")
                 return action, value
         return None
