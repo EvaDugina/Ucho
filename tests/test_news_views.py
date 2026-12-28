@@ -23,6 +23,8 @@ model = news_model
 
 @pytest.mark.parametrize("title, report", [
     ("Перемирие", "По заявлению делегации, перемирие начнётся в полночь первого января."),
+    ("Спасение кошек", "После обстрела хозяйка обошла все подвалы в поисках своих кошек."),
+    ("Поиски собаки", "Житель после эвакуации каждый вечер возвращался к воротам и звал собаку."),
     ("Исполнили мечту сына погибшего", "Мальчику устроили встречу с любимым актёром. Он расспрашивал его о съёмках."),
 ])
 async def test_diary_selection_rules_apply_only_to_automatic_choice(rig, monkeypatch, title, report):
@@ -40,6 +42,8 @@ async def test_diary_selection_rules_apply_only_to_automatic_choice(rig, monkeyp
     assert "обязательна живая человеческая подробность" in auto
     assert "благодетели, подарки или исполненные мечты" in auto and "благодетели" not in manual
     assert "истории о возвращении обычной жизни" in auto
+    assert "Пропускай новости о кошках, собаках и других животных" in auto
+    assert "без питомцев осталась одна сводка" in auto
     assert "Владелец уже выбрал" in manual and "обязательна" not in manual
 
 
@@ -47,7 +51,7 @@ async def test_return_to_daily_life_reaches_selector_even_when_helpers_are_menti
     gift = article(title="Исполнили мечту", text="Фонд подарил мальчику встречу с любимым актёром.")
     lift = article(title="Лифт снова работает", text=(
         "После обстрела волонтёры помогли запустить лифт. Жительница девятого этажа "
-        "впервые за неделю вышла из квартиры за хлебом."
+        "впервые за неделю вышла из квартиры за хлебом. На лестнице её встретила соседская собака."
     ))
     call = AsyncMock(return_value=Completion('{"choice":2}', "stub"))
     monkeypatch.setattr(llm, "_completion", call)

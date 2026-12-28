@@ -33,6 +33,10 @@ async def test_preserve_qualifications_and_keep_source_private(monkeypatch, wart
     assert "Без пересказа" in system["content"]
     assert "Дышала на маленькое зеркальце, пока не запотело. Жива, представьте себе." in system["content"]
     assert "Смешной здесь можешь оказаться ты сама" in system["content"]
+    assert "оставь за пределами пометы, реплики и пояснения" in system["content"]
+    assert "«при параде» или «при всём параде» тебе чужды" in system["content"]
+    assert "Надела к звонку лучшие серьги. Пусть блестят и слепят." in system["content"]
+    assert "Бросила шитье и швырнула ножницы в стену." in system["content"]
     assert "внутри text" in system["content"]
     assert "вместо heading" in system["content"]
     assert json.loads(data["content"]) == {"news": {"text": text, "source": material["source"]}}
