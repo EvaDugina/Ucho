@@ -392,6 +392,7 @@ class Dashboard:
                 self.toggle,
                 "maintenance",
                 not book.epoch,
+                book.epoch,
             ),
             ("💾 Создать копию", self.copy),
             ("⚠️ Проверить доставки", self.inspect),
@@ -455,9 +456,9 @@ class Dashboard:
             )
         await self.inspect()
 
-    async def toggle(self, name, enabled):
+    async def toggle(self, name, enabled, epoch=None):
         self.require_owner()
-        await self.service.toggle(name, enabled)
+        await self.service.toggle(name, enabled, expected_epoch=epoch)
         await self.system("✅ Режим изменён")
 
     async def copy(self):

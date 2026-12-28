@@ -38,6 +38,7 @@ class Service:
         self.bot = ui.bot
         self.publisher = None
         self.book = Ledger(ui.bot.id, runtime, runtime.clock if runtime else time.time)
+        self.emergency = False
         self.directory = Directory(self.book)
         self.step = ContextVar("model_step", default="generation")
         self.attempt = ContextVar("model_attempt", default=None)
@@ -79,8 +80,24 @@ class Service:
             if not billing:
                 notice(db, secrets.token_hex(16), "failure" if failed else "recovered")
 
-    async def toggle(self, name, enabled):
+    async def enter_reserve(self, incident):
+        """Один период на контейнер. После выхода владельца restart его не открывает."""
+        if not incident:
+            raise Unavailable("Не определён аварийный запуск.")
         async with self.mode_lock:
+            book = self.book
+            if book.setting("reserve_incident") != incident:
+                if not book.epoch:
+                    await self._change_mode("maintenance", True)
+                with book.db() as db:
+                    put(db, "reserve_incident", incident)
+                    put(db, "reserve_epoch", book.epoch)
+            self.emergency = bool(book.epoch and book.setting("reserve_epoch") == book.epoch)
+
+    async def toggle(self, name, enabled, *, expected_epoch=None):
+        async with self.mode_lock:
+            if expected_epoch is not None and expected_epoch != self.book.epoch:
+                raise Unavailable("Период обслуживания изменился. Открой /admin заново.")
             await self._change_mode(name, enabled)
 
     async def _change_mode(self, name, enabled):
@@ -118,6 +135,7 @@ class Service:
                     )
         if name == "maintenance":
             book.epoch = value
+            self.emergency = False
             if enabled:
                 book.maintenance_wartime = wartime
         else:

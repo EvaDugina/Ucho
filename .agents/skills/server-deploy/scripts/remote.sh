@@ -14,6 +14,8 @@ legacy=b7a178bf1e2964fc95d00c59364c00741265585f
 with_keys=518830d3be40821bce49ed220026ba8186baeefb
 versioned=5c3853ee71f32d1fa6eb9a272279ee21b20008f9
 keys_volume=ucho_group-keys
+legacy_release=bd463ce7d9f1ee2029c2091511052f61f1b5e793
+reserve_base=ae89d93ab4335a9084511da14146b69d217af233
 
 # Аргумент сборки не меняет подключения работающего контейнера.
 layout_for() {
@@ -94,11 +96,32 @@ live_layout() {
 # обновить один docker-compose.yml, но не override и не .env.
 settings_stamp() { stat -c '%d:%i:%y:%z' ../compose.server.yml .env; }
 
+# Берём только поле user сервиса, без раскрытия env_file. Для исходного
+# Compose без переопределения действует пользователь образа.
+installation_user() {
+    local value
+    value=$(compose_bot config --no-env-resolution | awk '
+        /^    user: / {print $2}
+    ' | tr -d "'\"") || return 1
+    case "$value" in
+        "") echo 10001:10001 ;;
+        1000:1000|10001:10001) echo "$value" ;;
+        *) return 1 ;;
+    esac
+}
+
+process_user() {
+    local actual
+    actual=$(docker exec "$1" awk '/^Uid:/{u=$3} /^Gid:/{g=$3} END{print u ":" g}' /proc/1/status) || return 1
+    [[ $actual == "$account" ]]
+}
+
 check_files() {
     local volumes expected=''
     [[ -f docker-compose.yml && ! -L docker-compose.yml ]] || return 1
     [[ $(git hash-object --no-filters docker-compose.yml) == "$disk" ]] || return 1
     [[ $(settings_stamp) == "$settings" ]] || return 1
+    [[ $(installation_user) == "$account" ]] || return 1
     [[ $(compose_bot config --services) == bot && $(compose_bot config --images) == ucho-bot ]] || return 1
     if [[ $(layout_for "$disk") == "$with_keys" ]]; then expected=group-keys; fi
     volumes=$(compose_bot config --volumes) || return 1
@@ -125,6 +148,8 @@ check_keys_access() {
 
 check_layout() {
     check_files || return 1
+    [[ $(inspect_bot '{{.Config.User}}') == "$account" ]] || return 1
+    if [[ ${2:-} != all ]]; then process_user "$(inspect_bot '{{.Id}}')" || return 1; fi
     [[ $(owner) == 'ucho bot ucho-bot' ]] || return 1
     [[ $(inspect_bot '{{index .Config.Labels "com.docker.compose.project.config_files"}}') == "$app/docker-compose.yml,$base/compose.server.yml" ]] || return 1
     [[ $(inspect_bot '{{.HostConfig.NetworkMode}} {{len .HostConfig.PortBindings}}') == 'ucho_default 0' ]] || return 1
@@ -187,6 +212,19 @@ healthy() {
 
 start_bot() {
     compose_bot up -d --no-deps --no-build --pull never --force-recreate bot
+}
+
+start_reserve() {
+    local id
+    # Не оставлять Docker в цикле перезапуска при отказе аварийного входа.
+    compose_bot create --no-build --pull never --force-recreate bot || return 1
+    id=$(inspect_bot '{{.Id}}') || return 1
+    [[ $id =~ ^[a-f0-9]{64}$ && $(inspect_bot '{{.Image}} {{.State.Status}}') == "$reserve created" ]] || return 1
+    [[ $(inspect_bot '{{json .Config.Cmd}}') == '["python","-m","bot.main","--reserve"]' ]] || return 1
+    [[ $(inspect_bot '{{.Config.Hostname}}') == "${id:0:12}" ]] || return 1
+    check_layout "$disk_layout" all || return 1
+    docker update --restart=no "$id" || return 1
+    docker start "$id"
 }
 
 notify_owner() {
@@ -293,19 +331,44 @@ snapshot_run() {
     (( remaining > 0 )) || return 1
     if (( $# )); then access=',readonly'; fi
     timeout -k 5 "$((remaining + 8))" docker run --rm --pull never --network none \
-        --name "ucho-cutover-$attempt" --read-only \
+        --name "ucho-cutover-$attempt" --read-only --user "$account" \
         --mount "type=bind,src=$VAULT_HOST_PATH,dst=/vault,readonly" \
         --mount "type=bind,src=$copies,dst=/cutover$access" \
         "$candidate" timeout -k 5 "$remaining" python -m deploy.cutover "$attempt" "$@"
 }
 
+contract() {
+    docker image inspect --format '{{index .Config.Labels "org.ucho.recovery"}}' "$1"
+}
+
+# Оператор закрепляет проверенный ID именно для этого выпуска до ARM.
+reserve_ok() {
+    local attempt=$target overlay
+    [[ $reserve =~ ^sha256:[a-f0-9]{64}$ && $reserve != "$candidate" ]] || return 1
+    receipt reserve "$target $reserve" || return 1
+    [[ $(image_id "ucho-bot:reserve-$target") == "$reserve" ]] || return 1
+    [[ $(contract "$reserve") == 3 ]] || return 1
+    overlay=$(docker image inspect --format '{{index .Config.Labels "org.ucho.overlay"}}' "$reserve") || return 1
+    [[ $overlay =~ ^[a-f0-9]{40}$ && $overlay == "$(git rev-parse --verify "$target^{tree}")" ]] || return 1
+    [[ $(docker image inspect --format '{{json .Config.Cmd}}' "$reserve") == '["python","-m","bot.main","--reserve"]' ]] || return 1
+    [[ $(docker image inspect --format '{{index .Config.Labels "org.ucho.reserve"}}' "$reserve") == "$reserve_base" ]]
+}
+
+select_reader() {
+    docker run --rm --pull never --network none --read-only --user "$account" \
+        --mount "type=bind,src=$VAULT_HOST_PATH,dst=/vault,readonly" \
+        "$1" python -m deploy.check_rollback --select "$2"
+}
+
 final_snapshot() {
     local binding=none result snapshot stamp digest files bytes stored
     stage=backup-ready
-    [[ $(docker image inspect --format '{{index .Config.Labels "org.ucho.recovery"}}' "$candidate") == 2 ]]
+    [[ $(contract "$candidate") == 3 ]]
     control="$base/cutover-control"
     copies="$BACKUP_HOST_PATH/cutover"
     control_ok
+    reserve=$(image_id "ucho-bot:reserve-$target")
+    reserve_ok
     [[ -d $copies && ! -L $copies && $base != *,* ]]
     paths=$(source_id)
     attempt=$(tr -d '-' </proc/sys/kernel/random/uuid)
@@ -317,7 +380,7 @@ final_snapshot() {
     arm="$attempt $target $original $binding"
     started_before=$(inspect_bot '{{.State.StartedAt}}')
     [[ -n $started_before ]]
-    docker run --rm --pull never --network none --read-only \
+    docker run --rm --pull never --network none --read-only --user "$account" \
         --mount "type=bind,src=$copies,dst=/cutover" "$candidate" \
         sh -ec 'test -w /cutover && test -x /cutover && command -v timeout'
     deadline=$((SECONDS + 120))
@@ -356,6 +419,7 @@ final_snapshot() {
     [[ $result == OK ]]
     frozen
     receipt stored "$stored"
+    reserve_ok
     (( SECONDS < deadline ))
     report "VERIFIED_SNAPSHOT $attempt $snapshot"
 }
@@ -365,7 +429,7 @@ rollback() {
         resume_original
         return $?
     fi
-    local active layout previous_version candidate_version
+    local active layout previous_version choice reader disk_layout role
     blocked=identity
     # Нельзя перезаписать чужую параллельную сборку или переключить другой проект.
     [[ $(image_id "$backup") == "$previous" ]] || return 1
@@ -385,12 +449,38 @@ rollback() {
         [[ $(live_layout) == "$layout" ]] || return 1
         check_volume "$layout" || return 1
         blocked=version
-        previous_version=$(docker image inspect --format '{{index .Config.Labels "org.ucho.recovery"}}' "$previous") || return 1
-        candidate_version=$(docker image inspect --format '{{index .Config.Labels "org.ucho.recovery"}}' "$candidate") || return 1
-        # Одинаковых меток недостаточно, если пакет не знает этот формат.
-        [[ $previous_version == 2 && $candidate_version == "$previous_version" ]] || return 1
+        previous_version=$(contract "$previous") || return 1
+        [[ $(contract "$candidate") == 3 ]] || return 1
+        case "$previous_version" in
+            2) [[ $(image_id "ucho-bot:stable-$legacy_release") == "$previous" ]] || return 1 ;;
+            3) ;;
+            *) return 1 ;;
+        esac
+        blocked=identity
+        exclusive || return 1
+        [[ $(source_id) == "$paths" && $(inspect_bot '{{.Config.User}}') == "$account" ]] || return 1
         blocked=state
-        docker run --rm --pull never --network none --volumes-from "$active:ro" "$candidate" python -m deploy.check_rollback "$previous_version" || return 1
+        choice=$(select_reader "$candidate" "$previous_version") || return 1
+        case "$choice" in
+            previous) reader=$previous ;;
+            reserve)
+                blocked=reserve
+                reserve_ok || return 1
+                reader=$reserve
+                ;;
+            *) return 1 ;;
+        esac
+        # Современный читатель должен сам принять журнал до старта с записью.
+        if [[ $previous_version == 3 || $choice == reserve ]]; then
+            blocked=state
+            [[ $(select_reader "$reader" 3) == previous ]] || return 1
+            role=$(docker image inspect --format '{{index .Config.Labels "org.ucho.reserve"}}' "$reader") || return 1
+            if [[ -n $role ]]; then
+                [[ $role == "$reserve_base" ]] || return 1
+                choice=reserve
+            fi
+        fi
+        blocked=identity
         [[ $(inspect_bot '{{.Id}} {{.Image}} {{.State.Status}}') == "$active $candidate exited" ]] || return 1
         check_volume "$layout" || return 1
         exclusive || return 1
@@ -404,12 +494,26 @@ rollback() {
     fi
     [[ $(image_id ucho-bot) == "$candidate" && $(image_id "$backup") == "$previous" ]] || return 1
     blocked=''
-    docker image tag "$backup" ucho-bot || return 1
+    docker image tag "$reader" ucho-bot || return 1
+    [[ $(image_id ucho-bot) == "$reader" ]] || return 1
     # Возвращаем образ на текущем Compose. Ключи остаются в том же томе.
     check_files || return 1
     check_volume "$initial" || return 1
-    start_bot || return 1
-    healthy "$previous" "$(layout_for "$disk")"
+    disk_layout=$(layout_for "$disk") || return 1
+    if [[ $choice == reserve ]]; then
+        reserve=$reader
+        start_reserve || return 1
+    else
+        start_bot || return 1
+    fi
+    healthy "$reader" "$disk_layout" || return 1
+    if [[ $choice == reserve ]]; then
+        local since
+        since=$(inspect_bot '{{.State.StartedAt}}') || return 1
+        docker logs --since "$since" "$live_id" 2>&1 | grep -F 'reserve ready maintenance=True' >/dev/null || return 1
+        docker update --restart=unless-stopped "$live_id" || return 1
+    fi
+    recovered=$reader
 }
 
 finish() {
@@ -419,7 +523,7 @@ finish() {
         if (( stopping )); then
             trap '' HUP PIPE INT TERM
             if rollback; then
-                report "ROLLED_BACK $stage $previous"
+                report "ROLLED_BACK $stage ${recovered:-$previous}"
             elif [[ -n $blocked ]]; then
                 report "ROLLBACK_BLOCKED $stage $blocked $backup manual-review"
             else
@@ -436,7 +540,8 @@ trap finish EXIT
 release() {
     # EXIT выполняется после выхода из функции. Состояние отката нужно оставить
     # доступным до завершения процесса, в том числе при срабатывании errexit.
-    local mode=$1 target=$2 head path created next_disk since live_id version='' tag_id=''
+    local mode=$1 head path created next_disk since live_id version='' tag_id=''
+    target=$2
     [[ $target =~ ^[a-f0-9]{40}$ ]]
     case "$mode" in
         check) [[ $# == 3 && $3 =~ ^[a-f0-9]{40}$ ]] ;;
@@ -478,6 +583,7 @@ release() {
     initial=$(live_layout)
     keys_before=$(keys_identity)
     settings=$(settings_stamp)
+    account=$(installation_user)
     created=$(inspect_bot '{{.Created}}')
     [[ -n $created && -n $settings ]]
     created=$(date -d "$created" +%s)
@@ -552,8 +658,8 @@ release() {
     if [[ $disk == "$versioned" ]]; then
         stage=storage-access
         # Скрипт из кандидата работает под его UID. Читает только метаданные.
-        docker run --rm --pull never --network none --volumes-from "$original" \
-            "$candidate" python -m deploy.check_storage
+        docker run --rm --pull never --network none --user "$account" --volumes-from "$original" \
+            "$candidate" python -m deploy.check_storage "$account"
     fi
     report "TESTED $candidate"
 

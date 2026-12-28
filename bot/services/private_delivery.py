@@ -196,8 +196,13 @@ def permitted(bot, letter):
 
     meta = letter["metadata"]
     service = office(bot)
+    # Только личное письмо, по которому уже был показан вопрос. Новую
+    # генерацию и права автора публикации этот путь не открывает.
+    saved_reply = (service and service.emergency and meta["mode"] == "reaction"
+                   and letter.get("prompt") and letter["status"] in
+                   {"unknown", "resend_requested", "resending"})
     return (bot.id == letter["bot"] and letter["uid"] == userctx.current_uid()
-            and (not service or not service.book.epoch or _can_manage())
+            and (not service or not service.book.epoch or _can_manage() or saved_reply)
             and (meta["mode"] == "reaction" or _can_write(bot, meta["mode"], meta)))
 
 

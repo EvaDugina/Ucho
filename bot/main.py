@@ -1,5 +1,7 @@
 import asyncio
 import logging
+import socket
+import sys
 
 from aiogram import Bot
 
@@ -47,12 +49,12 @@ def create_bot() -> Bot:
     return Bot(token=TELEGRAM_BOT_TOKEN, session=TelegramSession(proxy=TELEGRAM_PROXY_URL or None))
 
 
-async def main() -> None:
+async def main(*, reserve=False) -> None:
     async with create_bot() as bot:
-        await run_bot(bot)
+        await run_bot(bot, reserve=reserve)
 
 
-async def run_bot(bot: Bot) -> None:
+async def run_bot(bot: Bot, *, reserve=False) -> None:
     configure_logging(LOG_LEVEL)
     validate_prompts()
     # Контекст владельца + структура его данных (на случай свежего вольта).
@@ -83,6 +85,13 @@ async def run_bot(bot: Bot) -> None:
     dp = DurableDispatcher()
     groups = Runtime(bot) if GROUPS_ENABLED else None
     dp.include_router(owner_router(bot, groups))
+    if reserve:
+        service = office(bot)
+        if (not service or (groups and (groups.admin_unavailable or groups.blocked))
+                or (service.publisher and service.publisher.book.unavailable)):
+            raise RuntimeError("Резерв не может подтвердить обслуживание")
+        await service.enter_reserve(socket.gethostname())
+        log.info("reserve ready maintenance=%s", service.emergency)
     dialogue_pause.restore_owner(bot, OWNER_TELEGRAM_ID)
     if backup_failed and office(bot):
         safe(office(bot).issue, "backup")
@@ -133,4 +142,4 @@ async def run_bot(bot: Bot) -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(reserve=sys.argv[1:] == ["--reserve"]))

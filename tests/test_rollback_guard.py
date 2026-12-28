@@ -2,23 +2,27 @@ import json
 
 import pytest
 
-from deploy.check_rollback import RECOVERY_VERSION, check
+from deploy.check_rollback import RECOVERY_VERSION, check, select
+from deploy.check_storage import check_user
 
 
-@pytest.mark.parametrize("version", [None, "", "1", "02", "3", "<no value>"])
+@pytest.mark.parametrize("version", [None, "", "1", "02", "4", "<no value>"])
 def test_unknown_contract_even_with_empty_storage(tmp_path, version):
     with pytest.raises(ValueError, match="incompatible recovery"):
         check(tmp_path, previous_version=version)
 
 
 def test_current_contract(tmp_path):
-    assert RECOVERY_VERSION == "2"
-    check(tmp_path, previous_version="2")
+    assert RECOVERY_VERSION == "3"
+    check(tmp_path, previous_version="3")
 
 
 @pytest.mark.parametrize("status", ["sending", "resending", "resend_unknown", "unknown", "sent", "future"])
-def test_candidate_writes_after_preflight(tmp_path, status):
+def test_candidate_writes_after_preflight(tmp_path, status, monkeypatch):
+    from bot import userctx
+
     vault = tmp_path / "vault"
+    monkeypatch.setattr(userctx, "VAULT_PATH", vault)
     user = vault / "users/1"
     user.mkdir(parents=True)
     check(vault, previous_version=RECOVERY_VERSION)
@@ -30,7 +34,9 @@ def test_candidate_writes_after_preflight(tmp_path, status):
         check(vault, previous_version=RECOVERY_VERSION)
     delivery.update(status="sent", recorded=True)
     path.write_text(json.dumps({"bots": {"2": record}}))
-    check(vault, previous_version=RECOVERY_VERSION)
+    # Флага recorded недостаточно без полной записи и исходного события.
+    with pytest.raises(ValueError):
+        check(vault, previous_version=RECOVERY_VERSION)
     path.write_text("{")
     with pytest.raises(ValueError):
         check(vault, previous_version=RECOVERY_VERSION)
@@ -44,3 +50,39 @@ def test_manual_review(tmp_path, file):
     path.write_text("1")
     with pytest.raises(ValueError):
         check(tmp_path, previous_version=RECOVERY_VERSION)
+
+
+@pytest.mark.parametrize("account", ["1000:1000", "10001:10001"])
+def test_installation_identity(monkeypatch, account):
+    import os
+
+    uid = int(account.split(":")[0])
+    monkeypatch.setattr(os, "getuid", lambda: uid)
+    monkeypatch.setattr(os, "getgid", lambda: uid)
+    check_user(account)
+    for other in {"0:0", "1000:10001", "10001:10001", "1000:1000"} - {account}:
+        with pytest.raises(SystemExit):
+            check_user(other)
+
+
+@pytest.mark.parametrize("file", ["groups/1/_publications/item.bin", "users/1/.ucho/news-pages-1.json"])
+def test_new_screen_or_sealed_draft_requires_reserve(tmp_path, file):
+    path = tmp_path / file
+    path.parent.mkdir(parents=True)
+    path.write_text('{"rows":[]}')
+    assert select(tmp_path, previous_version="2") == "reserve"
+    check(tmp_path, previous_version="3")
+
+
+@pytest.mark.parametrize("field", ["waiting", "context_editor", "source_overrides"])
+def test_command_compatibility(tmp_path, monkeypatch, field):
+    from bot import userctx
+
+    monkeypatch.setattr(userctx, "VAULT_PATH", tmp_path)
+    user = tmp_path / "users/1"
+    user.mkdir(parents=True)
+    value = [{"chat_id": 1, "message_id": 3, "request_id": "a"}] if field == "waiting" else {"thought": {}}
+    state = {"bots": {"1": {"seen": [], field: value}}}
+    (user / "_request.json").write_text(json.dumps(state))
+    assert select(tmp_path, previous_version="2") == "reserve"
+    check(tmp_path, previous_version="3")

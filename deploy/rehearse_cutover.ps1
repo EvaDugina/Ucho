@@ -1,6 +1,6 @@
 #requires -Version 7.4
 # Репетиция только на временных анонимных томах локального Docker Desktop.
-param([string]$Revision = 'HEAD')
+param([string]$Revision = 'HEAD', [switch]$SnapshotOnly)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 if ($env:DOCKER_HOST -or (docker context show) -ne 'desktop-linux' -or
@@ -92,4 +92,7 @@ else:
     if ((docker inspect --format '{{index .Config.Labels "ucho.rehearsal"}}' $id) -eq $trial) {
         $null = docker container rm -fv $id
     }
+}
+if (-not $SnapshotOnly) {
+    & "$PSScriptRoot/rehearse_recovery.ps1" -Revision $tree
 }

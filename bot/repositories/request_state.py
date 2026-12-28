@@ -16,7 +16,11 @@ def load_state() -> dict:
         raise ValueError("unsafe request runtime")
     if not path.exists():
         return {"bots": {}}
-    state = json.loads(path.read_text("utf-8"))
+    return validate_state(json.loads(path.read_text("utf-8")))
+
+
+def validate_state(state):
+    """Та же проверка применяется к остановленному журналу перед откатом."""
     if not isinstance(state, dict) or not isinstance(state.get("bots"), dict):
         raise ValueError("invalid request runtime")
     for bot_id, record in state["bots"].items():

@@ -28,6 +28,9 @@ case "$*" in
         case "$4" in
             *working_dir*) echo "$LAB/app";;
             *config_files*) echo "$LAB/app/docker-compose.yml,$LAB/compose.server.yml";;
+            '{{.Config.User}}') echo "$account";;
+            '{{.Config.Hostname}}') echo "${id:0:12}";;
+            '{{json .Config.Cmd}}') echo '["python","-m","bot.main","--reserve"]';;
             *config-hash*)
                 if [[ -f mounted || ( $fault == drift && $image == "$new" ) ]]; then
                     echo "$updated"
@@ -76,7 +79,14 @@ case "$*" in
         fi
         echo "$id $image exited" > live
         [[ $fault != lost_stop ]];;
+    'update --restart='*)
+        [[ $3 == "$id" && $image == "$reserve" ]];;
     'start '*)
+        if [[ $image == "$reserve" ]]; then
+            [[ $status == created && $fault != reserve_failed ]]
+            echo "$id $image running" >live
+            exit
+        fi
         [[ $2 == "$id" && $image == "$old" && $status == exited && $fault != start_failed ]]
         echo "$id $image running" >live;;
     'volume ls --filter name=^ucho_group-keys$ --format {{.Name}}')
@@ -85,15 +95,34 @@ case "$*" in
         [[ ${!#} == ucho_group-keys ]]
         cat volume;;
     'image inspect '*)
+        if [[ $4 == *org.ucho.overlay* ]]; then
+            [[ $fault != wrong_overlay ]]
+            git -C app rev-parse HEAD^{tree}
+            exit
+        fi
+        if [[ $4 == *Config.Cmd* ]]; then
+            echo '["python","-m","bot.main","--reserve"]'
+            exit
+        fi
+        if [[ $4 == *org.ucho.reserve* ]]; then
+            if [[ $5 == "$reserve" ]]; then echo ae89d93ab4335a9084511da14146b69d217af233; fi
+            exit
+        fi
         if [[ $4 == *org.ucho.recovery* ]]; then
             case "$5" in
                 "$old") [[ $fault != unmarked ]] || exit 1; echo "$old_contract";;
                 "$new") [[ $fault != unmarked_new ]] || exit 1; echo "$new_contract";;
+                "$reserve") echo 3;;
                 *) exit 46;;
             esac
             exit
         fi
-        if [[ $5 == sha256:* ]]; then echo "$5"; else cat "$5"; fi;;
+        case "$5" in
+            ucho-bot:stable-bd463ce*) [[ $fault != wrong_old ]]; echo "$old";;
+            ucho-bot:reserve-*) [[ $fault != no_reserve ]]; echo "$reserve";;
+            sha256:*) echo "$5";;
+            *) cat "$5";;
+        esac;;
     'image tag '*)
         if [[ $fault == tag_error && $3 == "$new" ]]; then exit 1; fi
         if [[ $3 == sha256:* ]]; then echo "$3" > "$4"; else cat "$3" > "$4"; fi;;
@@ -101,6 +130,10 @@ case "$*" in
         [[ $VAULT_HOST_PATH == "$LAB/vault" && $BACKUP_HOST_PATH == "$LAB/backups" ]]
         shift 7
         case "$*" in
+            'config --no-env-resolution') echo "    user: $account";;
+            'create --no-build --pull never --force-recreate bot')
+                [[ $status == exited && $(cat ucho-bot) == "$reserve" ]]
+                echo "$next $reserve created" >live;;
             'config --services') echo bot;;
             'config --images') echo ucho-bot;;
             'config --volumes')
@@ -126,6 +159,7 @@ case "$*" in
             *) exit 45;;
         esac;;
     'run --rm --pull never --network none '*)
+        if [[ $* != *" pytest "* ]]; then [[ $* == *"--user $account "* ]]; fi
         if [[ $* == *'command -v timeout'* ]]; then
             [[ $status == running && $fault != copies_denied ]]
             exit
@@ -153,10 +187,21 @@ case "$*" in
             exit
         fi
         if [[ $* == *deploy.check_rollback* ]]; then
-            [[ $* == *"--volumes-from $id:ro $new python -m deploy.check_rollback 2" && $status == exited && ! -f pending && $fault != unreadable ]]
+            if [[ $old_contract == 3 && $* == *"$old python -m deploy.check_rollback --select 3" ]]; then
+                [[ $status == exited && $* == *"src=$LAB/vault,dst=/vault,readonly "* ]]
+                echo previous
+                exit
+            fi
+            if [[ $* == *"$reserve python -m deploy.check_rollback --select 3" ]]; then
+                [[ $status == exited && $fault != reserve_declined ]]
+                echo previous
+                exit
+            fi
+            [[ $* == *"src=$LAB/vault,dst=/vault,readonly $new python -m deploy.check_rollback --select $old_contract" && $status == exited && ! -f pending && $fault != unreadable ]]
+            if [[ $fault == reserve* ]]; then echo reserve; else echo previous; fi
             exit
         fi
-        if [[ $* == *"--volumes-from "*"python -m deploy.check_storage" ]]; then
+        if [[ $* == *"--volumes-from "*"python -m deploy.check_storage $account" ]]; then
             [[ $fault != storage_denied ]]
             exit
         fi
@@ -165,6 +210,8 @@ case "$*" in
         if [[ $fault == lost_tag ]]; then git -C origin update-ref -d refs/tags/0.1.0; fi
         if [[ $fault == override ]]; then touch compose.server.yml; fi
         if [[ $fault == replace ]]; then echo "local local plain ucho group-keys replaced" >volume; fi;;
+    'exec '*' awk '*)
+        if [[ $fault == other_uid ]]; then echo 0:0; else echo "$account"; fi;;
     'exec '*' sh -ec '*)
         [[ $2 == "$id" && -f mounted && $fault != keys_denied ]]
         [[ $5 == 'test -d /group-keys && test -r /group-keys && test -w /group-keys && test -x /group-keys' ]];;
@@ -176,8 +223,10 @@ case "$*" in
         [[ $* == *'python -m deploy.verify_menu' ]]
         if [[ $image == "$new" && $fault == pending ]]; then touch pending; exit 1; fi
         [[ ! $fault =~ ^(stop_failed|unmarked|unmarked_new|unreadable)$ ]]
+        if [[ $image == "$new" && ( $fault == reserve* || $fault == wrong_old ) ]]; then exit 1; fi
         [[ $fault != both && ( $fault != menu || $image != "$new" ) ]];;
     'logs '*)
+        if [[ $image == "$reserve" ]]; then echo 'reserve ready maintenance=True'; fi
         echo 'aiogram.dispatcher - Run polling for bot'
         if [[ $fault == conflict && $image == "$new" ]]; then echo TelegramConflictError; fi;;
     *) exit 46;;
@@ -196,7 +245,7 @@ class ReleaseTest(unittest.TestCase):
         self.env = dict(
             PATH=f"{self.lab}:/usr/bin:/bin", HOME=folder.name, LAB=folder.name,
             GIT_ALLOW_PROTOCOL="file", GIT_CONFIG_NOSYSTEM="1",
-            old_contract="2", new_contract="2",
+            old_contract="2", new_contract="3", account="1000:1000", reserve="sha256:" + "7"*64,
             old=self.old, new=self.new, config="c" * 64, updated="f" * 64, next="d" * 64, fault="",
         )
         self.git("init", "--bare", "origin")
@@ -249,6 +298,8 @@ else exec /usr/bin/git "$@"; fi
         package = PACKAGE.read_text()
         if self.env["fault"] == "no_receipt":
             package = package.replace("SECONDS + 300", "SECONDS + 2")
+        elif self.env["fault"] == "no_arm":
+            package = package.replace("SECONDS + 120", "SECONDS + 2")
         with subprocess.Popen(["timeout", "-k", "3", "16", "bash", "-s", "--", *args], cwd=self.lab,
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               env=self.env, text=True) as proc:
@@ -276,6 +327,8 @@ else exec /usr/bin/git "$@"; fi
             suffix = "arm"
             self.assertEqual(len(rest), 3)
             self.assertIn("running", (self.lab / "live").read_text())
+            if fault == "no_arm":
+                return
         else:
             suffix = "stored"
             self.assertEqual(len(rest), 7)
@@ -294,6 +347,9 @@ else exec /usr/bin/git "$@"; fi
         tmp.rename(path)
 
     def publish(self, *, stable=None):
+        pin = self.lab / "cutover-control" / (self.target + ".reserve")
+        pin.write_text(self.target + " " + self.env["reserve"] + "\n")
+        pin.chmod(0o600)
         stable = stable or self.before
         response = self.remote("check", self.target, stable).split()
         self.assertEqual(response[0], "READY")
@@ -352,6 +408,11 @@ else exec /usr/bin/git "$@"; fi
                 self.assertIn("STOP " + stage, self.remote(*args, ok=False))
                 args = self.publish(stable=self.target)
         self.assertNotIn("stop ", (self.lab / "calls").read_text())
+        self.assertIn("running", (self.lab / "live").read_text())
+
+    def test_arm_timeout_keeps_bot_running(self):
+        self.failure("no_arm", "STOP backup-ready", 0)
+        self.assertNotIn("\nstop ", (self.lab / "calls").read_text())
         self.assertIn("running", (self.lab / "live").read_text())
 
     def test_refused_stop_keeps_same_process(self):
@@ -605,7 +666,7 @@ notify_owner
 
     def incompatible(self, previous, candidate):
         self.env.update(old_contract=previous, new_contract=candidate)
-        if candidate == "2":
+        if candidate == "3":
             self.blocked("menu", "version")
         else:
             self.failure("menu", "STOP backup-ready", 0)
@@ -613,13 +674,62 @@ notify_owner
         self.assertNotIn("deploy.check_rollback", (self.lab / "calls").read_text())
 
     def test_legacy_reader(self):
-        self.incompatible("1", "2")
+        self.incompatible("1", "3")
 
     def test_legacy_candidate(self):
         self.incompatible("2", "1")
 
     def test_equal_unknown_versions(self):
-        self.incompatible("3", "3")
+        self.incompatible("4", "4")
+
+    def test_fallback_and_redeploy(self):
+        self.update_compose()
+        self.env["fault"] = "reserve"
+        failed = self.remote(*self.publish(), ok=False)
+        self.assertIn("ROLLED_BACK health " + self.env["reserve"], failed)
+        self.assertNotIn("LIVE ", failed)
+        self.assertIn(self.env["reserve"], (self.lab / "live").read_text())
+        self.assertIn("update --restart=no", (self.lab / "calls").read_text())
+        self.env.update(fault="", old=self.env["reserve"], old_contract="3")
+        self.assertIn("LIVE ", self.remote(*self.publish(stable=self.target)))
+
+    def test_reserve_failed(self):
+        self.env["fault"] = "reserve_failed"
+        self.assertIn("ROLLBACK_FAILED health", self.remote(*self.publish(), ok=False))
+        self.assertNotIn("update --restart=unless-stopped", (self.lab / "calls").read_text())
+
+    def test_no_reserve(self):
+        self.failure("no_reserve", "STOP backup-ready", 0)
+        self.assertNotIn("stop ", (self.lab / "calls").read_text())
+
+    def test_wrong_reserve_source(self):
+        self.failure("wrong_overlay", "STOP backup-ready", 0)
+
+    def test_reader_rejects_candidate_choice(self):
+        self.blocked("reserve_declined", "state")
+
+    def test_reserve_receipt_bound_to_id(self):
+        args = self.publish()
+        pin = self.lab / "cutover-control" / (self.target + ".reserve")
+        pin.write_text(self.target + " " + self.new + "\n")
+        self.assertIn("STOP backup-ready", self.remote(*args, ok=False))
+        self.assertNotIn("stop ", (self.lab / "calls").read_text())
+
+    def test_wrong_previous_image(self):
+        self.blocked("wrong_old", "version")
+
+    def test_wrong_uid(self):
+        self.env["fault"] = "other_uid"
+        self.assertEqual(self.remote("check", self.target, self.before, ok=False), "STOP compose")
+
+    def test_standard_uid(self):
+        self.env["account"] = "10001:10001"
+        self.update_compose()
+        self.failure("menu", "ROLLED_BACK health", 2)
+
+    def test_return_to_previous_reader_v3(self):
+        self.env["old_contract"] = "3"
+        self.failure("menu", "ROLLED_BACK health", 2)
 
     def test_equal_obsolete_versions(self):
         self.incompatible("1", "1")
