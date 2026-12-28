@@ -14,7 +14,7 @@ from bot import formatting, llm, session_log, userctx
 from bot.errors import LLMFormatError
 from bot.llm_schema import Completion
 from bot.owner.publications import Publications
-from bot.services import news_format, war_news, war_voice
+from bot.services import news_day, news_format, war_news, war_voice
 
 pytestmark = pytest.mark.asyncio
 rig = admin_rig
@@ -29,9 +29,11 @@ model = news_model
 ])
 async def test_diary_selection_rules_apply_only_to_automatic_choice(rig, monkeypatch, title, report):
     row = article(title=title, text=report)
-    call = AsyncMock(side_effect=[Completion('{"choice":null}', "stub"), Completion('{"choice":1}', "stub")])
+    call = AsyncMock(side_effect=[Completion('{"choices":[]}', "stub"), Completion('{"choice":1}', "stub")])
     monkeypatch.setattr(llm, "_completion", call)
-    monkeypatch.setattr(war_news, "collect", AsyncMock(return_value=(["АиФ"], [row])))
+    doc = news_day.load(rig.bot.id, news_day.issue_date())
+    doc.update(names=["АиФ"], articles={row["id"]: row}, ready=False, selected=[], cursor=0)
+    await news_day.prepare(doc)
     await private(rig, "/news")
     refusal = await click(rig, "Лиза выберет")
     assert "не нашла среди прочитанных новостей повода для дневника" in refusal.text
@@ -53,17 +55,17 @@ async def test_return_to_daily_life_reaches_selector_even_when_helpers_are_menti
         "После обстрела волонтёры помогли запустить лифт. Жительница девятого этажа "
         "впервые за неделю вышла из квартиры за хлебом. На лестнице её встретила соседская собака."
     ))
-    call = AsyncMock(return_value=Completion('{"choice":2}', "stub"))
+    call = AsyncMock(return_value=Completion('{"choices":[2]}', "stub"))
     monkeypatch.setattr(llm, "_completion", call)
-    assert await war_voice.choose([gift, lift], automatic=True) == lift
+    assert await war_voice.morning([gift, lift], []) == [lift]
     _, data = call.await_args.args[1]
-    assert [item["text"] for item in json.loads(data["content"])] == [gift["text"], lift["text"]]
+    assert [item["text"] for item in json.loads(data["content"])["items"]] == [gift["text"], lift["text"]]
 
 
 async def test_same_article_in_three_views_and_transfer_after_restart(rig, model, monkeypatch):
     await rig.active()
     collect = AsyncMock(return_value=(["АиФ"], [article()]))
-    monkeypatch.setattr(war_news, "collect", collect)
+    monkeypatch.setattr(news_day, "edition", collect)
     await private(rig, "/news")
     await click(rig, "Выбрать новость")
     plain = await click(rig, "1 ·")

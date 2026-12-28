@@ -522,11 +522,12 @@ async def test_context_cuts_only_oldest_and_retry_step(rig):
 
 @pytest.mark.asyncio
 async def test_scheduler_independent_of_legacy_and_backup(rig, monkeypatch):
+    monkeypatch.setattr(scheduler.news_day, "run", AsyncMock())
     monkeypatch.setattr(scheduler, "BACKGROUND_JOBS_ENABLED", False)
     monkeypatch.setattr(scheduler, "BACKUP_ENABLED", False)
     jobs = scheduler.start_scheduler(rig.bot, groups=rig.runtime)
     try:
-        assert [job.id for job in jobs.get_jobs()] == ["groups"]
+        assert {job.id for job in jobs.get_jobs()} == {"groups", "news_day"}
     finally:
         jobs.shutdown(wait=False)
 

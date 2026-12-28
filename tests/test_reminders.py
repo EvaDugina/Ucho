@@ -196,11 +196,17 @@ def test_margin_dates_exclude_sundays():
 
 
 @pytest.mark.asyncio
-async def test_scheduler_has_only_diary_jobs_and_backup(monkeypatch, bot):
+async def test_scheduler_includes_morning_issue_with_diary_and_backup(monkeypatch, bot):
+    bot.id = 81
+    monkeypatch.setattr(scheduler.news_day, "run", AsyncMock())
     monkeypatch.setattr(scheduler, "BACKGROUND_JOBS_ENABLED", True)
     monkeypatch.setattr(scheduler, "BACKUP_ENABLED", True)
     jobs = scheduler.start_scheduler(bot)
     try:
-        assert {job.id for job in jobs.get_jobs()} == {"diary_delivery", "diary_index", "weekly_backup"}
+        assert {job.id for job in jobs.get_jobs()} == {"diary_delivery", "diary_index", "weekly_backup", "news_day"}
+        job = jobs.get_job("news_day")
+        assert job.args == (bot.id,) and job.max_instances == 1
+        assert job.trigger.get_next_fire_time(None, when(1, 5)) == when(1, 6)
+        assert job.trigger.get_next_fire_time(None, when(1, 7)) == when(1, 8)
     finally:
         jobs.shutdown(wait=False)

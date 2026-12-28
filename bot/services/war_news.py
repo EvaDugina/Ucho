@@ -24,6 +24,17 @@ FEEDS = {
     "Парламентская газета": "https://www.pnp.ru/rss/",
     "ДАН": "https://dan-news.ru/rss.xml",
 }
+# Региональные ленты описывают местные события и без названия области.
+REGIONAL = {
+    "SumyPost": "https://sumypost.com/feed/",
+    "Брянские новости": "https://www.bragazeta.ru/feed/",
+    "46ТВ · Курск": "https://46tv.ru/rss.xml",
+}
+FEEDS.update(REGIONAL)
+LOCAL_WAR = re.compile(
+    r"обстр[іе]л|евакуац|російськ|укритт|пошкоджен|війни|війн[ау]|військ|окупац|"
+    r"переселен|знеструм|без світла|зруйн|поранен|пологов|загибл|вибух|полонен|"
+    r"разрушен|беженц|переселенц|эвакуац|беспилот|пвз|пвр\b", re.I)
 TOPIC = re.compile(
     r"\b(?:украин\w*|донбасс\w*|днр\b|лнр\b|донецк\w*|луганск\w*|"
     r"белгород\w*|курск\w*|судж[аиуе]|запорож\w*|херсон\w*|мариупол\w*|харьков\w*|киев\w*|"
@@ -111,6 +122,7 @@ class Article(HTMLParser):
         self.title = self.date = self.description = ""
         self.hidden = self.inside = 0
         self.body = []
+        self.article_blocks = []
         self.paragraphs = []
         self.tag = ""
         self.chars = []
@@ -124,6 +136,8 @@ class Article(HTMLParser):
             return
         if tag == "article":
             self.inside += 1
+        if tag == "div" and "doc-text-block__paragraph" in (dict(attrs).get("class") or "").split():
+            self.tag, self.chars = tag, []
         if tag in ("h1", "p", "title"):
             self.tag, self.chars = tag, []
         if tag == "meta":
@@ -152,15 +166,17 @@ class Article(HTMLParser):
             text = clean("".join(self.chars))
             if tag == "h1" or (tag == "title" and not self.title):
                 self.title = text
+            if tag == "div" and text:
+                self.article_blocks.append(text)
             if tag == "p" and text:
                 (self.body if self.inside else self.paragraphs).append(text)
             self.tag = ""
 
     def extract(self):
-        parts = self.body or self.paragraphs
+        parts = self.article_blocks or self.body or self.paragraphs
         if not self.body and not self.title:
             return ""
-        text = "\n".join(dict.fromkeys(parts))
+        text = "\n".join(dict.fromkeys(p for p in parts if p not in {"Поділитися в", "Копіювати посилання"}))
         return text if text else self.description
 
 
@@ -209,19 +225,35 @@ def human(item):
     return bool(HUMAN.search(item["title"] + " " + item["text"]))
 
 
-async def feed(name, url, now):
+async def feed(name, url, now, *, since=None, previous=None):
     try:
         raw, _ = await download(url)
         rows = list(asi_items(raw) if name == "АСИ" else rss_items(raw))
+        start = since or now - timedelta(hours=24)
+        # После простоя короткую региональную ленту можно дочитать по страницам.
+        if since and name in REGIONAL and "/feed/" in url:
+            boundary = max(start, timestamp(previous) or start)
+            for page in range(2, 9):
+                if not rows or any(dt and dt <= boundary for _, dt, _, _ in rows):
+                    break
+                try:
+                    extra, _ = await download(f"{url}?paged={page}")
+                    more = list(rss_items(extra))
+                except (Unreadable, ET.ParseError, ValueError):
+                    break
+                if not more or more[-1][0] == rows[-1][0]:
+                    break
+                rows.extend(more)
         if not rows or not any(date for _, date, _, _ in rows):
             return None
         result = []
         for link, date, title, text in rows:
-            if not date or not now - timedelta(hours=24) <= date <= now or not title or not link:
+            if not date or not start <= date <= now or not title or not link:
                 continue
-            if not relevant(title + " " + text):
+            body = title + " " + text
+            if not relevant(body) and not (name in REGIONAL and (WAR.search(body) or LOCAL_WAR.search(body))):
                 continue
-            if URL(link).host != URL(url).host or len(link) > 2048:
+            if not LINK.fullmatch(link) or URL(link).host != URL(url).host or len(link) > 2048:
                 continue
             result.append(dict(source=name, title=title[:350], url=link, date=date.isoformat(),
                                text=text if len(text) <= MAX_TEXT else ""))
@@ -230,14 +262,15 @@ async def feed(name, url, now):
         return None
 
 
-async def collect():
-    now = datetime.now(timezone.utc)
-    feeds = await asyncio.gather(*(feed(name, url, now) for name, url in FEEDS.items()))
+async def collect(*, now=None, since=None, previous=None):
+    now = now or datetime.now(timezone.utc)
+    feeds = await asyncio.gather(*(feed(name, url, now, since=since, previous=(previous or {}).get(name))
+                                   for name, url in FEEDS.items()))
     names = [name for name, rows in zip(FEEDS, feeds) if rows is not None]
     unique = {}
     for rows in feeds:
         for item in rows or []:
-            unique.setdefault(item["title"].casefold(), item)
+            unique.setdefault(str(URL(item["url"]).with_fragment(None)), item)
     items = sorted(unique.values(), key=lambda x: (human(x), timestamp(x["date"])), reverse=True)
     return names, items
 
@@ -249,18 +282,44 @@ def substantive(text, title=""):
             and not text.rstrip().endswith(("...", "…", "[…]")))
 
 
-async def read(item):
-    if substantive(item["text"], item["title"]) and not item.get("link_only"):
+def excerpt(text):
+    """В длинном репортаже оставляем целые абзацы, включая речь очевидцев."""
+    if len(text) <= MAX_TEXT:
+        return text
+    parts = text.splitlines()
+    priority = sorted(range(len(parts)), key=lambda i: (
+        i >= 2, not bool(re.search(r"[«“]|расска|розпов|сказа|говорит|каже", parts[i], re.I)), i))
+    selected = []
+    left = MAX_TEXT
+    for i in priority:
+        part = parts[i]
+        if len(part) >= MAX_TEXT:
+            part = part[:MAX_TEXT - 1].rpartition(". ")[0]
+            if not part:
+                continue
+            part += "."
+        if len(part) + 1 <= left:
+            selected.append((i, part))
+            left -= len(part) + 1
+    return "\n".join(part for _, part in sorted(selected))
+
+
+async def read(item, *, full=False):
+    if not full and substantive(item["text"], item["title"]) and not item.get("link_only"):
         return item
+    if "issue" in item:
+        # Кнопка из сохранённой подборки никогда не открывает сайт заново.
+        raise Unreadable
     if not item.get("url"):
         raise Unreadable
     try:
         html, final = await download(item["url"])
         page = Article(html)
         title = item["title"] or page.title[:350]
-        text = page.extract()
-        if not substantive(text, title) or len(text) > MAX_TEXT:
-            # Для больших статей допустим только отдельный полноценный лид.
+        text = excerpt(page.extract())
+        if full and item["source"] == "SumyPost":
+            text = re.split(r"\n[^\n]*Підписуйтесь на наші сторінки", text, maxsplit=1)[0]
+        if not substantive(text, title):
             text = page.description
         if not page.title or re.search(
             r"captcha|access denied|страница не найдена|ошибка 40[134]|проверка браузера|вы не робот",
@@ -278,35 +337,15 @@ async def read(item):
         raise Unreadable from exc
 
 
-async def candidates(rows):
-    """До выбора события читаем и статьи без анонсов. После выбора замены нет."""
-    async def candidate(row):
-        try:
-            return await read(row)
-        except Unreadable:
-            return None
-
-    # Одновременно открываем не больше трёх статей. Сохраняем порядок подборки.
-    materials = []
-    missing = []
-    for row in rows:
+async def story(row):
+    """Задача сбора читает статью даже при наличии информативного анонса."""
+    try:
+        material = await read(row, full=True)
+        return dict(material, full=True)
+    except Unreadable:
         if substantive(row["text"], row["title"]):
-            materials.append(row)
-        elif len(missing) < 3:
-            missing.append(row)
-        if len(materials) >= 20:
-            break
-    if missing:
-        materials.extend(x for x in await asyncio.gather(*map(candidate, missing)) if x)
-    if not materials:
-        # Иногда целая лента состоит из заголовков.
-        for start in range(3, len(rows), 3):
-            batch = await asyncio.gather(*map(candidate, rows[start:start + 3]))
-            materials.extend(x for x in batch if x)
-            if materials:
-                break
-    materials.sort(key=lambda x: (human(x), timestamp(x["date"])), reverse=True)
-    return materials[:20]
+            return dict(row, full=False)
+        return None
 
 
 async def manual(text, source="Материал собеседника", published=""):

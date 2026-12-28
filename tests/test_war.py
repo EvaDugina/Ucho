@@ -15,8 +15,8 @@ from test_owner import click, mount, private
 
 from bot import commands, lisa_mode, llm, session_log, userctx
 from bot.llm_schema import GROUP_SCHEMAS, Completion
+from bot.services import news_day, war_voice
 from bot.services import war_news as news
-from bot.services import war_voice
 
 rig = admin_rig
 TEXT = "По предварительным данным, семьи из приграничного района смогут вернуться домой после разминирования."
@@ -28,8 +28,10 @@ LEAD = "Семьи смогут вернуться домой, если райо
 
 
 def article(**kw):
-    return dict(dict(title="Возвращение семей", text=TEXT, source="Редакция",
-                     date=datetime.now(timezone.utc).isoformat(), url=URL), **kw)
+    row = dict(dict(title="Возвращение семей", text=TEXT, source="Редакция",
+                    date=datetime.now(timezone.utc).isoformat(), url=URL,
+                    issue=news_day.issue_date().isoformat(), full=True), **kw)
+    return dict(row, id=news_day.key(row))
 
 
 def news_pair(rig, start):
@@ -47,6 +49,8 @@ def model(monkeypatch):
             payload = {"mask": "plain"}
         elif task == "war_choice":
             payload = {"choice": 1}
+        elif task == "war_occasion":
+            payload = {"choice": 1, "mask": "plain"}
         elif task == "war_anchor":
             payload = {"anchor": "вернуться домой"}
         else:
@@ -133,7 +137,7 @@ async def test_owner_mode_is_explicit_persistent_and_independent_of_news(rig, mo
     from bot.owner.war import preference
 
     fetch = AsyncMock()
-    monkeypatch.setattr(news, "collect", fetch)
+    monkeypatch.setattr(news_day, "edition", fetch)
     with userctx.user_scope(OWNER):
         preference(rig.bot.id, "free")
     assert "Обычный" in (await private(rig, "/war")).text
@@ -156,7 +160,7 @@ async def test_feed_choice_variant_and_ready_publication(rig, model, monkeypatch
     await rig.active()
     one = article()
     collect = AsyncMock(return_value=(["АиФ"], [one]))
-    monkeypatch.setattr(news, "collect", collect)
+    monkeypatch.setattr(news_day, "edition", collect)
     await private(rig, "/news")
     menu = await click(rig, "Выбрать новость")
     assert "АиФ" in menu.text
@@ -193,7 +197,7 @@ async def test_feed_choice_variant_and_ready_publication(rig, model, monkeypatch
 @pytest.mark.asyncio
 async def test_empty_or_selected_unreadable_never_switches_event(rig, model, monkeypatch):
     collect = AsyncMock(return_value=([], []))
-    monkeypatch.setattr(news, "collect", collect)
+    monkeypatch.setattr(news_day, "edition", collect)
     await private(rig, "/news")
     assert "нет доступных" in (await click(rig, "Лиза выберет")).text
     await click(rig, "Другой повод")
@@ -281,23 +285,23 @@ async def test_decline_out_of_scope(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_automatic_reads_missing_article_and_refreshes_without_substitution(rig, model, monkeypatch):
-    source = article(title="В Белгороде после обстрела эвакуировали семьи", text="")
-    another = article(title="Переговоры об обмене", text="Представитель сообщил, что встреча сторон по обмену ещё готовится.")
-    collect = AsyncMock(return_value=(["АСИ", "АиФ"], [source, another]))
-    get = AsyncMock(return_value=(f"<title>Статья</title><article><p>{TEXT}</p></article>", URL))
+async def test_automatic_uses_saved_story_once_without_downloading(rig, model, monkeypatch):
+    source = article(title="В Белгороде после обстрела эвакуировали семьи")
+    doc = news_day.load(rig.bot.id, news_day.issue_date())
+    doc.update(names=["АСИ", "АиФ"], articles={source["id"]: source}, selected=[source["id"]],
+               ready=True, frozen=True, used=[], sending={})
+    news_day.save(doc)
+    get = AsyncMock(side_effect=AssertionError("Повторное чтение сайта"))
     monkeypatch.setattr(news, "download", get)
-    monkeypatch.setattr(news, "collect", collect)
     await private(rig, "/news")
     start = len(rig.sent)
     await click(rig, "Лиза выберет")
     details, _ = news_pair(rig, start)
     assert source["title"] in details.text and "АСИ, АиФ" in details.text
     assert json.loads(model.await_args.args[1][1]["content"])["news"]["text"] == TEXT
-    get.return_value = (f"<title>Страница не найдена</title><p>{TEXT}</p>", URL)
-    collect.return_value = (["АСИ"], [source])
-    assert "не создана" in (await private(rig, "/news")).text
-    assert get.await_count == collect.await_count == 2 and model.await_count == 2
+    assert "уже использованы" in (await private(rig, "/news")).text
+    get.assert_not_awaited()
+    assert [c.args[0] for c in model.await_args_list] == ["war_occasion", "lisa_war"]
 
 
 @pytest.mark.asyncio
@@ -329,7 +333,7 @@ async def test_pending_own_accepts_visible_reply(rig, model):
 async def test_browse_pages_and_pick_one_material(rig, model, monkeypatch):
     rows = [article(title=f"Заголовок {i}") for i in range(6)]
     fetch = AsyncMock(return_value=(["АиФ"], rows))
-    monkeypatch.setattr(news, "collect", fetch)
+    monkeypatch.setattr(news_day, "edition", fetch)
     await private(rig, "/news")
     page = await click(rig, "Выбрать новость")
     assert rows[0]["title"] in page.text and rows[-1]["title"] not in page.text

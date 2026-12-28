@@ -10,14 +10,15 @@ from .. import session_log, userctx
 from ..atomic import atomic_write_json
 from ..callbacks import remove_buttons
 from ..groups.state import token
-from ..services import news_format
+from ..services import news_day, news_format
 from ..services import war_news as news
 from .compose import Unavailable
 
 
 def page(names, rows, start):
     # В узком окне Telegram длинный заголовок на кнопке обрывается.
-    lines = ["Ленты прочитаны · " + ", ".join(names), "Выбери публикацию за последние 24 часа."]
+    day = news.timestamp(rows[0]["date"]).astimezone(news.MSK).strftime("%d.%m.%Y")
+    lines = ["Ленты прочитаны · " + ", ".join(names), f"Выбери публикацию за {day}."]
     choices = []
     size = 5
     for i, row in enumerate(rows[start:start + size], start + 1):
@@ -52,7 +53,7 @@ class NewsPages:
             try:
                 data = json.loads(self.path.read_text("utf-8"))
                 if (isinstance(data, dict) and data.get("bot") == self.ui.bot.id
-                        and data.get("owner") == self.ui.owner and isinstance(data["rows"], list)
+                        and data.get("owner") == self.ui.owner and isinstance(data["rows"], list) and data["rows"]
                         and isinstance(data["seen"], list) and isinstance(data["names"], list)
                         and isinstance(data["screens"], dict)
                         and all(mid.isdecimal() and int(mid) > 0 and isinstance(key, str)
@@ -65,6 +66,12 @@ class NewsPages:
             if self.data is None:
                 self.data = {}
         return self.data
+
+    def persist(self):
+        # Страницы переживают перезапуск, но не продлевают жизнь копиям всех статей.
+        headers = [{key: r[key] for key in ("id", "issue", "date", "title", "source") if key in r}
+                   for r in self.data["rows"]]
+        atomic_write_json(self.path, dict(self.data, rows=headers))
 
     def cancel(self):
         self.revision += 1
@@ -86,6 +93,9 @@ class NewsPages:
 
     async def show(self, start=0, *, names=None, rows=None):
         data = self.load()
+        if data and rows and data["rows"][0].get("issue") != rows[0]["issue"]:
+            await self.close()
+            data = self.data
         if not data:
             if not rows:
                 return
@@ -116,7 +126,7 @@ class NewsPages:
                 if replace and mid != replace:
                     data["screens"].pop(str(replace), None)
                 data["screens"][str(mid)] = [key, screen]
-                atomic_write_json(self.path, data)
+                self.persist()
         return mid
 
     def identify(self, query):
@@ -137,6 +147,8 @@ class NewsPages:
                 raise Unavailable("Не удалось найти исходную запись.")
             choices = self.variants(screen, war)
         else:
+            if data["rows"][0].get("issue") != news_day.issue_date().isoformat():
+                raise Unavailable("Уже вышла новая подборка. Открой /news заново.")
             _, choices = page(data["names"], data["rows"], screen)
         for index, (_, action, value) in enumerate(choices):
             if query.data == f"news:{key}:{index}":
@@ -144,7 +156,7 @@ class NewsPages:
                     return None
                 # Повтор того же update не является новым выбором новости.
                 data["seen"].append(query.id)
-                atomic_write_json(self.path, data)
+                self.persist()
                 if action == "pick":
                     value = data["rows"][value], data["names"]
                 return action, value

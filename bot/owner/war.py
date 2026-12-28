@@ -3,14 +3,15 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import datetime, timedelta, timezone
+
+from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 
 from .. import config, lisa_mode, ratelimit, request_runtime, session_log, userctx
 from ..atomic import atomic_write_json
 from ..callbacks import remove_stale
 from ..errors import LLMError
 from ..groups.state import token
-from ..services import dialogue_memory, dialogue_pause, news_format, waiting_messages
+from ..services import dialogue_memory, dialogue_pause, news_day, news_format, waiting_messages
 from ..services import war_news as news
 from ..services import war_voice as voice
 from ..validation import safe_user_text
@@ -341,6 +342,10 @@ class WarMenu:
 
     async def act(self, key, action, arg=None):
         self.check(key)
+        if action in {"page", "pick"}:
+            row = arg[1][0] if action == "page" else arg[0]
+            if row.get("issue") != news_day.issue_date().isoformat():
+                raise Unavailable("Уже вышла новая подборка. Выбери повод заново.")
         # Одна операция на экран. Ответ от предыдущей загрузки не оживляет старый выбор.
         await self.close_step()
         key = self.current = token()
@@ -428,7 +433,8 @@ class WarMenu:
 
     async def generate(self, key, action, arg):
         self.check(key)
-        if action == "list" and not self.target and self.pages.load():
+        if (action == "list" and not self.target and self.pages.load()
+                and self.pages.data["rows"][0].get("issue") == news_day.issue_date().isoformat()):
             return await self.pages.show()
         # Смена личной подборки не отменяет черновик и уже принятый
         # собственный материал с отдельным журналом восстановления.
@@ -447,16 +453,31 @@ class WarMenu:
                 raise
         except (news.Unreadable, LLMError) as exc:
             self.check(key)
+            if isinstance(exc, news_day.Unconfirmed):
+                return await self.post(str(exc),
+                                       ("Запись дошла", self.resolve, key, exc.row, exc.sid, True),
+                                       ("Не дошла", self.resolve, key, exc.row, exc.sid, False),
+                                       ("Другой повод", self.act, key, "menu"))
             notice = ("Не удалось получить ответ модели." if isinstance(exc, LLMError) else
                       "Не удалось прочитать достаточно сведений о событии. Запись не создана.")
             if isinstance(exc, voice.NoDetail):
                 notice = "Лиза не нашла среди прочитанных новостей повода для дневника. Запись не создана."
+            if isinstance(exc, news_day.Notice):
+                notice = str(exc)
             if self.revision is not None:
                 return await self.ui.post(notice)
             await self.post(notice, ("Другой повод", self.act, key, "menu"),
                             ("Отмена", self.act, key, "cancel"))
         finally:
             self.pages.jobs.discard(task)
+
+    async def resolve(self, key, row, sid, received):
+        self.check(key)
+        try:
+            news_day.resolve(self.ui.bot.id, row, sid, received)
+        except news_day.Notice as exc:
+            raise Unavailable(str(exc)) from exc
+        await self.act(key, "menu")
 
     async def finish_waiting(self, waiting):
         await waiting.stop()
@@ -467,29 +488,45 @@ class WarMenu:
         sid = f"war-{self.ui.bot.id}-{key}"
         self.check(key)
         wartime = lisa_mode.current()
+        bot_id = self.ui.bot.id
         if action in {"auto", "list"}:
-            names, rows = await news.collect()
+            names, rows = await news_day.edition(bot_id, automatic=action == "auto")
             if not rows or action == "list":
                 await self.finish_waiting(waiting)
             self.check(key)
             header = "Ленты прочитаны · " + (", ".join(names) or "нет доступных")
             if not rows:
-                return await self.post(header + "\nЗа последние сутки нет доступных новостей о войне.",
+                return await self.post(header + f"\nЗа {news_day.label(news_day.issue_date())} нет доступных новостей о войне.",
                                        ("Повторить", self.act, key, action),
                                        ("Другой повод", self.act, key, "menu"))
             if action == "list":
                 return await self.page(key, names, rows, 0)
-            materials = await news.candidates(rows)
-            war = {"kind": "auto", "feeds": names}
+            if self.target:
+                wartime = self.publisher.book.items[self.target[0]].wartime
+            book = self.publisher.book if self.publisher else None
+            with lisa_mode.using(wartime):
+                async with ratelimit.public(uid=self.ui.owner):
+                    self.check(key)
+                    row, mask = await news_day.reserve(bot_id, rows, book)
+            try:
+                war = dict(kind="auto", feeds=names, material=row, first_mask=mask,
+                           issue=news_day.label(news_day.issue_date()), wartime=wartime)
+                return await self.write_entry(key, sid, war, waiting)
+            finally:
+                news_day.release(bot_id, row)
         elif action == "input":
             materials = [await news.manual(*arg)]
             war = {"kind": "own"}
         elif action == "pick":
             row, names = arg
-            if self.target and news.timestamp(row["date"]) < datetime.now(timezone.utc) - timedelta(days=1):
-                raise news.Unreadable
+            news_day.check(row)
+            if "text" not in row:
+                article = news_day.load(bot_id, news_day.issue_date())["articles"].get(row["id"])
+                if not article:
+                    raise news.Unreadable
+                row = article
             materials = [await news.read(row)]
-            war = {"kind": "list", "feeds": names}
+            war = {"kind": "list", "feeds": names, "issue": news_day.label(news_day.issue_date())}
         elif action == "again":
             war = dict(arg)
         else:
@@ -497,11 +534,14 @@ class WarMenu:
         self.check(key)
         if action != "again":
             async with ratelimit.public(uid=self.ui.owner):
-                war["material"] = await voice.choose(materials, automatic=action == "auto")
+                war["material"] = await voice.choose(materials)
             self.check(key)
+            war["wartime"] = wartime
+        return await self.write_entry(key, sid, war, waiting)
+
+    async def write_entry(self, key, sid, war, waiting):
+        self.check(key)
         if not self.target:
-            if action != "again":
-                war["wartime"] = wartime
             with lisa_mode.using(war["wartime"]):
                 async with ratelimit.public(uid=self.ui.owner):
                     result = await voice.personal(war)
@@ -513,7 +553,16 @@ class WarMenu:
             await self.ui.post(details)
             self.check(key)
         news_format.prepare(war, result)
-        await self.show_entry(key, sid, war)
+        if not war.pop("first_mask", None):
+            return await self.show_entry(key, sid, war)
+        bot_id, row = self.ui.bot.id, war["material"]
+        news_day.delivery(bot_id, row, "sending", sid)
+        try:
+            mid = await self.show_entry(key, sid, war)
+        except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+            news_day.delivery(bot_id, row, "failed")
+            raise
+        news_day.delivery(bot_id, row, "sent" if mid else "failed")
 
     async def switch(self, key, sid, war, view, *, mid=None):
         self.check(key)
@@ -540,3 +589,4 @@ class WarMenu:
                                                                   "entities": entities, "wartime": war["wartime"]})
             if mid != replace and (service := office(self.ui.bot)):
                 safe(service.book.private, self.ui.owner, mid, "sent", command="/news", size=len(text))
+        return mid

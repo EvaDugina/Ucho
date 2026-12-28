@@ -15,7 +15,15 @@ from ..groups.delivery import member
 from ..groups.state import MOSCOW, day_start
 from ..groups.voice import group_edition
 from ..llm_schema import GROUP_SCHEMAS
-from ..services import apples, garden_time, garden_weather, news_format, waiting_messages, war_voice
+from ..services import (
+    apples,
+    garden_time,
+    garden_weather,
+    news_day,
+    news_format,
+    waiting_messages,
+    war_voice,
+)
 from .access import profile
 from .publications import LIMIT, eligible
 
@@ -309,6 +317,8 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer):
 
     require_access()
     edition = group_edition()
+    if item.mode == "war" and mask is None and not item.text and not item.edit:
+        mask = item.war.get("first_mask")
     if mask is not None and mask not in edition.moods:
         raise Unavailable("Эта маска больше недоступна. Выбери другую.")
     extra = war_voice.rules() if item.mode == "war" else ""
@@ -430,11 +440,15 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer):
         if reviewer and "history" in data and not await participates(runtime, group(runtime, item), reviewer):
             raise Unavailable("Участие изменилось. Повтори правку по карточке.")
         require_access()
+        first_news = mode == "war" and "first_mask" in item.war
         if mode == "war":
             news_format.prepare(item.war, result)
+            item.war.pop("first_mask", None)
             item.text, item.entities = news_format.render(item.war)
         else:
             item.entities = formatting.for_result(result, mode)
             item.text = result["text"]
         item.mask, item.edit = mask, ""
         book.save(item)
+        if first_news:
+            news_day.delivery(runtime.bot.id, item.war["material"], "sent")

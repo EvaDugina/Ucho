@@ -19,8 +19,8 @@ from bot.owner.access import Grant
 from bot.owner.ledger import office
 from bot.owner.router import make_router
 from bot.owner.ui import cleanup_panels
+from bot.services import news_day, war_voice
 from bot.services import war_news as news
-from bot.services import war_voice
 
 pytestmark = pytest.mark.asyncio
 rig = admin_rig
@@ -39,10 +39,13 @@ def removed(edits):
 
 
 @pytest.fixture
-def feeds(monkeypatch):
-    rows = [article(title=f"Событие №{i}") for i in range(1, 8)]
+def feeds(monkeypatch, rig):
+    rows = [article(title=f"Событие №{i}", url=f"https://example.org/news/{i}") for i in range(1, 8)]
+    doc = news_day.load(rig.bot.id, news_day.issue_date())
+    doc.update(articles={r["id"]: r for r in rows}, selected=[], used=[], sending={})
+    news_day.save(doc)
     collect = AsyncMock(return_value=(["АиФ"], rows))
-    monkeypatch.setattr(news, "collect", collect)
+    monkeypatch.setattr(news_day, "edition", collect)
     return collect
 
 
@@ -65,12 +68,12 @@ async def test_waiting_covers_fetch_and_ends_before_result(rig, feeds, model, mo
 
     rig.bot.send_message.side_effect = send
 
-    async def fetch(*args):
+    async def fetch(arg, **kwargs):
         entering.set()
         await release.wait()
-        if failure == ("article" if args else "feed"):
+        if failure == ("article" if isinstance(arg, dict) else "feed"):
             raise news.Unreadable
-        return args[0] if args else feeds.return_value
+        return arg if isinstance(arg, dict) else feeds.return_value
 
     feeds.side_effect = fetch
     monkeypatch.setattr(news, "read", fetch)

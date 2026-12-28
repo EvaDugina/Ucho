@@ -612,6 +612,10 @@ class Publisher(Review):
                 raise Unavailable("Доступ к переписке изменился. Черновик отменён.") from None
             finally:
                 self.book.generations.pop(item.id, None)
+                if item.war.get("first_mask") and not item.text and self.book.current(item):
+                    # Первая попытка не дала черновика. Повод снова свободен.
+                    item.war = {}
+                    self.book.save(item)
             if not self.book.current(item):
                 raise Unavailable("Черновик недоступен.")
             item.manual_mask = bool(action == "another" and arg)

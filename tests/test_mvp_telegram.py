@@ -213,9 +213,14 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
                                        "anchor": "реплика", "lead": "Повод."})
     monkeypatch.setattr(war_voice, "personal", personal)
     await private(r, "/news")
-    monkeypatch.setattr("bot.services.war_news.collect", AsyncMock(return_value=(["АСИ"], [{"text": "Новость"}])))
-    monkeypatch.setattr("bot.services.war_news.candidates", AsyncMock(return_value=[{"text": "Новость"}]))
-    monkeypatch.setattr(war_voice, "choose", AsyncMock(return_value={"text": "Новость"}))
+    from bot.services import news_day
+    rows = [dict(text="Новость", id=str(i), issue=news_day.issue_date().isoformat(),
+                 date="2026-12-28T10:00:00+03:00", title="Тема") for i in range(3)]
+    doc = news_day.load(r.bot.id, news_day.issue_date())
+    doc.update(names=["АСИ"], articles={r["id"]: r for r in rows}, selected=["0", "1", "2"],
+               ready=True, frozen=True, used=[], sending={})
+    news_day.save(doc)
+    monkeypatch.setattr(war_voice, "occasion", AsyncMock(side_effect=lambda choices: (choices[0], "plain")))
     await click(r, "Лиза выберет")
     personal.assert_awaited_once()
     personal.reset_mock()
@@ -228,7 +233,8 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
         counts.append(len(r.sent) - n)
     print("replay /waiting and /news", counts, "generations", generate.await_count, personal.await_count)
     assert counts == [1, 2] and generate.await_count == 1 and personal.await_count == 1
-    assert [msg.text for msg, _ in r.sent[-2:]] == ["Ленты прочитаны · АСИ", "Здесь.\nТестовая реплика"]
+    assert [msg.text for msg, _ in r.sent[-2:]] == [
+        f"Подборка за {news_day.label(news_day.issue_date())}\nЛенты прочитаны · АСИ", "Здесь.\nТестовая реплика"]
     await r.dp.feed_update(r.bot, dm(802, "/news"))
     assert personal.await_count == 2
 

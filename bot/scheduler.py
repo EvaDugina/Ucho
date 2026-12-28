@@ -19,12 +19,17 @@ from .config import (
 )
 from .diary import MOSCOW
 from .owner.ledger import office, safe
+from .services import news_day
 
 log = logging.getLogger(__name__)
 
 
 def start_scheduler(bot: Bot, *, groups=None) -> AsyncIOScheduler:
     scheduler = AsyncIOScheduler(timezone=MOSCOW)
+    # Общая задача для запуска, четырёхчасового сбора и утреннего отбора.
+    scheduler.add_job(news_day.run, CronTrigger(hour="0,4,6,8,12,16,20", timezone=MOSCOW),
+                      args=[bot.id], next_run_time=datetime.now(MOSCOW), id="news_day",
+                      coalesce=True, max_instances=1, misfire_grace_time=None)
     service = office(bot)
     if service:
         async def admin_tick():
