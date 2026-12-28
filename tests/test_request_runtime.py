@@ -178,6 +178,9 @@ def test_archive_contents():
 
 @pytest.mark.parametrize("mode", ["common", "reaction", "free", "weather", "poem"])
 def test_phrase_deck_has_no_repeats(as_user, mode, monkeypatch):
+    # Тот же ID встречается в сценариях с заданными вручную участниками.
+    # Для сравнения двух полных кругов начинаем с первой находки.
+    monkeypatch.setattr(waiting_messages, "_decks", {})
     monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.59999)
     catalog = waiting_messages.catalog()[mode]
     first = [waiting_messages.next_finding(1, as_user, mode) for _ in catalog]
@@ -187,6 +190,7 @@ def test_phrase_deck_has_no_repeats(as_user, mode, monkeypatch):
 
 
 def test_shared_finds_across_commands(as_user, monkeypatch):
+    monkeypatch.setattr(waiting_messages, "_decks", {})
     monkeypatch.setattr(waiting_messages.random, "random", lambda: 0.6)
     modes = itertools.cycle(["free", "weather", "reaction", "poem"])
     common = waiting_messages.catalog()["common"]

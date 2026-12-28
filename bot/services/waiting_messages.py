@@ -6,7 +6,7 @@ import json
 import logging
 import random
 import re
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
 from uuid import uuid4
@@ -151,13 +151,20 @@ async def typing(bot, uid):
 
 
 @asynccontextmanager
-async def while_writing(bot, uid, mode="common"):
+async def while_writing(bot, uid, mode="common", *, queue=None):
     """У /send, /news и /waiting собственные задачи, независимые от разговора."""
     waiting = WaitingMessage(request_runtime.Request(bot, uid, bot.id, uuid4().hex), mode)
+    # Встаём в очередь сразу, чтобы скорость отправки блока не меняла
+    # порядок ответов. Пока предыдущий ответ занят, свой блок уже виден.
+    started = asyncio.create_task(waiting.start()) if queue is not None else None
     try:
-        await waiting.start()
-        yield
+        async with queue if queue is not None else nullcontext():
+            await (started if started is not None else waiting.start())
+            yield waiting
     finally:
+        if started is not None and not started.done():
+            started.cancel()
+            await asyncio.gather(started, return_exceptions=True)
         await waiting.stop()
 
 

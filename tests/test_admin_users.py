@@ -6,7 +6,7 @@ import pytest
 from aiogram.types import User
 from test_admin_expansion import flush
 from test_admin_expansion import rig as admin_rig
-from test_delegates import EDITOR, buttons, dm, grant, last
+from test_delegates import EDITOR, buttons, dm, grant, last, update
 from test_groups import CHAT, OWNER, user
 from test_owner import click, mount, private
 
@@ -26,6 +26,45 @@ def person(uid=22, username="tester_22"):
 async def show(rig):
     await private(rig, "/admin")
     return await click(rig, "👤 Пользователи")
+
+
+async def test_filters_refresh_and_late_taps_on_one_message(rig):
+    rig.bot.edit_message_reply_markup = AsyncMock()
+    rig.book.private(22, 0, "start", sender=person())
+    home = await private(rig, "/admin")
+    assert (await click(rig, "🔄 Обновить")).message_id == home.message_id
+    page = await click(rig, "👤 Пользователи")
+    active = await click(rig, "Активные")
+    assert "ID 22" not in active.text
+    await click(rig, "Без /start", page)
+    assert rig.sent[-1][0] == active
+    rig.book.private(22, 2, "message", sender=person())
+    fresh = await click(rig, "🔄 Обновить")
+    assert "ID 22" in fresh.text
+    inactive = await click(rig, "Неактивные")
+    assert "ID 22" not in inactive.text
+    everyone = await click(rig, "Все")
+    assert "ID 22" in everyone.text
+    assert all(m.message_id == home.message_id for m in (page, active, fresh, inactive, everyone))
+    rig.bot.edit_message_reply_markup.assert_not_awaited()
+
+
+async def test_reports_check_access_on_every_tap(rig):
+    grant_admin = grant(rig, role="admin")
+    home = await dm(rig, "/admin")
+    report = await click(rig, "📊", home, EDITOR)
+    assert report.message_id == home.message_id
+    update(rig, grant_admin, remove=True)
+    page = await show(rig)
+    before = len(rig.sent)
+    rig.bot.edit_message_text.reset_mock()
+    await click(rig, "🔄 Обновить", report, EDITOR)
+    await click(rig, "📅 Период", report, EDITOR)
+    await click(rig, "Активные", page, 9)
+    await rig.text("/admin", uid=9, chat=9)
+    assert len(rig.sent) == before
+    rig.bot.edit_message_text.assert_not_awaited()
+    assert (await click(rig, "Активные", page)).message_id == page.message_id
 
 
 async def test_start_then_activity_one_notice_after_restart(rig, monkeypatch):
@@ -140,8 +179,10 @@ async def test_old_contacts_lookup_only_visible_page(rig):
     assert "Пользователи · 14" in page.text and "Из них активны · 13 из 13" in page.text
     assert "ID 20" in page.text and "Имя21 🍏 · ID 21" in page.text
     assert rig.bot.get_chat.await_count == 12 and "ID 32" not in page.text
-    assert "ID 32" in (await click(rig, "Ещё")).text
-    assert "ID 20" in (await click(rig, "← Назад")).text
+    second = await click(rig, "Ещё")
+    assert "ID 32" in second.text and second.message_id == page.message_id
+    first = await click(rig, "← Назад")
+    assert "ID 20" in first.text and first.message_id == page.message_id
     assert rig.bot.get_chat.await_count == 15
     other = await click(rig, "Без /start")
     assert "Имя33" in other.text and "Имя32" not in other.text

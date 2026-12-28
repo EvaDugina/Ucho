@@ -1,5 +1,6 @@
 """Контекст публикации от меню Telegram до фактического входа модели."""
 import json
+from unittest.mock import AsyncMock
 
 import pytest
 from test_groups import CHAT, FIRST, OWNER, at, make_rig
@@ -10,6 +11,7 @@ from bot import config, llm, userctx
 from bot.groups import authors, voice
 from bot.groups.store import Store
 from bot.owner import compose, preferences
+from bot.repositories import request_state
 from bot.services import apples, garden_weather
 
 pytestmark = pytest.mark.asyncio
@@ -165,6 +167,7 @@ async def test_day_changed_before_continue_offers_week_instead_of_empty_generati
 async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
     await rig.active()
     await rig.agree()
+    rig.bot.delete_message = AsyncMock()
     await rig.text("Что-то о поездах")
     await click(rig, "Отправить сообщение", await card(rig))
     first = await click(rig, "Стихотворение")
@@ -175,6 +178,7 @@ async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
     await click(rig, "Продолжить")
     await click(rig, "Без адресата")
     assert history() == ["Что-то о поездах"]
+    rig.bot.delete_message.assert_awaited_with(chat_id=OWNER, message_id=rig.findings[-1][0].message_id)
     garden_weather.current.assert_not_awaited()
     await click(rig, "Отмена")
     rig.start()
@@ -187,8 +191,29 @@ async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
     for mode in ("Дневник", "Задать вопрос"):
         assert sum(label.endswith("✅") for label in buttons(await menu(rig, mode))) == (7 if mode == "Дневник" else 6)
     with userctx.user_scope(OWNER):
-        assert not (userctx.user_root() / "_request.json").exists()
+        # Блок ожидания черновика оставляет пустой журнал без личного запроса.
+        record = request_state.bot_state(request_state.load_state(), rig.bot.id)
+        assert not record["latest"] and not record["seen"] and not record.get("waiting")
+        assert not record.get("sources") and not record.get("source_overrides")
         assert preferences.load(2, "poem") == preferences.defaults("poem")
+
+
+async def test_send_preserves_private_turn(rig, monkeypatch):
+    from test_mvp_telegram import attach
+
+    attach(rig, monkeypatch)
+    await rig.active()
+    rig.bot.delete_message = AsyncMock()
+    await private(rig, "Обычный разговор")
+    with userctx.user_scope(OWNER):
+        before = request_state.load_state()
+        assert request_state.bot_state(before, rig.bot.id)["latest"]["delivery"]["status"] == "sent"
+    await menu(rig, target="Во все")
+    await click(rig, "Продолжить")
+    assert len({m.message_id for m, _ in rig.findings}) == 2
+    rig.bot.delete_message.assert_awaited_with(chat_id=OWNER, message_id=rig.findings[-1][0].message_id)
+    with userctx.user_scope(OWNER):
+        assert request_state.load_state() == before
 
 
 async def test_lisa_alone_is_not_a_candidate_and_broadcast_keeps_hidden_switches(rig, monkeypatch):

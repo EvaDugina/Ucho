@@ -63,6 +63,11 @@ async def test_menu_and_scopes(rig):
     await click(rig, "11")
     custom = await click(rig, "11")
     assert "11.04.2026" in custom.text and "🌍 Все" in custom.text
+    refreshed = await click(rig, "🔄 Обновить")
+    assert refreshed.text == custom.text
+    assert home.message_id == everyone.message_id == custom.message_id == refreshed.message_id
+    assert (await click(rig, "📅 Период")).message_id == home.message_id
+    assert (await click(rig, "Назад")).message_id == home.message_id
     await click(rig, "💰 Экономика")
     assert "11.04.2026" in rig.sent[-1][0].text
     await click(rig, "⚙️ Тарифы")

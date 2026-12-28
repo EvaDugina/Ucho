@@ -46,7 +46,12 @@ class Dashboard:
             raise Unavailable("Доступ закрыт.")
         return g.time if name == "time" else name.removeprefix("alert:") not in g.muted
 
-    async def delegate_home(self):
+    def updates_panel(self, handler):
+        # На том же экране бывают переходы к тарифам и решениям. Только просмотр
+        # обновляет карточку, не закрывая её до получения новых данных.
+        return handler in (self.overview, self.users, self.screen, self.periods, self.dates)
+
+    async def delegate_home(self, replace):
         book = self.service.book
         grant = self.service.directory.get(self.ui.owner)
         if not grant:
@@ -67,17 +72,20 @@ class Dashboard:
             if any(grant.allows("mode", r.chat) for r in self.rooms()):
                 actions.append(("Режимы присутствия 🎛", self.list_rooms, True))
             actions.append((f"Требуют решения · {len(self.publisher.pending())}", self.queue))
-        await self.panel("\n\n".join(lines), *actions, ("🔄 Обновить", self.home))
+        await self.panel("\n\n".join(lines), *actions, ("🔄 Обновить", self.overview), replace=replace)
 
-    async def panel(self, text, *actions, widths=(2,)):
-        return await self.ui.post(text, *actions, formatted=True, widths=widths)
+    async def panel(self, text, *actions, widths=(2,), replace=None):
+        return await self.ui.post(text, *actions, formatted=True, widths=widths, replace=replace)
 
     async def home(self):
-        if not self.chief:
-            return await self.delegate_home()
         if self.team:
             await self.ui.close("team")
             self.team.screen = self.team.request = None
+        await self.overview()
+
+    async def overview(self, *, replace=None):
+        if not self.chief:
+            return await self.delegate_home(replace)
         if not self.service:
             return await self.panel(
                 "⚠️ Хранилище статистики недоступно. Отправки в беседы приостановлены.",
@@ -118,10 +126,11 @@ class Dashboard:
             *actions,
             ("⚙️ Система", self.system),
             ("Состояние бота 🩺", self.status),
-            ("🔄 Обновить", self.home),
+            ("🔄 Обновить", self.overview),
+            replace=replace,
         )
 
-    async def users(self, section="all", page=0, lookup=True):
+    async def users(self, section="all", page=0, *, lookup=True, replace=None):
         self.require_owner()
         book = self.service.book
         # Перечитываем действующие согласия. В кнопках нет ни имён, ни снимка списка.
@@ -136,7 +145,7 @@ class Dashboard:
         start = page * size
         visible = selected[start:start + size]
         if lookup and await contacts.fill_missing(self.ui.bot, book, {uid: users[uid].sources for uid in visible}):
-            return await self.users(section, page, lookup=False)
+            return await self.users(section, page, lookup=False, replace=replace)
         lines = [
             f"👤 Пользователи · {len(users)}",
             f"Нажали /start · {started}",
@@ -158,12 +167,16 @@ class Dashboard:
             actions.append(("← Назад", self.users, section, page - 1))
         if page + 1 < pages:
             actions.append(("Ещё →", self.users, section, page + 1))
-        await self.panel("\n".join(lines), *actions, ("В меню", self.home))
+        await self.panel("\n".join(lines), *actions, ("🔄 Обновить", self.users, section, page),
+                         ("В меню", self.home), replace=replace)
 
-    async def screen(self, section, period="today", scope=0, page=0):
-        book = self.service.book
+    def require_report(self, section, scope):
         if not self.can(section) or (scope != 0 and not self.can("own")):
             raise Unavailable("Отчёт недоступен.")
+
+    async def screen(self, section, period="today", scope=0, page=0, *, replace=None):
+        self.require_report(section, scope)
+        book = self.service.book
         grant = None if self.chief else self.service.directory.get(self.ui.owner)
         start, end = span(book.now(), period)
         start = max(book.start, start)
@@ -190,7 +203,7 @@ class Dashboard:
         ]
         actions += [
             ("📅 Период", self.periods, section, period, scope),
-            ("🔄 Обновить", self.screen, section, period, scope),
+            ("🔄 Обновить", self.screen, section, period, scope, page),
         ]
         actions += [
             (title, self.screen, key, period, scope)
@@ -208,18 +221,21 @@ class Dashboard:
                 actions.append(("← Назад", self.screen, section, period, scope, page - 1))
             if page + 1 < len(pages):
                 actions.append(("Ещё →", self.screen, section, period, scope, page + 1))
-        await self.panel(text, *actions, ("🏠 Главное меню", self.home), widths=(3, 2, 2, 1))
+        await self.panel(text, *actions, ("🏠 Главное меню", self.home), widths=(3, 2, 2, 1), replace=replace)
 
-    async def periods(self, section, period, scope):
+    async def periods(self, section, period, scope, *, replace=None):
+        self.require_report(section, scope)
         actions = [(title, self.screen, section, key, scope) for key, title in PERIODS.items()]
         await self.panel(
             "📅 Период · Москва",
             *actions,
             ("🗓 Свои даты", self.dates, section, period, scope),
             ("Назад", self.screen, section, period, scope),
+            replace=replace,
         )
 
-    async def dates(self, section, period, scope, month=None, first=None):
+    async def dates(self, section, period, scope, month=None, first=None, *, replace=None):
+        self.require_report(section, scope)
         today = local(self.service.book.now()).date()
         month = month or today.replace(day=1)
         args = section, period, scope
@@ -251,6 +267,7 @@ class Dashboard:
             ("Сбросить", self.dates, *args),
             ("Отмена", self.screen, *args),
             widths=(4, 7),
+            replace=replace,
         )
 
     async def finance(self):

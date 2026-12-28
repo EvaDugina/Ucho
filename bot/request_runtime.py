@@ -11,7 +11,14 @@ from weakref import WeakValueDictionary
 
 from . import lisa_lines, model_context
 from .repositories.request_state import RECENT_IDS as RECENT_IDS
-from .repositories.request_state import _seen, bot_state, interrupted_event, load_state, save_state
+from .repositories.request_state import (
+    _seen,
+    bot_state,
+    interrupted_event,
+    load_state,
+    replace_latest,
+    save_state,
+)
 
 log = logging.getLogger(__name__)
 FAILURE_MESSAGE = lisa_lines.FAILED
@@ -270,8 +277,8 @@ async def run(
             # Устойчивая замена записывается до отмены: kill здесь не воскресит старый raw.
             if prepare is None:
                 record["seen"].append(request_id)
-            record["latest"] = {"id": request_id, "status": "admitting" if prepare else "running",
-                                "raw_event_id": None}
+            replace_latest(record, {"id": request_id, "status": "admitting" if prepare else "running",
+                                    "raw_event_id": None})
             if input_session:
                 record["latest"]["session_id"] = retry_event["session_id"] if retry_event else input_session
             record.pop("context_editor", None)

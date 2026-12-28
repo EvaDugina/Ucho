@@ -1,6 +1,7 @@
 """Выбор повода /news в личке и в черновике /send. Не продолжает /ask."""
 from __future__ import annotations
 
+import asyncio
 import json
 from datetime import datetime, timedelta, timezone
 
@@ -151,7 +152,7 @@ class WarMenu:
         if action == "menu":
             return await self.start()
         if action == "cancel":
-            self.pages.revision += 1
+            self.pages.cancel()
             if not self.target and not self.material:
                 await self.close_step()
                 self.reset()
@@ -171,16 +172,8 @@ class WarMenu:
                                     role="user", kind="war", text="/news")
 
         async def work():
-            # Две новости дают два независимых ответа. Источник и реплика
-            # одной записи приходят подряд даже при быстрых нажатиях.
-            async with self.pages.lock:
-                if job.revision != self.pages.revision:
-                    return
-                try:
-                    await job.generate(key, action, arg)
-                except Unavailable:
-                    if job.revision == self.pages.revision:
-                        raise
+            if job.revision == self.pages.revision:
+                await job.generate(key, action, arg)
 
         await request_runtime.after_admission(work)
 
@@ -434,9 +427,24 @@ class WarMenu:
         await request_runtime.after_admission(guarded)
 
     async def generate(self, key, action, arg):
+        self.check(key)
+        if action == "list" and not self.target and self.pages.load():
+            return await self.pages.show()
+        # Смена личной подборки не отменяет черновик и уже принятый
+        # собственный материал с отдельным журналом восстановления.
+        task = asyncio.current_task()
+        revision = self.pages.revision
+        cancelable = not self.target and action != "input"
+        if cancelable:
+            self.pages.jobs.add(task)
+        queue = self.pages.lock if self.revision is not None else None
         try:
             with track(self.ui.bot, "/news", self.ui.version is None):
-                await self.prepare(key, action, arg)
+                async with waiting_messages.while_writing(self.ui.bot, self.ui.owner, queue=queue) as waiting:
+                    await self.prepare(key, action, arg, waiting)
+        except (asyncio.CancelledError, Unavailable):
+            if revision == self.pages.revision or not cancelable:
+                raise
         except (news.Unreadable, LLMError) as exc:
             self.check(key)
             notice = ("Не удалось получить ответ модели." if isinstance(exc, LLMError) else
@@ -447,15 +455,22 @@ class WarMenu:
                 return await self.ui.post(notice)
             await self.post(notice, ("Другой повод", self.act, key, "menu"),
                             ("Отмена", self.act, key, "cancel"))
+        finally:
+            self.pages.jobs.discard(task)
 
-    async def prepare(self, key, action, arg):
+    async def finish_waiting(self, waiting):
+        await waiting.stop()
+        # После начала доставки нужен ID ответа даже при смене подборки.
+        self.pages.jobs.discard(asyncio.current_task())
+
+    async def prepare(self, key, action, arg, waiting):
         sid = f"war-{self.ui.bot.id}-{key}"
         self.check(key)
         wartime = lisa_mode.current()
         if action in {"auto", "list"}:
-            if action == "list" and not self.target and self.pages.load():
-                return await self.pages.show()
             names, rows = await news.collect()
+            if not rows or action == "list":
+                await self.finish_waiting(waiting)
             self.check(key)
             header = "Ленты прочитаны · " + (", ".join(names) or "нет доступных")
             if not rows:
@@ -480,18 +495,17 @@ class WarMenu:
         else:
             raise Unavailable("Выбери режим /news.")
         self.check(key)
-        async with waiting_messages.while_writing(self.ui.bot, self.ui.owner):
+        if action != "again":
+            async with ratelimit.public(uid=self.ui.owner):
+                war["material"] = await voice.choose(materials, automatic=action == "auto")
             self.check(key)
+        if not self.target:
             if action != "again":
+                war["wartime"] = wartime
+            with lisa_mode.using(war["wartime"]):
                 async with ratelimit.public(uid=self.ui.owner):
-                    war["material"] = await voice.choose(materials, automatic=action == "auto")
-                self.check(key)
-            if not self.target:
-                if action != "again":
-                    war["wartime"] = wartime
-                with lisa_mode.using(war["wartime"]):
-                    async with ratelimit.public(uid=self.ui.owner):
-                        result = await voice.personal(war)
+                    result = await voice.personal(war)
+        await self.finish_waiting(waiting)
         self.check(key)
         if self.target:
             return await self.publisher.act(*self.target, "occasion", war)

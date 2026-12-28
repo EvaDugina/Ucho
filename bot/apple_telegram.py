@@ -378,7 +378,8 @@ async def react(message: Message):
 async def delivery_choice(callback: CallbackQuery):
     async with request_runtime.admission_lock(callback.bot.id, callback.from_user.id):
         if not private_delivery.accept_choice(callback.bot, callback):
-            return await acknowledge(callback, lisa_lines.STALE)
+            await acknowledge(callback, lisa_lines.STALE)
+            return await private_delivery.cleanup_stale(callback)
         await acknowledge(callback)
         await private_delivery.clarify(callback.bot)
 

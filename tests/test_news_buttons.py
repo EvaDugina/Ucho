@@ -51,9 +51,63 @@ async def select(rig):
     return await click(rig, "Выбрать новость")
 
 
+@pytest.mark.parametrize("failure", [None, "feed", "article"])
+async def test_waiting_covers_fetch_and_ends_before_result(rig, feeds, model, monkeypatch, failure):
+    entering, release = asyncio.Event(), asyncio.Event()
+    rig.bot.send_chat_action = AsyncMock()
+    rig.bot.delete_message = AsyncMock()
+    deleted_at_send = []
+
+    def send(chat_id, text, **kwargs):
+        if not kwargs.get("disable_notification"):
+            deleted_at_send.append(rig.bot.delete_message.await_count)
+        return rig.send(chat_id, text, **kwargs)
+
+    rig.bot.send_message.side_effect = send
+
+    async def fetch(*args):
+        entering.set()
+        await release.wait()
+        if failure == ("article" if args else "feed"):
+            raise news.Unreadable
+        return args[0] if args else feeds.return_value
+
+    feeds.side_effect = fetch
+    monkeypatch.setattr(news, "read", fetch)
+    await private(rig, "/news")
+    for count, label in enumerate(("Выбрать новость", "1 ·"), 1):
+        entering.clear()
+        release.clear()
+        pending = asyncio.create_task(click(rig, label))
+        try:
+            await asyncio.wait_for(entering.wait(), 5)
+            assert len(rig.findings) == count
+            block, options = rig.findings[-1]
+            assert [e.type for e in options["entities"]] == ["pre"]
+            assert rig.bot.send_chat_action.await_count >= count
+            rig.bot.send_chat_action.assert_awaited_with(chat_id=OWNER, action="typing")
+            assert rig.bot.delete_message.await_count == count - 1
+        finally:
+            release.set()
+            result = await pending
+        rig.bot.delete_message.assert_awaited_with(chat_id=OWNER, message_id=block.message_id)
+        assert deleted_at_send[-1] == count
+        if failure == "feed":
+            break
+    if failure:
+        model.assert_not_awaited()
+    else:
+        assert result.text == ANSWER and deleted_at_send[-2:] == [2, 2]
+        await click(rig, "С цитатой")
+        assert len(rig.findings) == 2
+        await click(rig, "Ещё вариант")
+        assert len(rig.findings) == 3 and deleted_at_send[-1] == 3
+
+
 async def test_all_open_pages_and_variants_survive_until_next_command(rig, edits, feeds, model):
     first = await select(rig)
     second = await click(rig, "Ещё →", first)
+    assert len(rig.findings) == 1
     assert "№1" in first.text and "№6" not in first.text and "№6" in second.text
     reply = await click(rig, "1 ·", first)
     another = await click(rig, "7 ·", second)
@@ -112,10 +166,18 @@ async def test_failure_then_retry_does_not_age_or_replace_the_choice(rig, edits,
     feeds.assert_awaited_once()
 
 
-@pytest.mark.parametrize("replace", [True, False])
+@pytest.mark.parametrize("replace", ["/news", "Отмена", None])
 async def test_clicks_during_writing(rig, edits, feeds, model, monkeypatch, replace):
     entered, release = asyncio.Event(), asyncio.Event()
     answers = []
+    queued = asyncio.Event()
+    rig.bot.delete_message = AsyncMock()
+
+    async def typing(*, chat_id, action):
+        if len(rig.findings) == 3 and chat_id == OWNER and action == "typing":
+            queued.set()
+
+    rig.bot.send_chat_action = AsyncMock(side_effect=typing)
 
     async def write(war):
         entered.set()
@@ -131,17 +193,28 @@ async def test_clicks_during_writing(rig, edits, feeds, model, monkeypatch, repl
         await asyncio.wait_for(entered.wait(), 5)
         with request_runtime.defer():
             await click(rig, "2 ·", first)
+        await asyncio.wait_for(queued.wait(), 5)
+        assert len(rig.findings) == 3 and rig.bot.delete_message.await_count == 1
         assert first.message_id not in removed(edits)
-        if replace:
+        if replace == "/news":
             await private(rig, "/news")
+        elif replace:
+            await click(rig, replace, first)
+        if replace:
+            await asyncio.wait_for(asyncio.gather(*list(request_runtime._background)), 5)
+            assert not answers
     finally:
         release.set()
         await asyncio.gather(*list(request_runtime._background))
+    assert {c.kwargs["message_id"] for c in rig.bot.delete_message.await_args_list} == {
+        m.message_id for m, _ in rig.findings
+    }
     with userctx.user_scope(OWNER):
         events = session_log.iter_events()
     replies = [e for e in events if e["role"] == "assistant"]
     if replace:
-        assert not replies and first.message_id in removed(edits)
+        assert not replies
+        assert (first.message_id in removed(edits)) == (replace == "/news")
     else:
         assert answers == ["Событие №1", "Событие №2"]
         assert len(replies) == 2 and len({e["session_id"] for e in replies}) == 2

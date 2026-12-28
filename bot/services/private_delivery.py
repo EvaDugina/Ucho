@@ -1,4 +1,4 @@
-"""Одна незавершённая доставка на личный запрос. Повтор разрешает получатель."""
+"""Текущая доставка и один открытый вопрос получателю, в том числе из прежней сессии."""
 from __future__ import annotations
 
 import asyncio
@@ -11,7 +11,7 @@ from aiogram.types import InlineKeyboardMarkup, Message
 
 from .. import formatting, model_context, session, session_log, userctx
 from .. import request_runtime as runtime
-from ..callbacks import remove_buttons
+from ..callbacks import remove_buttons, remove_stale
 from ..middleware import is_private_user_chat
 from ..owner.ledger import office
 from ..private_controls import _button
@@ -33,17 +33,27 @@ def _keyboard(token, continuation):
     ])
 
 
-def current(bot_id):
-    return journal.bot_state(journal.load_state(), bot_id)["latest"].get("delivery")
+def _slot(record, request_id):
+    if record["latest"].get("id") == request_id:
+        return record["latest"]
+    saved = record.get("open_delivery")
+    if saved and saved["id"] == request_id:
+        return saved
+
+
+def current(bot_id, request_id=None):
+    record = journal.bot_state(journal.load_state(), bot_id)
+    slot = record["latest"] if request_id is None else _slot(record, request_id)
+    return slot.get("delivery") if slot else None
 
 
 def save(letter):
     state = journal.load_state()
     record = journal.bot_state(state, letter["bot"])
-    latest = record["latest"]
-    if latest.get("id") != letter["request"] or userctx.current_uid() != letter["uid"]:
+    slot = _slot(record, letter["request"])
+    if slot is None or userctx.current_uid() != letter["uid"]:
         return False
-    latest["delivery"] = letter
+    slot["delivery"] = letter
     if letter.get("prompt"):
         record["delivery_prompt"] = letter["prompt"]
     journal.save_state(state)
@@ -80,7 +90,7 @@ def confirm(letter, mid):
     except OSError:
         # replace мог пройти до ошибки fsync каталога. Повторяем только запись
         # журнала и только для той же попытки, никогда не вызываем sendMessage.
-        disk = current(letter["bot"])
+        disk = current(letter["bot"], letter["request"])
         if not disk or disk["request"] != letter["request"] or disk["session"] != letter["session"]:
             raise
         stored = disk == letter or (disk["ids"] == letter["ids"][:-1] and save(letter))
@@ -200,9 +210,10 @@ async def _schedule_question(bot, letter):
         with userctx.user_scope(uid):
             if dialogue_pause.paused(bot.id, uid):
                 return
-            saved = current(bot.id)
-            if saved and saved["request"] == key and saved.get("question_retry_at") == due:
-                await clarify(bot)
+            async with runtime.admission_lock(bot.id, uid):
+                saved = current(bot.id, key)
+                if saved and saved.get("question_retry_at") == due:
+                    await clarify(bot)
 
     with runtime.defer():
         await runtime.after_admission(retry)
@@ -220,15 +231,42 @@ async def clarify(bot):
     latest = record["latest"]
     reconcile(bot.id, latest)
     letter = latest.get("delivery")
+    if saved := record.get("open_delivery"):
+        previous = saved["delivery"]
+        reconcile(bot.id, saved)
+        if letter and letter["status"] != "sent":
+            # Новая спорная отправка закрывает предыдущий выбор до обращения
+            # к Telegram. Отказ правки не даёт права повторить старое письмо.
+            _forget(bot.id, saved["id"])
+            if previous.get("prompt_token"):
+                await remove_buttons(bot, previous["uid"], previous["prompt"])
+        else:
+            await _clarify(bot, record, previous, archived=True)
+            if previous["status"] in ("sent", "declined", "confirmed_by_user"):
+                _forget(bot.id, saved["id"])
+            return
     if not letter:
         return
+    await _clarify(bot, record, letter)
+
+
+def _forget(bot_id, request_id):
+    state = journal.load_state()
+    record = journal.bot_state(state, bot_id)
+    if record.get("open_delivery", {}).get("id") == request_id:
+        del record["open_delivery"]
+        journal.save_state(state)
+
+
+async def _clarify(bot, record, letter, *, archived=False):
+    shown = bool(letter.get("prompt_token"))
     if letter.get("prompt_token") and letter["status"] != "unknown":
         # Решение уже на диске. Сбой правки в Telegram не вернёт право на повтор.
         del letter["prompt_token"]
         if not save(letter):
             return
         await remove_buttons(bot, letter["uid"], letter["prompt"])
-    if _superseded(record, letter):
+    if not (shown or archived) and _superseded(record, letter):
         return
     if letter["status"] == "resend_requested":
         await fulfill(bot, letter)
@@ -263,13 +301,31 @@ async def clarify(bot):
         log.warning("delivery clarification unavailable uid=%s", uid)
         return
     letter.update(prompt=sent.message_id, prompt_token=token)
-    save(letter)
+    if not save(letter):
+        await remove_buttons(bot, uid, sent.message_id)
+        return
     if service := office(bot):
         service.ui.store.remember_service(uid, sent.message_id)
 
 
 def is_choice(query):
     return (query.data or "").startswith("delivery:")
+
+
+async def cleanup_stale(query):
+    # После обновления бота в чате могут остаться вопросы, которых уже
+    # нет в журнале. Ошибка ключа на текущем вопросе не закрывает его.
+    parent = query.message
+    uid = query.from_user.id
+    if (not isinstance(parent, Message) or parent.text not in (ASK, MORE)
+            or not is_private_user_chat(query, uid) or userctx.root_for(uid).is_symlink()
+            or dialogue_pause.paused(query.bot.id, uid)):
+        return
+    with userctx.user_scope(uid):
+        record = journal.bot_state(journal.load_state(), query.bot.id)
+        letter = record.get("open_delivery", record["latest"]).get("delivery", {})
+        if letter.get("prompt") != parent.message_id:
+            await remove_stale(query)
 
 
 def accept_choice(bot, query):
@@ -284,10 +340,10 @@ def accept_choice(bot, query):
     with userctx.user_scope(uid):
         state = journal.load_state()
         record = journal.bot_state(state, bot.id)
-        letter = record["latest"].get("delivery")
+        letter = record.get("open_delivery", record["latest"]).get("delivery")
         key = f"callback:{query.id}"
         if (not letter or letter["status"] != "unknown" or letter.get("prompt_token") != fields[2]
-                or letter.get("prompt") != parent.message_id or _superseded(record, letter)
+                or letter.get("prompt") != parent.message_id
                 or journal._seen(record, bot.id, key) or not permitted(bot, letter)):
             return False
         letter["status"] = DECISIONS[fields[1]]
@@ -380,4 +436,6 @@ async def resend(bot, letter):
             # при повторном отказе хранилища журнала запросов.
             _record_prefix(letter)
             raise
-    reconcile(bot.id, journal.bot_state(journal.load_state(), bot.id)["latest"])
+    record = journal.bot_state(journal.load_state(), bot.id)
+    if slot := _slot(record, letter["request"]):
+        reconcile(bot.id, slot)

@@ -65,7 +65,7 @@ def make_router(bot, runtime):
             sessions[uid] = grant.version, Admin(panel, runtime, writer, shared=admin.service)
         return sessions[uid][1]
 
-    async def run(actor, function, *args, failure="Действие не завершено. Проверь «Требуют решения» в /admin."):
+    async def run(actor, function, *args, failure="Действие не завершено. Проверь «Требуют решения» в /admin.", **kwargs):
         panel = actor.ui
         with userctx.user_scope(panel.owner):
             if userctx.user_root().is_symlink():
@@ -74,7 +74,7 @@ def make_router(bot, runtime):
                 if not userctx.user_root().exists():
                     vault.ensure_layout()
                 if panel.valid():
-                    await function(*args)
+                    await function(*args, **kwargs)
             except Unavailable as exc:
                 await panel.post(str(exc), ("Требуют решения", actor.queue) if runtime else ("Назад", actor.home))
             except LLMError as exc:
@@ -214,7 +214,8 @@ def make_router(bot, runtime):
                 if private(query):
                     await remove_stale(query)
             return
-        action = actor.ui.consume(query)
+        mid = query.message.message_id
+        action = actor.ui.action(query)
         if not action:
             await acknowledge(query, "Кнопка устарела. Открой /admin.")
             if query.message.message_id not in actor.ui.screens:
@@ -224,9 +225,19 @@ def make_router(bot, runtime):
             # При повреждении владельцу нужен доступ к сверке. Префикс own:
             # сам по себе не даёт разрешения на генерацию или публикацию.
             if not actor.chief or action[1] not in (actor.review_dialogue, actor.queue, actor.home):
+                actor.ui.forget(mid)
                 await acknowledge(query, "Диалог приостановлен. Открой /admin.")
                 await remove_buttons(bot, actor.ui.owner, query.message.message_id)
                 return
+        if actor.updates_panel(action[1]):
+            actor.ui.updating.add(mid)
+            try:
+                await acknowledge(query)
+                await run(actor, action[1], *action[2:], replace=mid)
+            finally:
+                actor.ui.updating.discard(mid)
+            return
+        actor.ui.forget(mid)
         await acknowledge(query)
         await remove_buttons(bot, actor.ui.owner, query.message.message_id)
         await run(actor, action[1], *action[2:])

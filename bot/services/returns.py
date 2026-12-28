@@ -473,7 +473,7 @@ async def schedule(bot, uid, batch, series, resume):
             req.failed = False
             state = journal.load_state()
             record = journal.bot_state(state, bot.id)
-            record["latest"] = {"id": req.id, "status": "running"}
+            journal.replace_latest(record, {"id": req.id, "status": "running"})
             record["seen"].append(req.id)
             journal.save_state(state)
             req.prepared = await prepare()

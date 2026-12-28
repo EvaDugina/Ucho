@@ -230,7 +230,8 @@ def validate_active(state, bot_id, *, request_id=""):
     sessions.update(key.rsplit(":", 1)[0] for key in references)
     if latest.get("session_id"):
         sessions.add(latest["session_id"])
-    if letter := latest.get("delivery"):
+    letters = [slot["delivery"] for slot in (latest, record.get("open_delivery", {})) if "delivery" in slot]
+    for letter in letters:
         sessions.add(letter["session"])
         for batch in batches:
             if batch["sid"] == letter["session"] and (
@@ -250,9 +251,10 @@ def validate_active(state, bot_id, *, request_id=""):
         events = {e["event_id"]: e for e in rows}
         if len(events) != len(rows) or len(set(references)) != len(references):
             raise ValueError("duplicate event in active dialogue")
-        if letter:
+        if letters:
             from .private_delivery import confirmed_prefix
-            confirmed_prefix(letter, rows)
+            for letter in letters:
+                confirmed_prefix(letter, rows)
         # Между append и seen последняя строка ещё не перечислена в messages.
         # Пустой хвост допустим при остановке до записи. Любая существующая
         # строка должна принадлежать именно ожидаемому сообщению.
@@ -324,7 +326,10 @@ async def reopen(bot, uid, *, expected=None):
         session.activate(current)
         if uid == config.OWNER_TELEGRAM_ID:
             migrate_queued()
-        private_delivery.reconcile(bot.id, journal.bot_state(state, bot.id)["latest"])
+        record = journal.bot_state(state, bot.id)
+        private_delivery.reconcile(bot.id, record["latest"])
+        if saved := record.get("open_delivery"):
+            private_delivery.reconcile(bot.id, saved)
         # При повторном открытии после сбоя collect сверит seen каждого входа.
         for file in sorted(path.glob("input-*.json"), key=lambda f: int(f.stem.split("-")[1])):
             if file.is_symlink():

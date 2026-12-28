@@ -50,6 +50,14 @@ def load_state() -> dict:
             validate_entry(latest, bot_id)
         if "delivery" in latest:
             validate_delivery(latest, bot_id)
+        if "open_delivery" in record:
+            saved = record["open_delivery"]
+            if (not isinstance(saved, dict) or "delivery" not in saved
+                    or saved.get("id") == latest.get("id")):
+                raise ValueError("invalid open delivery")
+            validate_delivery(saved, bot_id)
+            if saved["delivery"].get("prompt_token") and saved["delivery"]["prompt"] != record.get("delivery_prompt"):
+                raise ValueError("invalid open delivery prompt")
         for batch in ([record["backlog"]] if "backlog" in record else []) + record.get("returns", []):
             if (not isinstance(batch, dict)
                     or not isinstance(batch.get("sid"), str) or not batch["sid"].isalnum()
@@ -131,6 +139,19 @@ def validate_delivery(latest, bot_id):
 
 def bot_state(state: dict, bot_id: int) -> dict:
     return state["bots"].setdefault(str(bot_id), {"seen": [], "latest": {}, "waiting": None})
+
+
+def replace_latest(record, latest):
+    # Переносим только уже показанный вопрос и незавершённую досылку.
+    # Обрыв до отправки вопроса не должен порождать его поверх новой беседы.
+    letter = record["latest"].get("delivery")
+    if letter and letter["request"] != latest["id"] and (
+        letter.get("prompt_token") or letter.get("prompt") and letter["status"] in (
+            "resend_requested", "resending", "resend_unknown"
+        )
+    ):
+        record["open_delivery"] = {"id": letter["request"], "delivery": letter}
+    record["latest"] = latest
 
 
 def waiting_entries(record: dict, uid: int) -> list[dict]:

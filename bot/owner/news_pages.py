@@ -36,6 +36,7 @@ class NewsPages:
     def __init__(self, ui):
         self.ui = ui
         self.lock = asyncio.Lock()
+        self.jobs = set()
         self.data = None
         self.revision = 0
 
@@ -65,9 +66,17 @@ class NewsPages:
                 self.data = {}
         return self.data
 
+    def cancel(self):
+        self.revision += 1
+        # У ожидающих выбора тоже есть временные сообщения. Не оставляем
+        # их до завершения сетевого запроса по первой статье.
+        for task in self.jobs:
+            task.cancel()
+        self.jobs.clear()
+
     async def close(self):
         old = self.load()
-        self.revision += 1
+        self.cancel()
         if old:
             # Сначала закрываем выбор, даже если Telegram не даст убрать разметку.
             atomic_write_json(self.path, {})

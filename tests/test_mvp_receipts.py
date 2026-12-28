@@ -188,9 +188,104 @@ async def test_decision_priority(tg, monkeypatch, stub_completion, slot, decisio
     repeat = outgoing.count(REACTION["text"])
     ask = outgoing.count(delivery.ASK)
     new = outgoing.count("Новый ответ")
-    assert repeat == int(slot == "alone" and decision == "resend")
+    # Явное решение по уже показанной кнопке не теряется из-за новой реплики.
+    assert repeat == int(decision == "resend")
     assert new == int(slot != "alone")
     assert ask == int(slot == "alone" and decision == "что")
+
+
+@pytest.mark.parametrize("decision", ["resend", "decline", "received"])
+@pytest.mark.parametrize("restart", [False, True])
+async def test_delivery_after_another_conversation(tg, stub_completion, monkeypatch, decision, restart):
+    monkeypatch.setattr(users, "is_allowed", lambda uid: False)
+    prompt = await uncertain(tg, stub_completion)
+    tap = delivery_tap(tg, 2300, decision)
+    late = delivery_tap(tg, 2301)
+    stub_completion(AsyncMock(return_value={"items": []}))
+    write = AsyncMock(return_value={"mask": "plain", "text": "Следующее письмо"})
+    monkeypatch.setattr(apples, "generate", write)
+    await tg.feed("Второй вопрос")
+    await tg.feed("Третий вопрос")
+    before = rawstate(tg)["latest"]
+    assert before["delivery"]["status"] == "sent"
+    assert call_info(tg)[-2:] == ["Следующее письмо"] * 2
+    edits = AsyncMock()
+    monkeypatch.setattr(tg.bot, "edit_message_reply_markup", edits)
+    if restart:
+        await rr.shutdown()
+        await backlog(tg, [])
+        await backlog(tg, [tap, late])
+    else:
+        await dispatcher(tg)._process_update(tg.bot, tap)
+        await dispatcher(tg)._process_update(tg.bot, late)
+    await backlog(tg, [tap])
+    assert rawstate(tg)["latest"] == before
+    assert not rawstate(tg).get("open_delivery")
+    assert not pause.paused(tg.bot.id, tg.uid)
+    assert call_info(tg).count(REACTION["text"]) == int(decision == "resend")
+    assert write.await_count == 2
+    assert edits.await_args_list[0].kwargs == dict(chat_id=tg.uid, message_id=prompt["message_id"], reply_markup=None)
+    rows = [r for r in session_log.iter_events() if r["text"] == REACTION["text"]]
+    assert len(rows) == int(decision == "resend")
+    if rows:
+        assert rows[0]["session_id"] != before["delivery"]["session"]
+
+
+async def test_next_uncertain_letter_replaces_only_old_keyboard(tg, stub_completion, monkeypatch):
+    first = await uncertain(tg, stub_completion)
+    old = delivery_tap(tg, 2400)
+    stub_completion(AsyncMock(return_value={"items": []}))
+    monkeypatch.setattr(apples, "generate", AsyncMock(return_value={"text": "Новое", "mask": "plain"}))
+
+    async def timeout(bot, method, **kw):
+        if isinstance(method, SendMessage) and method.text == "Новое":
+            raise TimeoutError
+        return await tg.transport(bot, method, **kw)
+
+    tg.bot.session.side_effect = timeout
+    await tg.feed("Второй вопрос")
+    tg.bot.session.side_effect = tg.transport
+    active = delivery_tap(tg, 2401)
+    mid = active.callback_query.message.message_id
+    assert first["message_id"] != mid
+    assert not rawstate(tg).get("open_delivery")
+    assert any(isinstance(c.args[1], EditMessageReplyMarkup) and c.args[1].message_id == first["message_id"]
+               for c in tg.bot.session.await_args_list)
+    tg.bot.session.reset_mock()
+    await dispatcher(tg)._process_update(tg.bot, old)
+    assert [c.args[1].message_id for c in tg.bot.session.await_args_list
+            if isinstance(c.args[1], EditMessageReplyMarkup)] == [first["message_id"]]
+    await dispatcher(tg)._process_update(tg.bot, active)
+    assert call_info(tg) == [delivery.ASK, delivery.ASK, "Новое"]
+
+
+async def test_delayed_continuation_keeps_latest_buttons(tg, stub_completion, monkeypatch):
+    from bot.services.session_messages import split_for_telegram
+
+    text = "Начало " * 620 + "Последняя часть"
+    first, last = split_for_telegram(text, as_html=True)
+    stub_completion(AsyncMock(return_value={"items": []}))
+    result = {"text": "Следующий ответ", "mask": "plain"}
+    monkeypatch.setattr(apples, "generate", AsyncMock(side_effect=[dict(result, text=text), result, result]))
+
+    async def lose_last(bot, method, **kw):
+        if isinstance(method, SendMessage) and method.text == last:
+            raise TimeoutError
+        return await tg.transport(bot, method, **kw)
+
+    tg.bot.session.side_effect = lose_last
+    await tg.feed("Длинное письмо")
+    tg.bot.session.side_effect = tg.transport
+    assert call_info(tg) == [first, delivery.MORE]
+    tap = delivery_tap(tg, 2450)
+    await tg.feed("Другая тема")
+    latest_mid = 1000 + len(tg.calls)
+    assert delivery.accept_choice(tg.bot, tap.callback_query)
+    await rr.shutdown()
+    await backlog(tg, [tap])
+    assert call_info(tg) == [first, delivery.MORE, result["text"], last]
+    await tg.feed(apples.ANOTHER, tap=latest_mid)
+    assert call_info(tg)[-1] == result["text"]
 
 
 @pytest.mark.parametrize("styled", [False, True])

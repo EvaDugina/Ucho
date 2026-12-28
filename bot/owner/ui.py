@@ -66,6 +66,7 @@ class Panels:
         self.bot = bot
         self.store = store
         self.screens = OrderedDict()
+        self.updating = set()
         self.owner = uid or config.OWNER_TELEGRAM_ID
         self.version = None
 
@@ -120,6 +121,11 @@ class Panels:
                 self.store.remember_service(self.owner, sent.message_id)
         if actions:
             await self._remember(key, sent.message_id, actions, scope)
+        if replace in self.screens:
+            # Telegram отклонил правку. Закрываем прежнее меню только после
+            # успешной отправки замены, иначе человек не сможет повторить выбор.
+            self.forget(replace)
+            await remove_buttons(self.bot, self.owner, replace)
         return sent.message_id
 
     def _save_ids(self):
@@ -153,17 +159,19 @@ class Panels:
         if mids:
             self._save_ids()
 
-    def consume(self, query):
+    def forget(self, mid):
+        self.screens.pop(mid, None)
+        self._save_ids()
+
+    def action(self, query):
         fields = query.data.split(":")
         if len(fields) != 3 or not fields[2].isascii() or not fields[2].isdecimal() or len(fields[2]) > 3:
             return None
         _, key, number = fields
         mid = query.message.message_id
         expected, actions, _ = self.screens.get(mid, (None, (), None))
-        if key != expected or int(number) >= len(actions):
+        if mid in self.updating or key != expected or int(number) >= len(actions):
             return None
-        del self.screens[mid]
-        self._save_ids()
         return actions[int(number)]
 
     async def listing(self, title, entries, page=0, footer=(), parent=None):
