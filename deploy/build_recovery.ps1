@@ -12,11 +12,14 @@ foreach ($sha in $old,$base) {
         docker build --build-arg "UCHO_VERSION=$sha" --build-arg "PYTHON_BASE_IMAGE=$PythonImage" -t "ucho-base:$sha" -
 }
 git archive --format=tar $tree -- deploy/Reserve.Dockerfile bot/main.py bot/owner/dashboard.py bot/owner/service.py `
+    bot/llm_schema.py bot/owner/flow.py bot/services/news_format.py prompts/apples/war.md prompts/apples/war-examples.md `
+    tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py tests/smoke/test_war_news.py `
     bot/repositories/request_state.py bot/services/private_delivery.py deploy/check_rollback.py deploy/check_storage.py `
     tests/test_rollback_guard.py tests/test_reserve.py |
     docker build -f deploy/Reserve.Dockerfile --build-arg "BASE=ucho-base:$base" --build-arg "SAFE_TREE=$tree" -t "ucho-reserve:$tree" -
 $reader = docker image inspect --format '{{.Id}}' "ucho-reserve:$tree"
 docker run --rm --network none --read-only --tmpfs /tmp:rw,size=256m,mode=1777 $reader `
     pytest -p no:cacheprovider --tb=short tests/smoke tests/test_reserve.py tests/test_rollback_guard.py tests/test_mvp_receipts.py `
-    tests/test_admin_expansion.py tests/test_lisa_thought.py tests/test_mvp_revocation.py tests/test_owner.py tests/test_delegates.py
+    tests/test_admin_expansion.py tests/test_lisa_thought.py tests/test_mvp_revocation.py tests/test_owner.py tests/test_delegates.py `
+    tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py
 Write-Output "RESERVE VERIFIED $tree $reader"

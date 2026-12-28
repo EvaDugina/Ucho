@@ -74,6 +74,15 @@ def test_new_screen_or_sealed_draft_requires_reserve(tmp_path, file):
     check(tmp_path, previous_version="3")
 
 
+def test_closed_news_page_still_has_a_link_in_raw(tmp_path):
+    path = tmp_path / "users/1/00_raw/sessions/news.jsonl"
+    path.parent.mkdir(parents=True)
+    war = dict(line="Пишу на ощупь.", lead="В городе нет света.", anchor="нет света", view="link")
+    path.write_text(json.dumps(dict(kind="war", metadata={"war": war})) + "\n")
+    assert select(tmp_path, previous_version="2") == "reserve"
+    assert select(tmp_path, previous_version="3") == "previous"
+
+
 @pytest.mark.parametrize("field", ["waiting", "context_editor", "source_overrides"])
 def test_command_compatibility(tmp_path, monkeypatch, field):
     from bot import userctx

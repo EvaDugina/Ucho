@@ -137,8 +137,19 @@ def check_quiet(root, *, rollback=False):
         if name.endswith(".jsonl") and "00_raw" in path.parts:
             with path.open(encoding="utf-8") as f:
                 for line in f:
-                    if line.strip() and not isinstance(json.loads(line), dict):
+                    if not line.strip():
+                        continue
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
                         raise ValueError("broken raw")
+                    # После закрытия экрана /news запись по-прежнему можно
+                    # процитировать в /send. У 0.3.0 нет её трёх представлений.
+                    if event.get("kind") == "war":
+                        war = event.get("metadata", {}).get("war", {})
+                        if not isinstance(war, dict):
+                            raise ValueError("invalid news entry")
+                        if "line" in war:
+                            legacy = False
     return legacy
 
 

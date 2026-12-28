@@ -145,7 +145,15 @@ async def test_transition(tg, stub_completion, monkeypatch, tmp_path):
             stub_completion(AsyncMock(side_effect=[CHOSEN, REACTION]))
             await tg.feed("После переключения")
         elif case == "thought":
+            from bot.services import news_format
+
             await write_thought(tg, stub_completion)
+            sid = request_state.load_state()["bots"]["1"]["latest"]["entry"]["session_id"]
+            war = dict(material={"url": "https://example.org/story"}, view="link", wartime=False)
+            news_format.prepare(war, "Пишу на ощупь.", lead="В городе нет света.", anchor="нет света")
+            text, entities = news_format.render(war)
+            session_log.append_required(session_id=sid, role="assistant", kind="war", text=text, message_id=9555,
+                                        metadata={"mode": "war", "war": war, "entities": entities, "wartime": False})
         elif case == "letter":
             from test_admin_expansion import flush
 
@@ -173,7 +181,7 @@ async def test_transition(tg, stub_completion, monkeypatch, tmp_path):
     elif case == "thought":
         from test_lisa_thought import THOUGHT
 
-        from bot.services import dialogue_memory
+        from bot.services import dialogue_memory, news_format
 
         bot = group_bot(tmp_path, monkeypatch, 1)
         await bot.service.enter_reserve("test-incident")
@@ -182,6 +190,10 @@ async def test_transition(tg, stub_completion, monkeypatch, tmp_path):
         assert any(e["text"] == THOUGHT["text"] for e in session_log.iter_events())
         mid = record["latest"]["delivery"]["ids"][0]
         assert dialogue_memory.reply_for(tg.bot.id, mid) == {"role": "assistant", "text": THOUGHT["text"]}
+        news, = (e for e in session_log.iter_events() if e["kind"] == "war")
+        rendered, marks = news_format.render(news["metadata"]["war"])
+        assert news["text"] == rendered == "В городе нет света. Пишу на ощупь."
+        assert marks == news["metadata"]["entities"] and len(marks) == 1
     elif stage in {"hold", "release"}:
         await reserve_step(tg, stage, tmp_path, monkeypatch)
     else:
