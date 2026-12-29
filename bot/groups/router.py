@@ -281,7 +281,7 @@ async def incoming(runtime, message, update_id=0):
             runtime.store.grant(room, uid, update_id)
         if valid_text and str(uid) in room.grants:
             parent = message.reply_to_message
-            thread = (message.message_thread_id or 0) if message.is_topic_message else 0
+            thread = consent.topic(message)
             if direct:
                 runtime.store.bind_reply(room, parent, thread)
             row = runtime.store.append(

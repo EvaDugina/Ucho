@@ -2,6 +2,7 @@ import asyncio
 import logging
 import socket
 import sys
+from contextlib import AsyncExitStack
 
 from aiogram import Bot
 
@@ -128,7 +129,12 @@ async def run_bot(bot: Bot, *, reserve=False) -> None:
     scheduler = start_scheduler(bot, groups=groups)
     log.info("bot starting polling…")
     try:
-        await dp.start_polling(bot, close_bot_session=False, handle_as_tasks=False)
+        async with AsyncExitStack() as stack:
+            if groups and not reserve:
+                from .groups.reoffer import local_requests
+
+                await stack.enter_async_context(local_requests(groups))
+            await dp.start_polling(bot, close_bot_session=False, handle_as_tasks=False)
     finally:
         if office(bot):
             await office(bot).close()

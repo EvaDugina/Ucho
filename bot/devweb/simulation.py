@@ -23,7 +23,7 @@ from ..groups.state import MOSCOW, QUIET, sunday
 from ..groups.store import Store
 from ..owner import compose
 from ..services import apples
-from ..telegram_extras import DeleteNotice, EditNotice, SendPrivateNotice
+from ..telegram_extras import DeleteNotice, SendPrivateNotice
 from .chat import LocalTransport, now_ms
 from .generation import Experiment
 
@@ -84,9 +84,9 @@ class GroupTransport(LocalTransport):
         if isinstance(method, SendPrivateNotice):
             if method.ephemeral_message_parameters["receiver_user_id"] not in PEOPLE:
                 raise ValueError("Неизвестный участник")
-            msg = sim.message(sim.cid, BOT, 0, ephemeral_message_id=sim.chat.allocate(), text=method.text)
+            msg = sim.message(sim.cid, BOT, 0, ephemeral_message_id=sim.chat.allocate(), caption=method.caption)
             return Message.model_validate(msg).as_(bot)
-        if isinstance(method, (EditNotice, DeleteNotice)):
+        if isinstance(method, DeleteNotice):
             return True
         if name == "answerCallbackQuery":
             return True
@@ -244,17 +244,16 @@ class Simulation(Runtime):
 
     async def press(self, action, uid):
         room = self.room
-        if action in {"grant", "later", "info", "back"} and (item := self.notice(uid)):
-            choice = {"grant": "yes", "later": "no"}.get(action, action)
+        if action in {"grant", "later"} and (item := self.notice(uid)):
+            if action != "grant":
+                raise ValueError("У этой просьбы есть только кнопка «разрешить».")
             await self.feed(callback_query={
                 "id": str(self.chat.next_id), "chat_instance": "studio", "from": person(uid),
                 "message": self.message(self.cid, BOT, 0, ephemeral_message_id=item.identifier,
-                                        text=item.content()["text"]),
-                "data": f"notice:{item.nonce}:{choice}",
+                                        caption=item.content()["caption"]),
+                "data": f"notice:{item.nonce}:yes",
             })
             return
-        if action in {"info", "back"}:
-            raise ValueError("Просьба уже устарела.")
         if action in {"allow", "deny"}:
             uid = config.OWNER_TELEGRAM_ID
             mid, nonce = room.request_id, room.attempt
@@ -370,7 +369,7 @@ class Simulation(Runtime):
                     await self.try_return()
                 elif type(uid) is not int or uid not in PEOPLE:
                     raise ValueError("Выбери участника группы.")
-                elif action in ("grant", "later", "revoke", "info", "back"):
+                elif action in ("grant", "later", "revoke"):
                     if (str(uid) in room.grants) != (action == "revoke"):
                         raise ValueError("Согласие уже изменилось.")
                     if "notice" in data:
@@ -401,7 +400,7 @@ class Simulation(Runtime):
                 state["invitation"] = self.invitation
             return state
         if viewer in PEOPLE and (item := self.notice(viewer)):
-            state["notice"] = dict(uid=viewer, text=item.content()["text"], details=item.details, nonce=item.nonce)
+            state["notice"] = dict(uid=viewer, text=item.content()["caption"], nonce=item.nonce)
         rows = list(islice(self.store.events(room), 150))
         state.update(admin=room.admin, count=room.count, target=room.target, burst=room.burst,
                      edition_note=self.edition_note,

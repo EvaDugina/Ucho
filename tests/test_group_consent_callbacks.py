@@ -1,4 +1,4 @@
-"""Ответ на адресную просьбу в группе, включая конкуренцию с sendMessage."""
+"""Ответ на адресную просьбу в группе, включая конкуренцию с sendPhoto."""
 import asyncio
 import logging
 from types import SimpleNamespace

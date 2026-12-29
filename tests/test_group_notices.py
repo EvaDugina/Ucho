@@ -8,7 +8,7 @@ from test_groups import CHAT, channel, make_rig, user
 from bot import formatting, llm
 from bot.groups import consent
 from bot.llm_schema import Completion
-from bot.telegram_extras import DeleteNotice, EditNotice, SendPrivateNotice
+from bot.telegram_extras import DeleteNotice, SendPrivateNotice
 
 pytestmark = pytest.mark.asyncio
 
@@ -37,9 +37,47 @@ def button(r, action="yes", uid=2):
     item = r.runtime.notices[CHAT, uid]
     msg = Message.model_validate(dict(message_id=0, ephemeral_message_id=item.identifier,
                                       chat=channel(CHAT), date=r.now, from_user=user(1),
-                                      message_thread_id=item.thread or None, text=consent.ASK))
+                                      message_thread_id=item.thread or None, is_topic_message=bool(item.thread),
+                                      caption=item.content()["caption"]))
     return {"callback_query": {"id": str(r.n), "from": user(uid), "chat_instance": "g",
                                "message": msg, "data": f"notice:{item.nonce}:{action}"}}
+
+
+@pytest.mark.parametrize("topic_flag", [False, None])
+async def test_non_forum_reply_chain_accepts_photo_button_once(rig, topic_flag):
+    hello = await rig.active()
+    msg = await rig.text("Ты жестока", parent=hello, message_thread_id=hello.message_id)
+    notice = rig.calls[-1]
+    assert notice.message_thread_id is None and notice.has_spoiler
+    assert notice.reply_parameters.message_id == msg.message_id
+    assert not notice.reply_parameters.allow_sending_without_reply
+    assert notice.ephemeral_message_parameters == {"receiver_user_id": 2}
+    assert not rig.room.grants and len(rig.rows()) == 1
+    llm._completion.assert_not_awaited()
+    tap = button(rig)
+    payload = tap["callback_query"]
+    payload["message"] = payload["message"].model_copy(update={
+        "is_topic_message": topic_flag, "message_thread_id": msg.message_id,
+        "reply_to_message": msg, "receiver_user": user(2),
+    })
+    await rig.feed(tap)
+    await rig.feed(tap)
+    assert [r["kind"] for r in rig.rows()[1:]] == ["direct", "reply"]
+    assert rig.sent[-1][1]["reply_parameters"].message_id == msg.message_id
+    assert not rig.sent[-1][1].get("message_thread_id")
+
+
+@pytest.mark.parametrize(("topic", "number"), [(True, 30), (False, 20), (None, None)])
+async def test_forum_cannot_grant_from_another_topic(rig, topic, number):
+    await rig.active()
+    await mention(rig, is_topic_message=True, message_thread_id=20)
+    payload = button(rig)["callback_query"]
+    payload["message"] = payload["message"].model_copy(update={
+        "is_topic_message": topic, "message_thread_id": number,
+    })
+    await rig.feed({"callback_query": payload})
+    assert not rig.room.grants and len(rig.rows()) == 1
+    llm._completion.assert_not_awaited()
 
 
 async def test_quote_after_grant_uses_only_the_latest_message(rig):
@@ -84,13 +122,10 @@ async def test_last_across_topics_and_one_answer(rig):
     await r.feed(old)
     await r.feed({"callback_query": dict(yes["callback_query"], **{"from": user(3)})})
     await r.feed(button(r, "info"))
-    assert isinstance(r.calls[-2], EditNotice)  # Затем подтверждаем нажатие.
-    await r.feed(yes)
+    await r.feed(button(r, "no"))
     assert not r.room.grants
-    await r.feed(button(r, "back"))
-    last = button(r)
-    await r.feed(last)
-    await r.feed(last)
+    await r.feed(yes)
+    await r.feed(yes)
     assert [row["text"] for row in r.rows()[1:]] == [current.text, "Ответ Лизы"]
     assert r.room.last_mid == later.message_id and r.room.last_at == r.now
     assert r.sent[-1][1]["reply_parameters"].message_id == current.message_id
@@ -103,14 +138,12 @@ async def test_last_across_topics_and_one_answer(rig):
     assert (CHAT, 2) in r.runtime.notices
 
 
-@pytest.mark.parametrize("why", ["no", "expired", "demote", "restart", "leave", "wrong_id", "other_receiver", "pause"])
+@pytest.mark.parametrize("why", ["expired", "demote", "restart", "leave", "wrong_id", "other_receiver", "pause"])
 async def test_invalid_notice_never_grants(rig, why):
     r = rig
     await r.active()
     await mention(r)
     yes = button(r)
-    if why == "no":
-        await r.feed(button(r, "no"))
     if why == "expired":
         r.now += consent.TTL
     if why == "demote":
@@ -138,9 +171,10 @@ async def test_consent_does_not_merge_users_or_granted_requests(rig):
     r.room.change_presence("quiet", r.now)
     await r.text("Первый", parent=hello)
     await r.text("Второй", uid=3, parent=hello)
-    await r.feed(button(r, "no"))
-    assert (CHAT, 2) not in r.runtime.notices
+    old = button(r)
     await r.text("Ещё раз", parent=hello)
+    await r.feed(old)
+    assert not r.room.grants
     await r.feed(button(r, uid=3))
     assert (CHAT, 2) in r.runtime.notices
     await r.feed(button(r))

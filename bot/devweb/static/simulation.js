@@ -114,9 +114,13 @@ export function groupChat(chat, thread, scrollEnd) {
       note(state.admin ? "Упомяни @lisa_studio_bot или ответь на реплику Лизы." : "Обратись через @lisa_studio_bot или нажми «Ответить» под репликой Лизы."),
       state.admin ? control("Снять права администратора","member") : control("Сделать администратором","admin")));
     if (state.notice?.uid === p.uid) {
-      const actions = state.notice.details ? line(control("Назад","back")) :
-        line(change, control("Не сейчас","later"), control("Подробнее","info",{},"link"));
-      privacy.replaceChildren(el("h3","","Видит только " + p.name), note(state.notice.text), actions);
+      const cover = el("details", "sim-mirror");
+      const photo = el("img");
+      photo.src = "/start-mirror.jpg";
+      photo.alt = "Зеркальце Лизы";
+      cover.append(el("summary","","Открыть фото под спойлером"), photo);
+      privacy.replaceChildren(el("h3","","Видит только " + p.name), cover, note(state.notice.text),
+        line(control("разрешить","grant",{},"primary")));
     }
     const quiet = Math.ceil(state.quiet/60);
     const reason = state.burst ? "Порог разговора достигнут" : state.count >= state.target ?

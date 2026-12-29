@@ -163,6 +163,12 @@ def test_ephemeral_form_and_folder():
         return {field["name"]: value for field, _, value in form._fields}
 
     data = fields(notice)
+    assert notice.__api_method__ == "sendPhoto" and data["has_spoiler"] == "true"
+    assert data["photo"].startswith("attach://") and notice.photo.path.name == "start-mirror.jpg"
+    assert notice.photo.path.is_file() and 0 < len(data["caption"]) <= 1024
+    assert "/start g_mine" in data["caption"] and "text" not in data
+    (row,) = json.loads(data["reply_markup"])["inline_keyboard"]
+    assert row == [{"text": "разрешить", "callback_data": f"notice:{item.nonce}:yes"}]
     assert json.loads(data["ephemeral_message_parameters"]) == {"receiver_user_id": 123}
     assert data["message_thread_id"] == "432" and json.loads(data["reply_parameters"])["message_id"] == 99
     assert "notice:" in data["reply_markup"] and item.text not in str(data)

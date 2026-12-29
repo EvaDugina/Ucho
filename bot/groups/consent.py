@@ -6,12 +6,12 @@ import logging
 from dataclasses import dataclass, field
 
 from aiogram.exceptions import TelegramAPIError, TelegramNetworkError, TelegramServerError
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
+from aiogram.types import FSInputFile, InlineKeyboardButton, InlineKeyboardMarkup, ReplyParameters
 
-from .. import config, lisa_lines
+from .. import config
 from ..callbacks import acknowledge, remove_buttons
-from ..services import reply_quote
-from ..telegram_extras import DeleteNotice, EditNotice, SendPrivateNotice
+from ..services import reply_quote, start_caption
+from ..telegram_extras import DeleteNotice, SendPrivateNotice
 from . import delivery
 from .state import token
 
@@ -22,12 +22,23 @@ SEND_TIMEOUT = 4
 CHECK_TIMEOUT = 2
 RETRY_DELAY = 0.2
 STALE = "Эта кнопка уже не действует. Ответь на мою реплику в беседе ещё раз."
-CURRENT = "Это прежняя просьба. Открой последнюю и нажми «Позволяю». Если её нет, повтори вопрос."
-RETRY = "Не удалось проверить участие. Нажми «Позволяю» ещё раз через несколько секунд."
+CURRENT = "Это прежняя просьба. Открой последнюю и нажми «разрешить». Если её нет, повтори вопрос."
+RETRY = "Не удалось проверить участие. Нажми «разрешить» ещё раз через несколько секунд."
 ASK = (
-    "Я уж было собралась ответить, а спросить забыла. Позволишь мне запомнить этот вопрос "
-    "и дальше запоминать твои слова в этой беседе? Отвечу здесь, при всех."
+    "Я уже собралась ответить, а спросить забыла. Разрешишь мне запомнить эту реплику "
+    "и дальше запоминать твои слова в этой беседе? Отвечу здесь, при всех.\n\n"
+    "Я сохраняю видимые мне сообщения без ограничения срока и учитываю твои реакции. "
+    "Для ответа передаю текст дословно в {provider}, заменяя имя профиля кодом. "
+    "Владелец бота увидит твой профиль и номер аккаунта. Он и редакторы могут увидеть "
+    "цитату в черновике.\n\n"
+    "Кнопка действует пять минут. Если не хочешь, просто не нажимай. "
+    "Отозвать разрешение можно у меня в личке через /start g_mine."
 )
+
+
+def topic(message):
+    # В обычной супергруппе Telegram тоже может передать номер цепочки ответов.
+    return (message.message_thread_id or 0) if message.is_topic_message else 0
 
 
 async def mentioned(bot, message):
@@ -52,24 +63,14 @@ class Notice:
     entities: list = field(default_factory=list, repr=False)
     nonce: str = field(default_factory=token)
     identifier: int = 0
-    details: bool = False
     timer: asyncio.TimerHandle | None = None
     ready: asyncio.Event = field(default_factory=asyncio.Event, repr=False)
 
     def content(self):
-        if self.details:
-            body = ("Разрешение включает последний вопрос, на который я сейчас отвечу. "
-                    "Прежние сообщения не забираю.\n\n" +
-                    lisa_lines.DETAILS.format(provider=config.LLM_PROVIDER_NAME) +
-                    "\n\nОтозвать разрешение можно в личке через /start g_mine.")
-            actions = [[("Назад", "back")]]
-        else:
-            body = ASK
-            actions = [[("Позволяю", "yes"), ("Не сейчас", "no")], [("А что ты будешь помнить?", "info")]]
-        return dict(text=body, reply_markup=InlineKeyboardMarkup(inline_keyboard=[
-            [InlineKeyboardButton(text=label, callback_data=f"notice:{self.nonce}:{action}")
-             for label, action in row] for row in actions
-        ]))
+        button = InlineKeyboardButton(text="разрешить", callback_data=f"notice:{self.nonce}:yes")
+        return dict(photo=FSInputFile(start_caption.MIRROR),
+                    caption=ASK.format(provider=config.LLM_PROVIDER_NAME),
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
 
 
 def forget(runtime, chat, uid=None, *, dismiss=True):
@@ -103,7 +104,7 @@ async def _dismiss(bot, chat, item):
             log.info("group consent: dismiss_failed")
 
 
-def prepare(runtime, room, message):
+def prepare(runtime, room, message, *, original_id=0):
     """Вызывается под замком комнаты после сохранения счётчика входа."""
     uid, chat = message.from_user.id, room.chat
     old = runtime.notices.get((chat, uid))
@@ -116,14 +117,14 @@ def prepare(runtime, room, message):
         return
     parent = message.reply_to_message
     item = Notice(room.invite, room.publication_epoch, uid, message.message_id, int(message.date.timestamp()),
-                  (message.message_thread_id or 0) if message.is_topic_message else 0,
-                  parent.message_id if parent and parent.chat.id == chat else 0,
+                  topic(message),
+                  parent.message_id if parent and parent.chat.id == chat else original_id,
                   runtime.now() + TTL, message.text, entities=reply_quote.source(message, message.text).get("entities", []))
     runtime.notices[chat, uid] = item
     item.timer = asyncio.get_running_loop().call_later(TTL, forget, runtime, chat, uid)
 
     async def offer():
-        await send(runtime, room, item, old)
+        return await send(runtime, room, item, old)
 
     return offer
 
@@ -156,6 +157,8 @@ async def send(runtime, room, item, old):
             item.identifier = identifier
             if not active(runtime, room, item):
                 await _dismiss(runtime.bot, chat, item)
+                return
+            return True
     except (TelegramAPIError, TimeoutError, OSError, ValueError) as exc:
         # Никогда не отправляем ту же просьбу без адресата.
         log.warning("group consent: offer_failed %s", type(exc).__name__)
@@ -204,7 +207,7 @@ def _mismatch(msg, item, bot_id):
     identifier = getattr(msg, "ephemeral_message_id", None)
     if msg.message_id != 0 or type(identifier) is not int or identifier <= 0 or identifier != item.identifier:
         return "wrong_card"
-    if (getattr(msg, "message_thread_id", None) or 0) != item.thread:
+    if topic(msg) != item.thread:
         return "wrong_thread"
     if not getattr(msg, "from_user", None) or msg.from_user.id != bot_id:
         return "wrong_sender"
@@ -220,7 +223,7 @@ async def _apply(runtime, query, update_id):
     chat = msg.chat.id
     _, nonce, action = parts
     item = runtime.notices.get((chat, uid))
-    # Telegram может доставить нажатие раньше ответа на sendMessage.
+    # Telegram может доставить нажатие раньше ответа на sendPhoto.
     # Ожидание под замком заблокировало бы отправку или отзыв согласия.
     if item and item.nonce == nonce and not item.identifier:
         log.info("group consent: awaiting_receipt")
@@ -242,45 +245,30 @@ async def _apply(runtime, query, update_id):
         mismatch = _mismatch(msg, item, runtime.bot.id)
         if mismatch:
             return mismatch, None
-        if action not in ({"back"} if item.details else {"yes", "no", "info"}):
+        if action != "yes":
             return "invalid", None
-        if action in {"info", "back"}:
-            old = item.nonce
-            item.nonce, item.details = token(), not item.details
-            try:
-                async with asyncio.timeout(SEND_TIMEOUT):
-                    await runtime.bot(EditNotice(chat_id=chat, receiver_user_id=uid,
-                                                 ephemeral_message_id=item.identifier, **item.content()))
-            except (TelegramAPIError, OSError, TimeoutError):
-                item.nonce, item.details = old, not item.details
-                return "edit_failed", None
-            return "edited", None
-        if action == "yes":
-            failure = await _check_participant(runtime, room, item)
-            if failure:
-                return failure, None
-            panel = room.panels.pop(str(uid), {})
-            runtime.store.grant(room, uid, update_id, sender=query.from_user, question=dict(
-                uid=uid, text=item.text, ids=[item.mid], at=item.at, thread=item.thread,
-                parent=item.parent, kind="direct", entities=item.entities))
-            runtime.interrupt(room, automatic_only=True)
-            runtime.enqueue(room)
-            if panel.get("mid"):
-                runtime.cleanup(remove_buttons(runtime.bot, uid, panel["mid"]))
+        failure = await _check_participant(runtime, room, item)
+        if failure:
+            return failure, None
+        panel = room.panels.pop(str(uid), {})
+        runtime.store.grant(room, uid, update_id, sender=query.from_user, question=dict(
+            uid=uid, text=item.text, ids=[item.mid], at=item.at, thread=item.thread,
+            parent=item.parent, kind="direct", entities=item.entities))
+        runtime.interrupt(room, automatic_only=True)
+        runtime.enqueue(room)
+        if panel.get("mid"):
+            runtime.cleanup(remove_buttons(runtime.bot, uid, panel["mid"]))
         forget(runtime, chat, uid, dismiss=False)
-    return ("accepted" if action == "yes" else "declined"), item
+    return "accepted", item
 
 
 _FEEDBACK = {
     "accepted": "Спасибо! Вопрос принят. Отвечу в беседе.",
-    "declined": "Хорошо, не запоминаю.",
-    "edited": None,
     "stale": CURRENT,
     "pending": "Карточка ещё отправляется. Нажми кнопку ещё раз через пару секунд.",
     "check_failed": RETRY,
     "not_member": "Не вижу тебя среди участников беседы. Проверь участие и повтори вопрос.",
     "room_unavailable": "Сейчас я не могу ответить в этой беседе. Попробуй позже.",
-    "edit_failed": "Не получилось обновить карточку. Нажми ещё раз.",
 }
 
 
@@ -295,4 +283,4 @@ async def handle(runtime, query, update_id):
         log.warning("group consent: feedback_timeout")
     if dismiss:
         await _dismiss(runtime.bot, query.message.chat.id, dismiss)
-    return result in {"accepted", "declined", "edited"}
+    return result == "accepted"
