@@ -306,7 +306,7 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
 
 
 def pin_edition(item, edition):
-    extra = war_voice.rules() if item.mode == "war" else ""
+    extra = war_voice.rules() + war_voice.variant_rules() if item.mode == "war" else ""
     revision = sha256((edition.model_dump_json() + extra).encode()).hexdigest()
     if item.edition and item.edition != revision:
         raise Unavailable("Инструкции изменились. Начни новый предпросмотр через /send.")
@@ -391,6 +391,8 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
         require_access()
         if "history" in data:
             system += "\n\n" + HISTORY_FORMAT
+        if name == "lisa_war" and not item.edit:
+            system = war_voice.with_previous(system, data, war_voice.draft_entries(item.war))
         payload = _json(data)
         if len(system.encode()) + len(payload.encode()) > config.GROUP_CONTEXT_BYTES:
             raise Unavailable("Текст с контекстом слишком длинный. Сократи правку или измени текст вручную.")
@@ -461,6 +463,8 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
     require_access()
     first_news = mode == "war" and "first_mask" in item.war
     if mode == "war":
+        if not item.edit and item.war.get("line"):
+            item.war["previous_entries"] = war_voice.draft_entries(item.war)
         news_format.prepare(item.war, result)
         item.war.pop("first_mask", None)
         item.text, item.entities = news_format.render(item.war)

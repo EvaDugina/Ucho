@@ -544,6 +544,8 @@ class WarMenu:
     async def write_entry(self, key, sid, war, waiting):
         self.check(key)
         if not self.target:
+            # У присланного текста нет даты выпуска. Старая кнопка сохраняет дату первой записи.
+            war.setdefault("variant_issue", war["material"].get("issue") or news_day.issue_date().isoformat())
             with lisa_mode.using(war["wartime"]):
                 async with ratelimit.public(uid=self.ui.owner):
                     result = await voice.personal(war)

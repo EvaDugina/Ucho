@@ -1,5 +1,6 @@
 """Одна запись /news в трёх видах, от личной клавиатуры до отправки в группу."""
 import json
+from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
@@ -10,7 +11,7 @@ from test_owner import click, mount, private
 from test_war import ANSWER, HEADING, LEAD, LINE, TEXT, URL, article
 from test_war import model as news_model
 
-from bot import formatting, llm, session_log, userctx
+from bot import config, formatting, llm, session_log, userctx
 from bot.errors import LLMFormatError
 from bot.llm_schema import Completion
 from bot.owner.publications import Publications
@@ -19,6 +20,105 @@ from bot.services import news_day, news_format, war_news, war_voice
 pytestmark = pytest.mark.asyncio
 rig = admin_rig
 model = news_model
+
+
+def requests(model, task="lisa_war"):
+    return [json.loads(c.args[1][1]["content"]) for c in model.await_args_list if c.args[0] == task]
+
+
+async def test_same_issue_remembers_delivered_entries_even_from_first_button(rig, monkeypatch):
+    one = article()
+    other = article(url="https://example.org/other")
+    monkeypatch.setattr(news_day, "edition", AsyncMock(return_value=(["Редакция"], [one, other])))
+    texts = iter(["Первая.", "Вторая.", "Чужая.", "Третья.", "Четвёртая."])
+
+    async def reply(task, messages, temperature):
+        if task == "war_choice":
+            return Completion('{"choice":1}', "stub")
+        assert task == "lisa_war"
+        text = next(texts)
+        return Completion(json.dumps(dict(heading=HEADING, text=text, anchor=text, lead=LEAD, mood="тихо")), "stub")
+
+    model = AsyncMock(side_effect=reply)
+    monkeypatch.setattr(llm, "_completion", model)
+    await private(rig, "/news")
+    menu = await click(rig, "Выбрать новость")
+    first = await click(rig, "1 ·", menu)
+    linked = await click(rig, "Со ссылкой", first)
+    await click(rig, "Ещё вариант", linked)
+    await click(rig, "2 ·", menu)
+    mount(rig)
+    third = await click(rig, "Ещё вариант", linked)
+    assert third.text.endswith("Третья.") and "Только Лиза" in buttons(third)
+    menu = await private(rig, "/news")
+    await click(rig, "1 ·", menu)
+    entries = [{"heading": HEADING, "text": s} for s in ("Первая.", "Вторая.", "Третья.")]
+    assert [p.get("previous_entries") for p in requests(model)] == [
+        None, entries[:1], None, entries[:2], entries]
+    assert model.await_count == 8
+
+
+async def test_send_uses_only_saved_draft_versions_and_allows_edits(rig, model):
+    await rig.active()
+    await private(rig, "/news " + TEXT)
+    await private(rig, "/send")
+    await click(rig, "Группа")
+    await click(rig, "Новости")
+    await click(rig, "Прислать свою")
+    await private(rig, TEXT)
+    await click(rig, "Продолжить")
+    await click(rig, "Без адресата")
+    await click(rig, "Ещё вариант")
+    await click(rig, "Трепет")
+    prompt = await click(rig, "Сказать, что изменить")
+    await private(rig, "Короче", prompt)
+    prompt = await click(rig, "Править текст")
+    await private(rig, "Моя правка.", prompt)
+    mount(rig)
+    await private(rig, "/admin")
+    await click(rig, "Требуют решения")
+    await click(rig, "Вернуться к черновику")
+    await click(rig, "Ещё вариант")
+    await click(rig, "Трепет")
+    first = {"heading": HEADING, "text": LINE}
+    edited = {"heading": HEADING, "text": "Моя правка."}
+    assert [p.get("previous_entries") for p in requests(model)] == [None, None, [first], None, [first, edited]]
+    assert all("previous_entries" not in p for p in requests(model, "lisa_choose"))
+    assert requests(model)[3]["draft"] == LINE
+
+
+async def test_manual_news_keeps_issue_of_first_request_on_repeat(rig, model, monkeypatch):
+    today = news_day.issue_date()
+    await private(rig, "/news " + TEXT)
+    monkeypatch.setattr(news_day, "issue_date", lambda: today + timedelta(days=1))
+    await click(rig, "Ещё вариант")
+    await private(rig, "/news " + TEXT)
+    assert [p.get("previous_entries") for p in requests(model)] == [
+        None, [{"heading": HEADING, "text": LINE}], None]
+
+
+async def test_entries_scope_and_context_budget(monkeypatch):
+    row = article()
+    war = dict(material=row, variant_issue=row["issue"], wartime=False)
+    with userctx.user_scope(OWNER):
+        for mid, changes in [(1, {}), (2, {"wartime": True}), (3, {"variant_issue": "2020-01-01"}), (None, {})]:
+            session_log.append_required(session_id="war-1-test", role="assistant", kind="war", text=ANSWER,
+                                        message_id=mid, metadata={"war": dict(war, heading=HEADING, line=LINE, **changes)})
+        assert war_voice.delivered_entries(war) == [{"heading": HEADING, "text": LINE}]
+    with userctx.user_scope(OWNER + 1):
+        assert not war_voice.delivered_entries(war)
+
+    entries = [{"heading": HEADING, "text": "я" * 200}, {"heading": HEADING, "text": "Последняя."}]
+    data = war_voice.context(war)
+    limit = len(("Тест\n\n" + war_voice.variant_rules()).encode()) + len(
+        json.dumps(dict(data, previous_entries=entries[-1:]), ensure_ascii=False).encode())
+    monkeypatch.setattr(config, "GROUP_CONTEXT_BYTES", limit)
+    assert "previous_entries" in war_voice.with_previous("Тест", data, entries)
+    assert data["previous_entries"] == entries[-1:]
+    monkeypatch.setattr(config, "GROUP_CONTEXT_BYTES", limit - 1)
+    data = war_voice.context(war)
+    assert war_voice.with_previous("Тест", data, entries) == "Тест"
+    assert data == {"news": war_voice.facts(row)}
 
 
 @pytest.mark.parametrize("title, report", [

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 
 from pydantic import AfterValidator, ConfigDict, Field, TypeAdapter, create_model
 
-from .. import llm
+from .. import config, llm, session_log, telegram_ids
 from ..llm_schema import GROUP_SCHEMAS
 from . import apples, war_news, wartime
 
@@ -106,6 +106,10 @@ def rules():
     return "\n\n".join(apples._source(path).strip() for path in (apples.WAR_EXAMPLES, apples.WAR_FILE))
 
 
+def variant_rules():
+    return apples._source("apples/war-variant.md").strip()
+
+
 def sections(edition, mood):
     return {"Личность Лизы": edition.prompts["core/lisa.md"].strip(),
             "Расположение духа": (wartime.HINTS[mood] if edition._wartime else
@@ -117,6 +121,68 @@ def context(war):
     if not war.get("material", {}).get("text"):
         raise war_news.Unreadable
     return {"news": facts(war["material"])}
+
+
+def _same_article(row, other):
+    if row.get("id") and other.get("id"):
+        return row["id"] == other["id"]
+    if row.get("url") or other.get("url"):
+        return row.get("url") == other.get("url")
+    return bool(row.get("text")) and row["text"] == other.get("text")
+
+
+def _entry(war):
+    return {"heading": war.get("heading", ""), "text": war["line"]}
+
+
+def delivered_entries(war):
+    """Только доставленные личные ответы по статье. Все виды имеют один Telegram ID."""
+    scope = telegram_ids.ChatMessages.current()
+    entries = {}
+    for event in session_log.iter_events():
+        if event["role"] != "assistant" or event["kind"] != "war":
+            continue
+        mid = scope.message_id(event)
+        if type(mid) is not int or mid <= 0 or mid in entries:
+            continue
+        previous = event["metadata"].get("war")
+        if not isinstance(previous, dict) or not isinstance(previous.get("material"), dict):
+            continue
+        if not isinstance(previous.get("line"), str) or not previous["line"].strip():
+            continue
+        if previous.get("wartime", False) != war.get("wartime", False):
+            continue
+        row = previous["material"]
+        if previous.get("variant_issue", row.get("issue")) != war["variant_issue"]:
+            continue
+        if _same_article(war["material"], row):
+            entries[mid] = _entry(previous)
+    # Запросы из очереди могут попасть в разные файлы в одну секунду.
+    return [entries[mid] for mid in sorted(entries)]
+
+
+def draft_entries(war):
+    """При правке текущая версия заменяет последнюю запись черновика."""
+    return [*war.get("previous_entries", []), _entry(war)] if war.get("line") else []
+
+
+def with_previous(system, data, entries):
+    """Добавляем целые записи от новых к старым, сохраняя порядок чтения."""
+    if not entries:
+        return system
+    extended = system + "\n\n" + variant_rules()
+    empty = json.dumps(dict(data, previous_entries=[]), ensure_ascii=False)
+    left = config.GROUP_CONTEXT_BYTES - len(extended.encode()) - len(empty.encode())
+    recent = []
+    for entry in reversed(entries):
+        left -= len(json.dumps(entry, ensure_ascii=False).encode()) + (2 if recent else 0)
+        if left < 0:
+            break
+        recent.append(entry)
+    if not recent:
+        return system
+    data["previous_entries"] = recent[::-1]
+    return extended
 
 
 def preview(war):
@@ -142,6 +208,8 @@ async def personal(war, *, previous=None):
             "Не сочиняй другую реакцию. Факты бери только из news. Верни те же пять полей JSON."
         )
         data["previous"] = previous
+    elif war.get("variant_issue"):
+        system = with_previous(system, data, delivered_entries(war))
     return await llm.generate_json("lisa_war", [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
