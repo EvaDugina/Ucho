@@ -360,8 +360,36 @@ select_reader() {
         "$1" python -m deploy.check_rollback --select "$2"
 }
 
+# Только этот контейнер видит ключи. Оба источника подключены для чтения.
+transfer_run() {
+    local remaining=$((deadline - SECONDS)) keys=()
+    (( remaining > 0 )) || return 1
+    if [[ $binding != none ]]; then
+        keys=(--mount "type=volume,src=$keys_volume,dst=/group-keys,readonly,volume-nocopy")
+    fi
+    timeout -k 5 "$((remaining + 8))" docker run --rm --pull never --network none \
+        --name "ucho-cutover-$attempt" --read-only --user "$account" \
+        --mount "type=bind,src=$copies/$attempt,dst=/source,readonly" "${keys[@]}" \
+        "$candidate" timeout -k 5 "$remaining" python -m deploy.transfer "$1" "$binding" "${@:2}"
+}
+
+# В канал протокола допускаются только блоки шифротекста. Итоговые
+# хеши получаем от помощника, а не из подтверждения на диске.
+send_archives() {
+    transfer_run seal "$public" "$attempt" "$target" "$original" "$binding" \
+        "$snapshot" "$digest" "$files" "$bytes" "$version" |
+        awk '
+            !done && /^PACK (data|keys) [A-Za-z0-9+\/]+=*$/ && length <= 65550 {
+                print | "cat >&3"; next
+            }
+            !done && /^SEALED / {done=1; print; next}
+            {exit 1}
+            END {if (close("cat >&3") || !done) exit 1}
+        '
+}
+
 final_snapshot() {
-    local binding=none result snapshot stamp digest files bytes stored
+    local sealed binding=none result snapshot stamp digest files bytes stored
     stage=backup-ready
     [[ $(contract "$candidate") == 3 ]]
     control="$base/cutover-control"
@@ -410,6 +438,10 @@ final_snapshot() {
     stage=archive
     stored="$arm $snapshot $digest"
     report "SNAPSHOT $stored $files $bytes"
+    sealed=$(send_archives)
+    [[ $sealed =~ ^SEALED\ [a-f0-9]{64}\ [a-f0-9]{64}\ [a-f0-9]{64}$ ]]
+    stored+=" ${sealed#SEALED }"
+    report "$sealed"
     wait_receipt stored "$stored"
     stage=final-check
     check_tree "$target"
@@ -417,6 +449,8 @@ final_snapshot() {
     frozen
     result=$(snapshot_run --confirm "$snapshot" "$stamp" "$digest")
     [[ $result == OK ]]
+    frozen
+    [[ $(transfer_run digest) == "${sealed:7:64}" ]]
     frozen
     receipt stored "$stored"
     reserve_ok
@@ -540,15 +574,17 @@ trap finish EXIT
 release() {
     # EXIT выполняется после выхода из функции. Состояние отката нужно оставить
     # доступным до завершения процесса, в том числе при срабатывании errexit.
-    local mode=$1 head path created next_disk since live_id version='' tag_id=''
+    local mode=$1 head path created next_disk since live_id public='' version='' tag_id=''
     target=$2
     [[ $target =~ ^[a-f0-9]{40}$ ]]
     case "$mode" in
         check) [[ $# == 3 && $3 =~ ^[a-f0-9]{40}$ ]] ;;
         deploy)
-            [[ $# == 8 && $3 =~ ^[a-f0-9]{40}$ && $4 =~ ^[a-f0-9]{64}$ && $5 =~ ^[a-f0-9]{64}$ && $6 =~ ^[a-f0-9]{64}$ ]]
-            version=$7
-            tag_id=$8
+            [[ $# == 9 && $3 =~ ^[a-f0-9]{40}$ && $4 =~ ^[a-f0-9]{64}$ && $5 =~ ^[a-f0-9]{64}$ && $6 =~ ^[a-f0-9]{64}$ ]]
+            public=$7
+            [[ $public =~ ^[a-f0-9]{844}$ ]]
+            version=$8
+            tag_id=$9
             [[ $version =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ && $tag_id =~ ^[a-f0-9]{40}$ ]]
             ;;
         *) return 1 ;;

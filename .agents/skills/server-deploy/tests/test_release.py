@@ -37,7 +37,8 @@ case "$*" in
                 else
                     echo "$config"
                 fi;;
-            *compose.project*) echo "ucho bot ucho-bot";;
+            *compose.project*Config.Image*) echo "ucho bot ucho-bot";;
+            *compose.project*) echo ucho;;
             *NetworkMode*) echo 'ucho_default 0';;
             *Mounts*)
                 echo "bind $LAB/app/.logs /app/.logs true"
@@ -97,7 +98,7 @@ case "$*" in
     'image inspect '*)
         if [[ $4 == *org.ucho.overlay* ]]; then
             [[ $fault != wrong_overlay ]]
-            git -C app rev-parse HEAD^{tree}
+            if [[ $fault == auto ]]; then git -C source rev-parse HEAD^{tree}; else git -C app rev-parse HEAD^{tree}; fi
             exit
         fi
         if [[ $4 == *Config.Cmd* ]]; then
@@ -162,6 +163,20 @@ case "$*" in
         if [[ $* != *" pytest "* ]]; then [[ $* == *"--user $account "* ]]; fi
         if [[ $* == *'command -v timeout'* ]]; then
             [[ $status == running && $fault != copies_denied ]]
+            exit
+        fi
+        if [[ $* == *'python -m deploy.transfer '* ]]; then
+            [[ $status == exited && -f taken && $* == *'dst=/source,readonly'* ]]
+            if [[ -f volume ]]; then [[ $* == *'src=ucho_group-keys,dst=/group-keys,readonly'* ]]; fi
+            if [[ $* == *'transfer digest '* ]]; then
+                [[ $fault != key_rotated ]] || { echo "$updated"; exit; }
+                echo "$config"
+            else
+                echo "PACK data YQ=="
+                [[ $fault != disconnect ]] || exit 1
+                echo "PACK keys Yg=="
+                echo "SEALED $config $updated $config"
+            fi
             exit
         fi
         if [[ $* == *'python -m deploy.cutover '* ]]; then
@@ -308,7 +323,11 @@ else exec /usr/bin/git "$@"; fi
             lines = []
             for line in proc.stdout:
                 lines.append(line)
-                if line.startswith(("ARM ", "SNAPSHOT ")):
+                if line.startswith("SNAPSHOT "):
+                    snapshot = line.split()
+                elif line.startswith("SEALED "):
+                    self.acknowledge(snapshot + line.split()[1:])
+                elif line.startswith("ARM "):
                     self.acknowledge(line.split())
             result = "".join(lines)
             self.assertNotIn("fake-private-message", result)
@@ -331,15 +350,18 @@ else exec /usr/bin/git "$@"; fi
                 return
         else:
             suffix = "stored"
-            self.assertEqual(len(rest), 7)
+            self.assertEqual(len(rest), 10)
             self.assertIn("exited", (self.lab / "live").read_text())
-            rest = rest[:-2]
+            rest = rest[:5] + rest[-3:]
             if fault == "no_receipt":
                 return
             if fault == "stale_receipt":
                 rest[-1] = "3" * 64
             if fault == "wrong_keys":
                 rest[2] = "none"
+        if fault == "auto":
+            self.guard(suffix, attempt, *rest[2:])
+            return
         path = self.lab / "cutover-control" / f"{attempt}.{suffix}"
         tmp = path.with_suffix(".tmp")
         tmp.write_text(" ".join([attempt, *rest]) + "\n")
@@ -378,7 +400,7 @@ else exec /usr/bin/git "$@"; fi
         if updates:
             self.git("-C", "source", "push", "--atomic", "--no-follow-tags", "--recurse-submodules=no",
                      "origin", *updates)
-        return ["deploy", self.target, *response[1:], version, tag]
+        return ["deploy", self.target, *response[1:], "f"*844, version, tag]
 
     def test_continuous_stop_and_final_gate(self):
         args = self.publish()
@@ -456,6 +478,38 @@ else exec /usr/bin/git "$@"; fi
         output = self.remote(*args)
         self.assertIn("LIVE ", output)
         self.assertNotIn(output.split("ARM ")[1].split()[0], attempts)
+
+    def guard(self, action, *fields, fail=False):
+        # Как в Start-UchoProtocol, передаём stdin с LF и для Windows-архива Git.
+        payload = PACKAGE.with_name("guard.sh").read_text(encoding="utf-8")
+        process = subprocess.run(["bash", "-s", "--", action, self.target, "e"*64, *fields],
+                                 cwd=self.lab, env=self.env, input=payload,
+                                 text=True, capture_output=True, timeout=5)
+        self.assertEqual(process.returncode == 0, not fail, action)
+        return process.stdout.strip()
+
+    def test_automatic_receipts(self):
+        self.env["fault"] = "auto"
+        self.assertRegex(self.guard("size"), r"^SIZE [0-9]+$")
+        tree = self.git("-C", "source", "rev-parse", "HEAD^{tree}")
+        self.guard("pin", "0"*40, "7"*64, fail=True)
+        self.guard("pin", tree, "7"*64)
+        pin = self.lab / "cutover-control" / (self.target + ".reserve")
+        self.assertEqual(pin.read_text(), f"{self.target} {self.env['reserve']}\n")
+        self.assertEqual(pin.stat().st_mode & 0o777, 0o600)
+        self.guard("pin", tree, "7"*64)
+        self.assertIn("LIVE ", self.remote(*self.publish()))
+        self.assertEqual(len(list(pin.parent.glob("*.stored"))), 1)
+
+    def test_backup_transport(self):
+        args = self.publish()
+        for fault, stage in (("disconnect", "archive"), ("key_rotated", "final-check")):
+            self.env["fault"] = fault
+            output = self.remote(*args, ok=False)
+            self.assertIn("ROLLED_BACK " + stage, output)
+            self.assertNotIn("VERIFIED_SNAPSHOT", output)
+            args = self.publish(stable=self.target)
+        self.assertNotIn("up -d", (self.lab / "calls").read_text())
 
     def test_bad_key_receipt(self):
         self.update_compose(KEYS)

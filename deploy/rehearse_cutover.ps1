@@ -16,6 +16,7 @@ $trial = [guid]::NewGuid().ToString('N')
 $seed = @'
 import json, os, signal, sqlite3
 from pathlib import Path
+from cryptography.fernet import Fernet
 root = Path("/vault")
 def stop(*_):
     (root / "last").write_text("last-before-stop")
@@ -27,6 +28,16 @@ db.execute("CREATE TABLE IF NOT EXISTS ids (message INTEGER)")
 db.execute("INSERT INTO ids VALUES (765)")
 db.commit()
 db.close()
+ring = Path("/group-keys/42/-100")
+ring.mkdir(parents=True)
+room = root / "groups/42/-100"
+room.mkdir(parents=True)
+key = Fernet.generate_key()
+(ring / "room.key").write_bytes(key)
+grant = Fernet.generate_key()
+(ring / "period.key").write_bytes(grant)
+(room / "state.bin").write_bytes(Fernet(key).encrypt(b'{"chat":-100,"grants":{"1":"period"}}'))
+(room / "contact-period.bin").write_bytes(Fernet(grant).encrypt(b'{"name":"test"}'))
 for i in range(20):
     folder = root / "users" / str(i+1) / "00_raw/sessions"
     folder.mkdir(parents=True, exist_ok=True)
@@ -35,7 +46,7 @@ for i in range(20):
 while True:
     signal.pause()
 '@
-$id = docker create --network none --read-only --label "ucho.rehearsal=$trial" --volume /vault --volume /backups $image python -c $seed
+$id = docker create --network none --read-only --label "ucho.rehearsal=$trial" --volume /vault --volume /backups --volume /group-keys $image python -c $seed
 if ($id -notmatch '^[a-f0-9]{64}$') { throw 'Не удалось создать стенд' }
 try {
     $vault = docker container inspect --format '{{range .Mounts}}{{if eq .Destination "/vault"}}{{.Name}}{{end}}{{end}}' $id
@@ -43,6 +54,8 @@ try {
     if ($vault -notmatch '^[a-f0-9]{64}$' -or $backups -notmatch '^[a-f0-9]{64}$' -or $vault -eq $backups) {
         throw 'Не подтверждены изолированные тома стенда'
     }
+    $keys = docker container inspect --format '{{range .Mounts}}{{if eq .Destination "/group-keys"}}{{.Name}}{{end}}{{end}}' $id
+    if ($keys -notmatch '^[a-f0-9]{64}$' -or $keys -in $vault,$backups) { throw 'Не подтверждён временный том ключей' }
     $source = "type=volume,src=$vault,dst=/vault"
     $copies = "type=volume,src=$backups,dst=/cutover"
     $helper = @('run','--rm','--pull','never','--network','none','--read-only','--mount',"$source,readonly",'--mount')
@@ -62,6 +75,10 @@ try {
     if ($proof -ne 'OK' -or (docker inspect --format '{{.State.Status}}' $id) -ne 'exited') {
         throw 'Не удалось подтвердить непрерывность остановки'
     }
+    & "$PSScriptRoot/../.agents/skills/server-deploy/tests/archive.ps1" -Image $image -Trial $trial `
+        -Snapshot $name -Digest $manifest -Count $count -Bytes $bytes -Keys "type=volume,src=$keys,dst=/group-keys" `
+        -Copies "type=volume,src=$backups,dst=/source,volume-subpath=$trial"
+    if ($clock.Elapsed.TotalSeconds -ge 300) { throw 'Время остановки исчерпано' }
     $probe = @'
 import sys, sqlite3
 from pathlib import Path
