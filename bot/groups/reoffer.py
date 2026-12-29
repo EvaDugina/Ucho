@@ -35,11 +35,12 @@ async def _original(bot, chat, mid):
         await bot(DeleteNotice(chat_id=chat, receiver_user_id=owner, ephemeral_message_id=key))
 
 
-async def repeat(runtime, *, chat, mid, minute, text, author, parent_text):
+async def repeat(runtime, *, chat, mid, minute, text, author_id, parent_text):
     """Идентификатор участника и текст для ответа принимаем только от Telegram."""
     room = runtime.rooms.get(chat)
     if (not room or not room.available or not room.admin or runtime.replaying or runtime.paused()
-            or getattr(runtime, "offline", None) or mid > room.last_mid or not text or not author or not parent_text):
+            or getattr(runtime, "offline", None) or mid > room.last_mid or not text or not parent_text
+            or type(author_id) is not int or author_id <= 0):
         return "unavailable"
     epoch = room.publication_epoch
     # Telegram не вкладывает в reply_to_message ещё один ответ. Сверяем
@@ -59,12 +60,20 @@ async def repeat(runtime, *, chat, mid, minute, text, author, parent_text):
     if not msg:
         return "missing_original"
     user = msg.from_user
-    if (msg.chat.id != chat or msg.message_id != mid or msg.text != text or msg.sender_chat
-            or not user or user.is_bot or not user.full_name.startswith(author) or msg.forward_origin
-            or msg.external_reply or msg.edit_date or msg.date.timestamp() < room.joined
-            or int(msg.date.timestamp()) // 60 != minute or consent.topic(msg) != parent["thread"]
+    # На снимке владелец видит имя из своей адресной книги. Оно может
+    # отличаться от имени профиля, а у разных людей имена могут совпадать.
+    if not user or user.is_bot or msg.sender_chat or user.id != author_id:
+        return "wrong_author"
+    if (msg.chat.id != chat or msg.message_id != mid or msg.forward_origin or msg.external_reply
+            or msg.edit_date or msg.date.timestamp() < room.joined):
+        return "wrong_source"
+    if not msg.text or msg.text.strip() != text.strip():
+        return "wrong_text"
+    if int(msg.date.timestamp()) // 60 != minute:
+        return "wrong_minute"
+    if (consent.topic(msg) != parent["thread"]
             or (msg.reply_to_message and msg.reply_to_message.message_id not in parent["ids"])):
-        return "mismatch"
+        return "wrong_parent"
     if not delivery.member(await bot.get_chat_member(chat, user.id)):
         return "not_member"
     async with runtime.locks[chat]:

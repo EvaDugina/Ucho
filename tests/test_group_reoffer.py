@@ -17,7 +17,7 @@ rig = notice_rig
 pytestmark = pytest.mark.asyncio
 
 
-async def setup(r, **changes):
+async def setup(r, *, sender=None, source_changes=None, **changes):
     hello = await r.active()
     msg = await r.text("Неужели?", parent=hello)
     consent.forget(r.runtime, CHAT, dismiss=False)
@@ -25,6 +25,10 @@ async def setup(r, **changes):
     r.calls.clear()
     original = r.bot.session.side_effect
     source = msg.model_copy(update={"reply_to_message": None, "message_thread_id": hello.message_id})
+    if sender:
+        source = source.model_copy(update={"from_user": source.from_user.model_copy(update=sender)})
+    if source_changes:
+        source = source.model_copy(update=source_changes)
     probe = Message.model_validate(dict(message_id=0, ephemeral_message_id=789, date=r.now,
                                         chat=channel(CHAT), receiver_user=user(OWNER),
                                         reply_to_message=source)).model_copy(update=changes)
@@ -37,12 +41,12 @@ async def setup(r, **changes):
 
     r.bot.session.side_effect = telegram
     return dict(chat=CHAT, mid=msg.message_id, minute=int(msg.date.timestamp()) // 60,
-                text=msg.text, author=user(2)["first_name"], parent_text=FIRST)
+                text=msg.text, author_id=2, parent_text=FIRST)
 
 
 async def test_local_reoffer_after_expiry_once(rig):
     r = rig
-    data = await setup(r)
+    data = await setup(r, sender={"first_name": "Другое имя профиля"})
     async with reoffer.local_requests(r.runtime) as path:
         for status in ("offered", "duplicate"):
             reader, writer = await asyncio.open_unix_connection(path)
@@ -66,13 +70,36 @@ async def test_local_reoffer_after_expiry_once(rig):
     assert await reoffer.repeat(r.runtime, **data) == "already_answered"
 
 
+async def test_same_display_name_does_not_identify_the_sender(rig):
+    data = await setup(rig, sender={"id": 3})
+    assert await reoffer.repeat(rig.runtime, **data) == "wrong_author"
+    assert not rig.runtime.notices and not rig.room.grants
+    assert not any(isinstance(c, SendPrivateNotice) for c in rig.calls)
+    llm._completion.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("changes", "result"), [
+    ({"sender_chat": channel(CHAT)}, "wrong_author"),
+    ({"message_id": 777}, "wrong_source"),
+    ({"edit_date": 1}, "wrong_source"),
+    ({"is_topic_message": True, "message_thread_id": 23}, "wrong_parent"),
+    ({"text": "Изменённый текст"}, "wrong_text"),
+])
+async def test_author_id_alone_is_not_enough(rig, changes, result):
+    data = await setup(rig, source_changes=changes)
+    assert await reoffer.repeat(rig.runtime, **data) == result
+    assert not rig.runtime.notices and not rig.room.grants
+    assert not any(isinstance(c, SendPrivateNotice) for c in rig.calls)
+    llm._completion.assert_not_awaited()
+
+
 @pytest.mark.parametrize("case", ["missing", "wrong_author", "wrong_minute", "wrong_text", "wrong_parent",
                                   "not_owner", "not_member", "granted", "newer", "paused"])
 async def test_reoffer_fails_closed(rig, case):
     r = rig
     data = await setup(r, **({"reply_to_message": None} if case == "missing" else {}))
     if case == "wrong_author":
-        data["author"] = "Другой"
+        data["author_id"] = user(2)["first_name"]
     if case == "wrong_minute":
         data["minute"] += 1
     if case == "wrong_text":
