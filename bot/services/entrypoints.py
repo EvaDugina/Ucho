@@ -1,6 +1,5 @@
 """Общие для действующего и архивного маршрутов обработчики."""
 import logging
-from pathlib import Path
 
 from aiogram.types import FSInputFile, Message, MessageEntity
 
@@ -20,7 +19,7 @@ async def cmd_start(message: Message, *, owner: bool = True) -> None:
     request_runtime.check()
     number, caption = start_caption.choose(message.bot.id)
     await message.answer_photo(
-        photo=FSInputFile(Path(__file__).resolve().parents[1] / "assets" / "start-mirror.jpg"),
+        photo=FSInputFile(start_caption.MIRROR),
         has_spoiler=True,
         caption=caption,
         parse_mode=None,

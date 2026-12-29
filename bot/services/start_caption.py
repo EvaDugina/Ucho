@@ -1,7 +1,10 @@
 """Моноширинные подписи к зеркальцу Лизы по /start."""
+from pathlib import Path
 from random import choice
 
 from .. import request_runtime
+
+MIRROR = Path(__file__).resolve().parents[1] / "assets" / "start-mirror.jpg"
 
 _TITLE = """  ▄███  █   █  ▀███▄   ▄█▄
   █  █  █  ██      █  █▀ ▀█

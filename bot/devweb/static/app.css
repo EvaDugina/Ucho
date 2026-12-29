@@ -50,6 +50,9 @@ body.collapsed #sidebar{display:none}
 .sim-times{display:grid;grid-template-columns:repeat(2,1fr);gap:6px}
 .sim-section{padding:18px 0;border-bottom:1px solid var(--line);margin-bottom:4px}
 .sim-section:first-child{padding-top:0}
+.sim-mirror{margin-top:10px;font-size:13px}
+.sim-mirror summary{cursor:pointer}
+.sim-mirror img{display:block;width:100%;margin-top:8px;border-radius:8px}
 .sim-section p{margin:8px 0 12px;line-height:1.5}
 .sim-section .button,.sim-section .primary{font-size:13px;padding:6px 10px}
 .sim-section .link,#simulation>.link{font-size:13px;margin-top:8px}

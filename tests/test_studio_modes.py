@@ -189,8 +189,8 @@ async def test_notice_is_private_in_studio(tmp_path, model):
             state = await (await client.get(url + path)).json()
             assert "notice" not in state and question not in str(state)
         model.assert_not_awaited()
-        assert (await act(client, url, "info"))["notice"]["details"]
-        await act(client, url, "back")
+        assert "/start g_mine" in panel["notice"]["text"]
+        assert "details" not in panel["notice"]
         state = await act(client, url, "grant")
         assert "notice" not in state and state["messages"][-2]["text"] == question
         assert state["messages"][-1]["parent"] == state["messages"][-2]["id"]

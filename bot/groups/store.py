@@ -242,7 +242,7 @@ class Store:
         return room
 
     def _finish_grant(self, room, sender=None):
-        # Только после явного «Позволяю». Временная запись зашифрована ключом
+        # Только после явного согласия. Временная запись зашифрована ключом
         # периода согласия и исчезает при фиксации очереди вместе с новым seq.
         pending = room.panels.get("_accepted")
         if not pending:

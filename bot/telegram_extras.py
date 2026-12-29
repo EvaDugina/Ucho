@@ -2,31 +2,31 @@
 from __future__ import annotations
 
 from aiogram.methods.base import TelegramMethod
-from aiogram.types import InlineKeyboardMarkup, Message, ReplyParameters
+from aiogram.types import InlineKeyboardMarkup, InputFile, Message, ReplyParameters
 from pydantic import PositiveInt
 
 
-class SendPrivateNotice(TelegramMethod[Message]):
-    # Намеренно отдельный тип. Переход на обычный send_message потерял бы адресата.
-    __api_method__ = "sendMessage"
+class PrivateReply(TelegramMethod[Message]):
+    # Обе адресные отправки проходят проверку получателя в TelegramSession.
     __returning__ = Message
     chat_id: int
-    text: str
     ephemeral_message_parameters: dict[str, PositiveInt]
-    reply_markup: InlineKeyboardMarkup
     reply_parameters: ReplyParameters
     message_thread_id: int | None = None
     disable_notification: bool = True
 
 
-class EditNotice(TelegramMethod[bool]):
-    __api_method__ = "editEphemeralMessageText"
-    __returning__ = bool
-    chat_id: int
-    receiver_user_id: PositiveInt
-    ephemeral_message_id: PositiveInt
-    text: str
+class SendPrivateNotice(PrivateReply):
+    __api_method__ = "sendPhoto"
+    photo: InputFile
+    has_spoiler: bool = True
+    caption: str
     reply_markup: InlineKeyboardMarkup
+
+
+class CheckOriginal(PrivateReply):
+    __api_method__ = "sendMessage"
+    text: str = "Проверяю, к какому сообщению привязать просьбу о разрешении."
 
 
 class DeleteNotice(TelegramMethod[bool]):
