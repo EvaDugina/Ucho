@@ -226,6 +226,58 @@ async def test_expired_pages_do_not_retire_variant_or_keep_articles(rig, model, 
     assert model.await_count == 3
 
 
+async def test_five_feeds_and_paused_stories_before_deduplication(monkeypatch):
+    feed = AsyncMock(return_value=[])
+    monkeypatch.setattr(news, "feed", feed)
+    names, _ = await news.collect(now=TODAY)
+    assert set(names) == {"АСИ", "АиФ", "Коммерсантъ", "Парламентская газета", "ДАН"}
+    assert feed.await_count == 5
+    active = article(source="Коммерсантъ")
+    paused = [article(source=name, url=url, text=TEXT + " Ещё один абзац.")
+              for name, url in news.REGIONAL.items()]
+    doc = day.load(7, day.issue_date())
+    doc.update(names=[*names, *news.REGIONAL], articles={r["id"]: r for r in [*paused, active]})
+    morning = AsyncMock(return_value=[active])
+    monkeypatch.setattr(voice, "morning", morning)
+    await day.prepare(doc)
+    morning.assert_awaited_once_with([active], [])
+    assert await day.edition(7, automatic=True) == (names, [active])
+
+
+async def test_paused_source_in_resumed_and_ready_issues(monkeypatch):
+    old = article(source="SumyPost", url="https://example.org/old")
+    first = article(source="ДАН", url="https://example.org/first")
+    last = article(source="АиФ", url="https://example.org/last")
+    doc = seed(8, [old, first, last])
+    doc.update(names=["SumyPost", "ДАН", "АиФ"], sending={old["id"]: "pending"})
+    day.save(doc)
+    for automatic in (False, True):
+        names, rows = await day.edition(8, automatic=automatic)
+        assert names == ["ДАН", "АиФ"] and len(rows) == 2 and old not in rows
+    assert day.load(8, day.issue_date()) == doc
+
+    doc.update(ready=False, cursor=2, selected=[old["id"], first["id"]], sending={})
+    morning = AsyncMock(return_value=[last])
+    monkeypatch.setattr(voice, "morning", morning)
+    await day.prepare(doc)
+    morning.assert_awaited_once_with([last], [first])
+    assert doc["cursor"] == 2 and doc["selected"] == [first["id"], last["id"]]
+
+
+async def test_old_button_cannot_send_paused_article_to_model(rig, model, monkeypatch):
+    row = article(source="SumyPost")
+    doc = seed(rig.bot.id, [row])
+    doc["names"] = [row["source"]]
+    day.save(doc)
+    with monkeypatch.context() as before:
+        before.setattr(news, "PAUSED", set())
+        await private(rig, "/news")
+        menu = await click(rig, "Выбрать новость")
+    mount(rig)
+    assert "источник временно отключён" in (await click(rig, "1 ·", menu)).text
+    model.assert_not_awaited()
+
+
 async def test_regional_short_feed_pages_stop_at_previous_poll(monkeypatch):
     url = news.REGIONAL["SumyPost"]
 

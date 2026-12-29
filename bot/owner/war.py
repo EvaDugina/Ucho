@@ -525,6 +525,8 @@ class WarMenu:
                 if not article:
                     raise news.Unreadable
                 row = article
+            if row["source"] in news.PAUSED:
+                raise news_day.Notice("Этот источник временно отключён. Открой /news заново.")
             materials = [await news.read(row)]
             war = {"kind": "list", "feeds": names, "issue": news_day.label(news_day.issue_date())}
         elif action == "again":

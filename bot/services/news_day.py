@@ -142,9 +142,23 @@ async def gather(bot_id, now, start):
         save(doc)
 
 
+def exclude_paused(doc):
+    """Лента могла быть отключена между сбором, порциями отбора и показом выпуска."""
+    if news.PAUSED.isdisjoint(doc["names"]):
+        return
+    doc["names"] = [name for name in doc["names"] if name not in news.PAUSED]
+    articles = doc["articles"]
+    doc["articles"] = {i: row for i, row in articles.items() if row["source"] not in news.PAUSED}
+    doc["selected"] = [i for i in doc["selected"] if i in doc["articles"]]
+    if "cursor" in doc:
+        # Сохраняем границу уже прочитанной части, даже если её длина изменилась.
+        doc["cursor"] = sum(i in doc["articles"] for i in list(articles)[:doc["cursor"]])
+
+
 async def prepare(doc):
     if doc["ready"]:
         return
+    exclude_paused(doc)
     if not doc["names"]:
         raise Notice("Не удалось прочитать ленты.")
     if not doc.get("frozen"):
@@ -208,6 +222,8 @@ async def run(bot_id):
 
 async def edition(bot_id, *, automatic=False):
     doc = load(bot_id, issue_date())
+    # Уже выпущенную подборку фильтруем только для показа, сохраняя журнал доставок.
+    exclude_paused(doc)
     if doc.get("unavailable"):
         raise Notice("Не удалось прочитать ленты. Можно прислать свой материал.")
     if not doc["names"]:
@@ -278,7 +294,7 @@ def available(bot_id, rows, book):
                 save(doc)
     remaining = [r for r in rows if r["id"] not in busy and (bot_id, r["id"]) not in _active]
     if not remaining:
-        if len(doc["used"]) < len(doc["selected"]):
+        if any(r["id"] not in doc["used"] for r in rows):
             raise Notice("Оставшиеся истории уже выбраны для других записей.")
         raise Notice("Все истории этой подборки уже использованы. Можно выбрать новость вручную.")
     return remaining
