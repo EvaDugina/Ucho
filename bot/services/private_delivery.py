@@ -6,8 +6,8 @@ import logging
 import secrets
 import time
 
-from aiogram.exceptions import TelegramRetryAfter
-from aiogram.types import InlineKeyboardMarkup, Message
+from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
+from aiogram.types import InlineKeyboardMarkup, Message, ReplyKeyboardRemove
 
 from .. import formatting, model_context, session, session_log, userctx
 from .. import request_runtime as runtime
@@ -22,6 +22,9 @@ from . import dialogue_pause, reply_quote
 log = logging.getLogger(__name__)
 ASK = "Не уверена, дошло ли моё письмо. Прислать его ещё раз?"
 MORE = "Не уверена, дошло ли продолжение. Дослать его?"
+LEGACY_CHOICES = " Ответь на это сообщение «да», «дошло» или «нет»."
+LEGACY_CLOSED = "Вопрос о доставке уже закрыт. Для разговора напиши мне отдельным сообщением."
+LEGACY_RESET = "Убрала подсказку об ответе на старый вопрос о доставке."
 DECISIONS = {"resend": "resend_requested", "received": "confirmed_by_user", "decline": "declined"}
 
 
@@ -233,6 +236,9 @@ def _superseded(record, letter):
 
 async def clarify(bot):
     record = journal.bot_state(journal.load_state(), bot.id)
+    if "legacy_reply_reset" in record:
+        await reset_legacy_reply(bot)
+        record = journal.bot_state(journal.load_state(), bot.id)
     latest = record["latest"]
     reconcile(bot.id, latest)
     letter = latest.get("delivery")
@@ -401,15 +407,60 @@ async def fulfill(bot, letter):
         await resend(bot, letter)
 
 
+def accept_reply(message, record):
+    """В старых клиентах ForceReply может возвращаться при каждом открытии лички."""
+    parent, bot = message.reply_to_message, message.bot
+    letter = record["latest"].get("delivery")
+    decided = decide(message, letter)
+    # После закрытия вопроса ключ inline-кнопок тоже исчезает. Отличить старую
+    # клавиатуру можно по исходному тексту Лизы, а не по отсутствию ключа.
+    if (parent and parent.message_id == record.get("delivery_prompt")
+            and parent.chat.id == message.chat.id == userctx.current_uid()
+            and parent.from_user and parent.from_user.is_bot and parent.from_user.id == bot.id
+            and parent.text in (ASK + LEGACY_CHOICES, MORE + LEGACY_CHOICES)):
+        if not decided and letter and letter.get("prompt") == parent.message_id and letter["status"] == "unknown":
+            return False
+        key = f"force-reply:{parent.message_id}"
+        if not journal._seen(record, bot.id, key):
+            record["seen"].append(key)
+            record["legacy_reply_reset"] = "accepted" if decided else "closed"
+    return decided
+
+
+async def reset_legacy_reply(bot):
+    state = journal.load_state()
+    record = journal.bot_state(state, bot.id)
+    reset = record.pop("legacy_reply_reset", None)
+    if reset not in ("accepted", "closed"):
+        return
+    # Только одна попытка, в том числе при обрыве после отправки. Восстановление
+    # самого письма не должно зависеть от доступности служебного уведомления.
+    journal.save_state(state)
+    uid = userctx.current_uid()
+    try:
+        sent = await bot.send_message(uid, LEGACY_RESET if reset == "accepted" else LEGACY_CLOSED,
+                                      reply_markup=ReplyKeyboardRemove(), disable_notification=True)
+    except (TelegramAPIError, OSError, TimeoutError):
+        log.warning("Не удалось снять принудительный ответ на старый вопрос о доставке")
+        return
+    if service := office(bot):
+        service.ui.store.remember_service(uid, sent.message_id)
+
+
 async def respond(message):
     uid, bot = message.chat.id, message.bot
     with userctx.user_scope(uid):
         async with runtime.admission_lock(bot.id, uid):
-            letter = current(bot.id)
-            if not decide(message, letter) or not save(letter):
+            state = journal.load_state()
+            record = journal.bot_state(state, bot.id)
+            decided = accept_reply(message, record)
+            if not decided and "legacy_reply_reset" not in record:
                 return
-            if letter["status"] in {"resend_requested", "ask_again"}:
+            journal.save_state(state)
+            if decided and record["latest"]["delivery"]["status"] in {"resend_requested", "ask_again"}:
                 await clarify(bot)
+            elif "legacy_reply_reset" in record:
+                await reset_legacy_reply(bot)
 
 
 async def resend(bot, letter):

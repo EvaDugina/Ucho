@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from aiogram.methods import EditMessageReplyMarkup, SendMessage
-from aiogram.types import Update
+from aiogram.types import ReplyKeyboardRemove, Update
 from mvp_harness import call_info, dispatcher, rawstate
 from test_apples import CHOSEN, REACTION
 from test_preflight_boundaries import backlog, delivery_tap, dm, drain, uncertain
@@ -27,6 +27,70 @@ from bot.services import (
 
 tg = tg_fixture
 pytestmark = pytest.mark.asyncio
+
+
+def old_question(tg, parent, question=delivery.ASK):
+    return {**parent, "from": {"id": tg.bot.id, "is_bot": True, "first_name": "Лиза"},
+            "text": question + " Ответь на это сообщение «да», «дошло» или «нет»."}
+
+
+@pytest.mark.parametrize("offline", [False, True])
+@pytest.mark.parametrize("question", [delivery.ASK, delivery.MORE])
+async def test_closed_force_reply_is_removed_once(tg, stub_completion, offline, question):
+    parent = old_question(tg, await uncertain(tg, stub_completion, legacy=True), question)
+    state = journal.load_state()
+    record = journal.bot_state(state, tg.bot.id)
+    journal.replace_latest(record, {"id": "message:2100"})
+    journal.save_state(state)
+    before = len(tg.calls)
+    updates = [dm(tg.uid, 2200 + i, text, parent) for i, text in enumerate(("Привет ещё раз", "да"))]
+    if offline:
+        await backlog(tg, updates)
+    else:
+        for update in updates:
+            await dispatcher(tg)._process_update(tg.bot, update)
+    await rr.shutdown()
+    await backlog(tg, updates)
+    await backlog(tg, [])
+    reset, = tg.calls[before:]
+    assert reset.text == delivery.LEGACY_CLOSED and reset.chat_id == tg.uid
+    assert isinstance(reset.reply_markup, ReplyKeyboardRemove) and reset.disable_notification
+    assert not reset.reply_parameters
+    assert rawstate(tg)["latest"] == {"id": "message:2100"}
+    assert [e["text"] for e in session_log.iter_events()] == ["Привет"]
+
+
+@pytest.mark.parametrize("offline", [False, True])
+async def test_reset_failure_does_not_cancel_resend(tg, stub_completion, offline):
+    parent = old_question(tg, await uncertain(tg, stub_completion, legacy=True))
+    attempts = []
+
+    async def timeout(bot, method, **kwargs):
+        if isinstance(method, SendMessage) and isinstance(method.reply_markup, ReplyKeyboardRemove):
+            attempts.append(method.text)
+            raise TimeoutError
+        return await tg.transport(bot, method, **kwargs)
+
+    tg.bot.session.side_effect = timeout
+    update = dm(tg.uid, 2210, "да", parent)
+    if offline:
+        await backlog(tg, [update])
+    else:
+        await dispatcher(tg)._process_update(tg.bot, update)
+    await backlog(tg, [update])
+    assert attempts == [delivery.LEGACY_RESET]
+    assert delivery.current(tg.bot.id)["status"] == "sent"
+    assert call_info(tg).count(REACTION["text"]) == 1
+
+
+async def test_closed_inline_question_and_foreign_reply_do_not_reset(tg, stub_completion):
+    parent = old_question(tg, await uncertain(tg, stub_completion))
+    await dispatcher(tg)._process_update(tg.bot, delivery_tap(tg, 2220, "decline"))
+    before = call_info(tg)
+    await backlog(tg, [dm(tg.uid, 2221, "да", dict(parent, text=delivery.ASK)),
+                       dm(tg.uid, 2222, "да", {**parent, "from": {**parent["from"], "id": tg.bot.id + 1}})])
+    assert call_info(tg) == before
+    assert delivery.current(tg.bot.id)["status"] == "declined"
 
 
 @pytest.mark.parametrize("offline", [False, True])

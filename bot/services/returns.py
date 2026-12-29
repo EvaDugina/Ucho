@@ -53,8 +53,8 @@ def collect(bot, message, *, reviewed=False, live=False):
         parent = message.reply_to_message
         if not text.startswith("/"):
             if parent and parent.message_id == record.get("delivery_prompt"):
-                from .private_delivery import decide
-                decide(message, record["latest"].get("delivery"))
+                from .private_delivery import accept_reply
+                accept_reply(message, record)
                 record["seen"].append(identity)
                 journal.save_state(state)
                 return True
