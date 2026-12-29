@@ -109,6 +109,8 @@ class NewsPages:
         choices = [("Ещё вариант", "again", war), ("Другой повод", "menu", None)]
         if "line" in war:
             choices.extend((label, "view", (sid, war, view)) for label, view in news_format.alternatives(war))
+        # В сохранённых клавиатурах Telegram номер действия входит в callback.
+        choices.append(("Прислать свою", "own", None))
         return choices
 
     async def post(self, text, screen, choices, *, entities=None, replace=None):

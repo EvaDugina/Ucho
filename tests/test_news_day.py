@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from test_admin_expansion import rig as admin_rig
 from test_owner import click, mount, private
-from test_war import ANSWER, TEXT, article
+from test_war import ANSWER, TEXT, article, other_news
 from test_war import model as news_model
 
 from bot import config, lisa_mode, session_log, userctx
@@ -178,8 +178,7 @@ async def test_send_reserves_then_uses_on_saved_draft(rig, model):
     assert (await click(rig, "Без адресата")).text == ANSWER
     assert day.load(bot, day.issue_date())["used"] == [row["id"]]
     assert [c.args[0] for c in model.await_args_list] == ["war_occasion", "lisa_war"]
-    await private(rig, "/news")
-    assert "уже использованы" in (await click(rig, "Лиза выберет")).text
+    assert "уже использованы" in (await private(rig, "/news")).text
 
 
 async def test_uncertain_personal_delivery_waits_for_owner(rig, model):
@@ -187,8 +186,7 @@ async def test_uncertain_personal_delivery_waits_for_owner(rig, model):
     bot = rig.bot.id
     seed(bot, [row])
     day.delivery(bot, row, "sending", f"war-{bot}-abc")
-    await private(rig, "/news")
-    assert "получить запись" in (await click(rig, "Лиза выберет")).text
+    assert "получить запись" in (await private(rig, "/news")).text
     model.assert_not_awaited()
     await click(rig, "Не дошла")
     assert (await click(rig, "Лиза выберет")).text == ANSWER
@@ -206,14 +204,13 @@ async def test_cancel_automatic_send_frees_first_story(rig, model):
     with pytest.raises(day.Notice, match="выбраны"):
         day.available(rig.bot.id, [row], rig.service.publisher.book)
     await click(rig, "Отмена", menu)
-    await private(rig, "/news")
-    assert (await click(rig, "Лиза выберет")).text == ANSWER
+    assert (await private(rig, "/news")).text == ANSWER
 
 
 async def test_expired_pages_do_not_retire_variant_or_keep_articles(rig, model, monkeypatch):
     row = article()
     seed(rig.bot.id, [row])
-    await private(rig, "/news")
+    await other_news(rig)
     page = await click(rig, "Выбрать новость")
     reply = await click(rig, "1 ·", page)
     assert TEXT not in rig.service.publisher.war.pages.path.read_text("utf-8")
@@ -271,7 +268,7 @@ async def test_old_button_cannot_send_paused_article_to_model(rig, model, monkey
     day.save(doc)
     with monkeypatch.context() as before:
         before.setattr(news, "PAUSED", set())
-        await private(rig, "/news")
+        await other_news(rig)
         menu = await click(rig, "Выбрать новость")
     mount(rig)
     assert "источник временно отключён" in (await click(rig, "1 ·", menu)).text

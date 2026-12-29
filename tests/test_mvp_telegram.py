@@ -209,10 +209,9 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
     r = full
     generate = AsyncMock(return_value=SimpleNamespace(terminal_text=lambda: "Тестовая находка"))
     monkeypatch.setattr(waiting_messages, "generate_finding", generate)
-    personal = AsyncMock(return_value={"heading": "Здесь.", "text": "Тестовая реплика",
+    personal = AsyncMock(return_value={"heading": "Здесь.", "dateline": "", "text": "Тестовая реплика",
                                        "anchor": "реплика", "lead": "Повод."})
     monkeypatch.setattr(war_voice, "personal", personal)
-    await private(r, "/news")
     from bot.services import news_day
     rows = [dict(text="Новость", id=str(i), issue=news_day.issue_date().isoformat(),
                  date="2026-12-28T10:00:00+03:00", title="Тема") for i in range(3)]
@@ -221,7 +220,7 @@ async def test_war_repeated_update_vs_waiting(full, monkeypatch):
                ready=True, frozen=True, used=[], sending={})
     news_day.save(doc)
     monkeypatch.setattr(war_voice, "occasion", AsyncMock(side_effect=lambda choices: (choices[0], "plain")))
-    await click(r, "Лиза выберет")
+    await private(r, "/news")
     personal.assert_awaited_once()
     personal.reset_mock()
     counts = []
@@ -262,14 +261,15 @@ async def test_ambiguous_source_waits_for_author(full, monkeypatch):
     mount(r)
     attach(r, monkeypatch)
     await r.dp.feed_update(r.bot, dm(901, "Текст для выбора"))
-    assert pending_input(r.bot.id, OWNER)["material"] and not events()
+    assert pending_input(r.bot.id, OWNER)["material"] and [e["text"] for e in events()] == ["/news"]
     mount(r)
     attach(r, monkeypatch)
     r.bot.get_updates = AsyncMock(return_value=[])
     await recovery.process_offline_backlog(r.bot, r.dp)
     await click(r, "Для разговора")
     assert not pending_input(r.bot.id, OWNER)
-    assert len(events()) == 1 and events()[0]["metadata"]["ask_event_id"] == "ask"
+    answer, = [e for e in events() if e["kind"] != "war"]
+    assert answer["metadata"]["ask_event_id"] == "ask"
 
 
 async def test_offline_source_is_quarantined(full):
@@ -280,9 +280,9 @@ async def test_offline_source_is_quarantined(full):
     await click(r, "Прислать свою")
     r.bot.get_updates = AsyncMock(side_effect=[[dm(910, "Текст во время простоя")], []])
     await recovery.process_offline_backlog(r.bot, r.dp)
-    assert pending_input(r.bot.id, OWNER)["material"] and not events()
+    assert pending_input(r.bot.id, OWNER)["material"] and [e["text"] for e in events()] == ["/news"]
     await click(r, "Отмена")
-    assert not pending_input(r.bot.id, OWNER) and not events()
+    assert not pending_input(r.bot.id, OWNER) and [e["text"] for e in events()] == ["/news"]
     apple_telegram._write.assert_not_awaited()
 
 
@@ -324,5 +324,6 @@ async def test_waiting_decision_does_not_swallow_new_letters(full):
     assert await recovery.process_offline_backlog(r.bot, r.dp)
     await request_runtime._active[(r.bot.id, OWNER)].task
     assert pending_input(r.bot.id, OWNER)["material"]["source"][0] == "Материал"
-    assert [e["text"] for e in events()] == ["А ещё привет", "Как ты?"]
+    assert [e["text"] for e in events() if e["kind"] != "war"] == ["А ещё привет", "Как ты?"]
+    assert [e["text"] for e in events() if e["kind"] == "war"] == ["/news"]
     apple_telegram._write.assert_awaited_once()

@@ -11,7 +11,7 @@ from test_apples import tg as telegram
 from test_delegates import EDITOR, grant
 from test_groups import OWNER, user
 from test_owner import click, mount, private
-from test_war import ANSWER, TEXT, article
+from test_war import ANSWER, TEXT, article, other_news
 from test_war import model as news_model
 
 from bot import request_runtime, session_log, userctx
@@ -50,7 +50,7 @@ def feeds(monkeypatch, rig):
 
 
 async def select(rig):
-    await private(rig, "/news")
+    await other_news(rig)
     return await click(rig, "Выбрать новость")
 
 
@@ -77,7 +77,7 @@ async def test_waiting_covers_fetch_and_ends_before_result(rig, feeds, model, mo
 
     feeds.side_effect = fetch
     monkeypatch.setattr(news, "read", fetch)
-    await private(rig, "/news")
+    await other_news(rig)
     for count, label in enumerate(("Выбрать новость", "1 ·"), 1):
         entering.clear()
         release.clear()
@@ -127,12 +127,30 @@ async def test_all_open_pages_and_variants_survive_until_next_command(rig, edits
     feeds.assert_awaited_once()
     new = await private(rig, "/news")
     assert feeds.await_count == 2
+    feeds.assert_awaited_with(rig.bot.id, automatic=True)
     assert all(m.message_id in removed(edits) for m in messages)
     await click(rig, "2 ·", first)
     await click(rig, "Ещё вариант", another)
+    await click(rig, "Прислать свою", another)
     await click(rig, "← Назад", second)
     assert rig.sent[-1][0] == new and new.message_id not in removed(edits)
-    assert (await click(rig, "3 ·", new)).text == ANSWER
+    assert new.text == ANSWER
+    await click(rig, "Другой повод", new)
+    await click(rig, "Выбрать новость")
+    assert (await click(rig, "3 ·")).text == ANSWER
+
+
+async def test_submit_own_from_saved_selection_after_restart(rig, feeds, model):
+    first = await select(rig)
+    reply = await click(rig, "1 ·", first)
+    mount(rig)
+    prompt = await click(rig, "Прислать свою", reply)
+    assert "следующим сообщением" in prompt.text
+    assert (await private(rig, TEXT)).text == ANSWER
+    data = json.loads(model.await_args.args[1][1]["content"])
+    assert data["news"]["text"] == TEXT and "url" not in data["news"]
+    assert rig.sent[-1][1]["reply_parameters"] is None
+    assert (await click(rig, "2 ·", first)).text == ANSWER
 
 
 async def test_selection_is_bound_to_message_owner_and_callback(rig, edits, feeds, model):
@@ -186,7 +204,8 @@ async def test_clicks_during_writing(rig, edits, feeds, model, monkeypatch, repl
         entered.set()
         await release.wait()
         answers.append(war["material"]["title"])
-        return {"heading": "Здесь.", "text": answers[-1], "anchor": "Событие", "lead": "Повод.", "mood": "тихо"}
+        return {"heading": "Здесь.", "dateline": "", "text": answers[-1], "anchor": "Событие",
+                "lead": "Повод.", "mood": "тихо"}
 
     monkeypatch.setattr(war_voice, "personal", write)
     first = await select(rig)
@@ -200,6 +219,7 @@ async def test_clicks_during_writing(rig, edits, feeds, model, monkeypatch, repl
         assert len(rig.findings) == 3 and rig.bot.delete_message.await_count == 1
         assert first.message_id not in removed(edits)
         if replace == "/news":
+            feeds.side_effect = news_day.Notice("Новостей пока нет.")
             await private(rig, "/news")
         elif replace:
             await click(rig, replace, first)
@@ -240,8 +260,8 @@ async def test_personal_choice_does_not_bind_to_send_draft(rig, edits, feeds, mo
 
 
 async def test_replace_and_failed_removal_do_not_open_stale_actions(rig, edits, feeds, model):
-    old = await private(rig, "/news")
-    first = await private(rig, "/news")
+    old = await other_news(rig)
+    first = await other_news(rig)
     assert old.message_id in removed(edits)
     edits.side_effect = TimeoutError
     await click(rig, "Выбрать новость", first)

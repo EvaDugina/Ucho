@@ -312,6 +312,11 @@ class Publisher(SelectionFlow, Review):
         if not self.book.current(item):
             raise Unavailable("Черновик недоступен.")
         if not item.text:
+            if item.mode == "war" and item.war.get("view") == "link" and news_format.needs_anchor(item.war):
+                return await self.ui.post("Правка сохранена. Осталось выбрать фразу для ссылки.\n" + item.war["line"],
+                                          self.button(item, "Со ссылкой", "news_view", "link"),
+                                          self.button(item, "Править текст", "ask_replace"),
+                                          self.button(item, "Отмена", "cancel"))
             retry = "choose" if item.audience == "one" and not item.parent else "another"
             actions = [self.button(item, "Попробовать ещё раз", retry)]
             if item.audience == "one":
@@ -564,10 +569,14 @@ class Publisher(SelectionFlow, Review):
                 prompt = "Ответь на это сообщение замечаниями для автора."
             elif action == "ask_replace" and item.mode == "war":
                 budget = LIMIT - news_format.prefix_size(item.war)
-                prompt = f"Пришли только новую реплику Лизы до {budget} знаков. Заголовок или цитату добавит бот."
+                prompt = f"Пришли только новую реплику Лизы до {budget} знаков."
                 if item.war.get("view") == "link":
+                    if budget < LIMIT:
+                        prompt += " Строку с местом или временем добавит бот."
                     prompt += (" Выдели слова и прикрепи ссылку на исходную статью средствами Telegram. "
                                "Если пропустишь ссылку, Лиза сама выберет фразу.")
+                else:
+                    prompt += " Заголовок или цитату добавит бот."
             mid = await self.ui.post(prompt, reply=True)
             self.edits[mid] = (item.id, item.version, action.removeprefix("ask_"))
             return
@@ -608,10 +617,16 @@ class Publisher(SelectionFlow, Review):
                 if size > LIMIT:
                     return await self.too_long(item, size)
                 auto = view == "link" and news_format.needs_anchor(war)
-                if view not in news_format.available(war):
-                    war["view"] = "plain"
+                choices = news_format.available(war)
+                if auto and not choices:
+                    # С короткой строкой места и времени правка может поместиться только
+                    # в этом виде. До выбора фразы сохраняем слова, но не разрешаем отправку.
+                    item.text, item.entities = "", []
+                else:
+                    if view not in choices:
+                        war["view"] = "plain" if "plain" in choices else "quote"
+                    item.text, item.entities = news_format.render(war)
                 item.war = war
-                item.text, item.entities = news_format.render(war)
             else:
                 item.entities = []
                 item.text = arg
@@ -623,7 +638,8 @@ class Publisher(SelectionFlow, Review):
                 try:
                     await self.link_entry(item)
                 except LLMError:
-                    await self.ui.post("Правка сохранена. Не удалось выбрать фразу. Нажми «Со ссылкой» ещё раз.")
+                    if item.text:
+                        await self.ui.post("Правка сохранена. Не удалось выбрать фразу. Нажми «Со ссылкой» ещё раз.")
         else:
             if not self.chief and self.runtime.paused():
                 raise Unavailable("Идёт обслуживание. Продолжи работу после возвращения Лизы.")

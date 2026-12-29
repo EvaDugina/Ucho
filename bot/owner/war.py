@@ -26,20 +26,6 @@ MODES = {
 }
 
 
-def preference(bot_id, kind=None):
-    path = userctx.user_root() / "_war_mode.json"
-    if path.is_symlink():
-        raise Unavailable("Настройки /news недоступны.")
-    try:
-        data = json.loads(path.read_text("utf-8"))
-    except FileNotFoundError:
-        data = {}
-    if kind is not None:
-        data[str(bot_id)] = kind
-        atomic_write_json(path, data)
-    return data.get(str(bot_id))
-
-
 def submitted(message, args=None):
     text = args or message.text or message.caption or ""
     forward = message.forward_origin
@@ -150,8 +136,9 @@ class WarMenu:
         action, arg = choice
         if action == "page":
             return await self.pages.show(arg)
-        if action == "menu":
-            return await self.start()
+        if action in {"menu", "own"}:
+            # Следующее сообщение принимает основное меню, а не разовая задача подборки.
+            return await self.start(own=action == "own")
         if action == "cancel":
             self.pages.cancel()
             if not self.target and not self.material:
@@ -291,7 +278,7 @@ class WarMenu:
         if pending:
             self.persist()
 
-    async def start(self, message=None, args=None, *, target=None):
+    async def start(self, message=None, args=None, *, target=None, own=False):
         if self.pending and self.material:
             return await self.clarify()
         await self.close_step()
@@ -309,9 +296,9 @@ class WarMenu:
                 if parent and not args:
                     self.parent = parent.message_id
                 return await self.act(key, "input", submitted(message if args else parent, args))
-            kind = preference(self.ui.bot.id)
-            if kind in MODES:
-                return await self.act(key, kind)
+            return await self.act(key, "auto")
+        if own:
+            return await self.act(key, "own")
         await self.menu(key)
 
     async def menu(self, key):
@@ -365,9 +352,8 @@ class WarMenu:
             return await self.menu(key)
         if action == "page":
             return await self.page(key, *arg)
-        if not self.target and action in MODES:
-            preference(self.ui.bot.id, action)
         if action == "own":
+            self.parent = None
             self.step = "source"
             self.pending = key
             self.saved_version = self.ui.version
@@ -466,8 +452,10 @@ class WarMenu:
                 notice = str(exc)
             if self.revision is not None:
                 return await self.ui.post(notice)
-            await self.post(notice, ("Другой повод", self.act, key, "menu"),
-                            ("Отмена", self.act, key, "cancel"))
+            actions = [("Другой повод", self.act, key, "menu")]
+            if action == "auto" and not self.target:
+                actions.append((MODES["own"], self.act, key, "own"))
+            await self.post(notice, *actions, ("Отмена", self.act, key, "cancel"))
         finally:
             self.pages.jobs.discard(task)
 
@@ -582,8 +570,8 @@ class WarMenu:
         else:
             views = [(label, self.switch, key, sid, war, view) for label, view in news_format.alternatives(war)]
             mid = await self.post(text, ("Ещё вариант", self.act, key, "again", war),
-                                  ("Другой повод", self.act, key, "menu"), *views,
-                                  widths=(2,), entities=entities, replace=replace,
+                                  ("Другой повод", self.act, key, "menu"), (MODES["own"], self.act, key, "own"),
+                                  *views, widths=(2, 1, 2), entities=entities, replace=replace,
                                   parent=self.parent, require_parent=True)
             if key == self.current:
                 self.reply_mid = mid

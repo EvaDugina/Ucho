@@ -20,8 +20,8 @@ def _url(material):
 
 def prepare(war, result):
     """Сохраняем части независимо, чтобы смена вида не меняла ни слова."""
-    war.update(heading=result["heading"], line=result["text"], lead=result["lead"],
-               anchor=result["anchor"])
+    war.update(heading=result["heading"], dateline=result["dateline"], line=result["text"],
+               lead=result["lead"], anchor=result["anchor"])
     war.pop("anchor_start", None)
     if war.get("view") not in available(war):
         war["view"] = "plain"
@@ -47,9 +47,22 @@ def manual(war, line, entities):
     return updated
 
 
-def prefix_size(war):
-    prefix = war.get("lead" if war.get("view") == "quote" else "heading")
+def _prefix(war, view):
+    if view == "quote":
+        return war["lead"]
+    if view == "link":
+        # У ранних записей ссылка стояла в пояснении. Из старой пометы место не угадываем.
+        return war["lead"] if "heading" not in war else war.get("dateline", "")
+    return war.get("heading", "")
+
+
+def prefix_size(war, view=None):
+    prefix = _prefix(war, view or war.get("view", "plain"))
     return len(prefix) + 1 if prefix else 0
+
+
+def _link_fits(war):
+    return len(war["line"]) + prefix_size(war, "link") <= 300 and bool(_url(war["material"]))
 
 
 def _position(war):
@@ -73,17 +86,15 @@ def available(war):
         # Старые кнопки и уже сохранённые черновики читаем в их исходном формате.
         if "quote" in result and war.get("anchor") and war["anchor"] in lead and _url(war["material"]):
             result["link"] = LABELS["link"]
-    elif len(war["heading"]) + 1 + len(line) > 300:
-        return result
-    elif _url(war["material"]) and _position(war) is not None:
+    elif _position(war) is not None and _link_fits(war):
         result["link"] = LABELS["link"]
-    result["plain"] = LABELS["plain"]
+    if len(line) + prefix_size(war, "plain") <= 300:
+        result["plain"] = LABELS["plain"]
     return result
 
 
 def needs_anchor(war):
-    return ("heading" in war and not war.get("anchor") and "plain" in available(war)
-            and bool(_url(war["material"])))
+    return "heading" in war and not war.get("anchor") and _link_fits(war)
 
 
 def alternatives(war):
@@ -97,7 +108,9 @@ def render(war):
     choices = available(war)
     if not choices:
         raise ValueError("Запись длиннее 300 знаков")
-    view = war["view"] if war.get("view") in choices else ("plain" if "plain" in choices else "quote")
+    view = war.get("view", "plain")
+    if view not in choices:
+        view = "plain" if "plain" in choices else next(iter(choices))
     legacy = "heading" not in war
     line = paragraph(war["line"]) if legacy else war["line"]
     if view == "quote":
@@ -108,9 +121,12 @@ def render(war):
             return line, []
         lead = war["lead"]
         return lead + " " + line, [_link(war, lead[:lead.index(war["anchor"])])]
-    heading = war["heading"]
-    marks = [dict(type="italic", offset=0, length=formatting.units(heading))]
-    prefix = heading + "\n"
+    heading = _prefix(war, view)
+    marks = []
+    prefix = ""
+    if heading:
+        marks.append(dict(type="bold" if view == "link" else "italic", offset=0, length=formatting.units(heading)))
+        prefix = heading + "\n"
     if view == "link":
         marks.append(_link(war, prefix + line[:_position(war)]))
     return prefix + line, marks

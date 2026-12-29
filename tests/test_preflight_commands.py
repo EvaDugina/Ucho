@@ -50,7 +50,8 @@ async def test_interrupt_after_material(rig, monkeypatch, draft):
     assert await recovery.process_offline_backlog(rig.bot, rig.dp)
     with userctx.user_scope(OWNER):
         raw = [r for r in session_log.iter_events() if r["kind"] == "war"]
-    assert len(raw) == 1 and raw[0]["text"] == TEXT
+    # Команда и свой материал могут попасть в разные файлы в одну секунду.
+    assert sorted(r["text"] for r in raw) == ([TEXT] if draft else ["/news", TEXT])
     step = pending_input(rig.bot.id, OWNER)
     print(
         "WAR rows",
@@ -68,7 +69,7 @@ async def test_interrupt_after_material(rig, monkeypatch, draft):
     await click(rig, "Продолжить")
     assert not pending_input(rig.bot.id, OWNER)
     with userctx.user_scope(OWNER):
-        assert len([r for r in session_log.iter_events() if r["kind"] == "war"]) == 1
+        assert [r for r in session_log.iter_events() if r["kind"] == "war"] == raw
     war_news.manual.assert_awaited_once()
 
 

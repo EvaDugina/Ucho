@@ -18,7 +18,7 @@ async def test_preserve_qualifications_and_keep_source_private(monkeypatch, wart
     material["url"] = "https://example.org/news"
     model = AsyncMock(side_effect=[
         Completion('{"choice":1}', "stub"),
-        Completion(json.dumps({"heading": "Готовят обмен.", "text": answer, "mood": "тихо",
+        Completion(json.dumps({"heading": "Готовят обмен.", "dateline": "", "text": answer, "mood": "тихо",
                                "lead": text, "anchor": "рубашку"}), "stub"),
     ])
     monkeypatch.setattr(llm, "_completion", model)
