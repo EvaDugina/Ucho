@@ -125,7 +125,7 @@ function Receive-UchoRelease($Reader,$Rsa,[string]$Image,[string]$Root) {
                     if ($terminal -or ($Matches[1] -eq 'LIVE' -and !$approved) -or ($Matches[1] -eq 'CURRENT' -and $attempt)) { throw 'Нет подтверждения' }
                     $terminal = $true
                     Write-Output $line
-                } elseif ($line -cmatch '^(HEAD [a-f0-9]{40}|TESTED sha256:[a-f0-9]{64}|BACKUP ucho-bot:rollback-[a-f0-9]{64}|NOTES (SENT|UNCONFIRMED)|WARN release-marker)$') {
+                } elseif ($line -cmatch '^(HEAD [a-f0-9]{40}|TESTED sha256:[a-f0-9]{64}|BACKUP ucho-bot:rollback-[a-f0-9]{64}|NOTES (SENT|UNCONFIRMED)|WARN (release-marker|image-retention))$') {
                     Write-Output $line
                 } else { throw 'Неверный ответ' }
             } catch {

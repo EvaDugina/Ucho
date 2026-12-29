@@ -65,6 +65,8 @@ case "$*" in
         if [[ $fault == writer_before || ( $fault == writer_late && -f taken ) ]]; then echo "$config"; fi;;
     'container ls -aq '*'name=^/ucho-cutover-'*)
         if [[ -f helper ]]; then echo "$next"; fi;;
+    'container ls -aq --filter ancestor='*)
+        if [[ -f "used-${5#ancestor=}" ]]; then echo "$next"; fi;;
     'container ls '*) echo "$id";;
     'stop '*)
         if [[ $image == "$old" ]]; then
@@ -95,7 +97,18 @@ case "$*" in
     'volume inspect '*)
         [[ ${!#} == ucho_group-keys ]]
         cat volume;;
+    'image ls -q --no-trunc --filter reference=ucho-bot:rollback-*')
+        for meta in meta-sha256:*; do
+            if [[ -f $meta ]]; then echo "${meta#meta-}"; fi
+        done;;
+    'image rm --no-prune '*)
+        [[ $fault != rm_failed ]]
+        echo "${*:4}" >>removed;;
     'image inspect '*)
+        if [[ $4 == *RepoTags* ]]; then
+            cat "meta-$5"
+            exit
+        fi
         if [[ $4 == *org.ucho.overlay* ]]; then
             [[ $fault != wrong_overlay ]]
             if [[ $fault == auto ]]; then git -C source rev-parse HEAD^{tree}; else git -C app rev-parse HEAD^{tree}; fi
@@ -401,6 +414,61 @@ else exec /usr/bin/git "$@"; fi
             self.git("-C", "source", "push", "--atomic", "--no-follow-tags", "--recurse-submodules=no",
                      "origin", *updates)
         return ["deploy", self.target, *response[1:], "f"*844, version, tag]
+
+    def rollback_image(self, digit, created, *extra, used=False, legacy=False):
+        digest = digit * 64
+        image = "sha256:" + digest
+        tags = ["ucho-bot:rollback-" + (digest[:7] if legacy else digest), *extra]
+        (self.lab / ("meta-" + image)).write_text(" ".join([created, *tags]) + " \n")
+        for tag in tags:
+            (self.lab / tag).write_text(image + "\n")
+        if used:
+            (self.lab / ("used-" + image)).touch()
+
+    def test_rotate_after_live_only(self):
+        # Предыдущая сборка старше остальных. Даты в разных часовых поясах.
+        self.rollback_image("a", "2026-11-01T00:00:00Z")
+        self.rollback_image("1", "2026-12-01T10:00:00Z")
+        self.rollback_image("2", "2026-12-01T09:00:00Z")
+        stable = "ucho-bot:stable-" + "3" * 40
+        self.rollback_image("3", "2026-12-01T11:00:00+03:00", stable)
+        self.rollback_image("4", "2026-11-25T00:00:00Z", legacy=True)
+        self.rollback_image("5", "2026-11-24T00:00:00Z", used=True)
+        self.rollback_image("6", "2026-12-02T00:00:00Z", "ucho-bot:reserve-" + "6" * 40)
+        self.rollback_image("7", "2026-11-23T00:00:00Z", "another-app:latest")
+        self.rollback_image("b", "2026-10-01T00:00:00Z")
+        args = self.publish()
+        self.assertNotIn("image ls ", (self.lab / "calls").read_text())
+        output = self.remote(*args)
+        self.assertIn("LIVE ", output)
+        self.assertNotIn("WARN image-retention", output)
+        self.assertEqual((self.lab / "removed").read_text().splitlines(), [
+            "ucho-bot:rollback-" + "3" * 64 + " " + stable, "ucho-bot:rollback-4444444",
+        ])
+        before = (self.lab / "calls").read_text().count("image ls ")
+        self.assertIn("CURRENT ", self.remote(*self.publish(stable=self.target)))
+        self.assertEqual(before, (self.lab / "calls").read_text().count("image ls "))
+
+    def test_rotation_failure_keeps_live_release(self):
+        for n in "1234":
+            self.rollback_image(n, f"2026-12-0{n}T00:00:00Z")
+        self.env["fault"] = "rm_failed"
+        result = self.remote(*self.publish())
+        self.assertIn("LIVE ", result)
+        self.assertIn("WARN image-retention", result)
+        self.assertIn(self.new + " running", (self.lab / "live").read_text())
+
+    def test_rotation_refuses_reassigned_tag(self):
+        for n in "1234":
+            self.rollback_image(n, f"2026-12-0{n}T00:00:00Z")
+        (self.lab / ("ucho-bot:rollback-" + "1" * 64)).write_text(self.new)
+        self.assertIn("WARN image-retention", self.remote(*self.publish()))
+        self.assertFalse((self.lab / "removed").exists())
+
+    def test_no_rotation_after_failed_release(self):
+        self.env["fault"] = "menu"
+        self.assertIn("ROLLED_BACK ", self.remote(*self.publish(), ok=False))
+        self.assertNotIn("image ls ", (self.lab / "calls").read_text())
 
     def test_continuous_stop_and_final_gate(self):
         args = self.publish()

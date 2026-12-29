@@ -238,6 +238,58 @@ notify_owner() {
         timeout 30 docker exec -i "$live_id" python -m deploy.patch_notes "$target"
 }
 
+# У выпуска обычно два тега. Считаем версии по ID, а не по числу тегов.
+# Резерв, кандидат и образы с посторонними тегами не участвуют в ротации.
+rollback_inventory() {
+    local ids id meta created stamp tag pinned found
+    local -a tags
+    ids=$(docker image ls -q --no-trunc --filter 'reference=ucho-bot:rollback-*' | sort -u) || return 1
+    for id in $ids; do
+        [[ $id =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+        [[ $id != "$candidate" ]] || continue
+        meta=$(docker image inspect --format '{{.Created}} {{range .RepoTags}}{{.}} {{end}}' "$id") || return 1
+        created=${meta%% *}
+        read -r -a tags <<<"${meta#* }"
+        found=0
+        for tag in "${tags[@]}"; do
+            if [[ $tag == "ucho-bot:rollback-${id#sha256:}" || $tag =~ ^ucho-bot:rollback-[a-f0-9]{7}$ ]]; then
+                found=1
+            elif [[ ! $tag =~ ^ucho-bot:stable-[a-f0-9]{40}$ ]]; then
+                continue 2
+            fi
+        done
+        (( found )) || continue
+        stamp=$(date -d "$created" +%s%N) || return 1
+        # Предыдущая версия могла вернуться в работу после отката более новой.
+        pinned=0
+        if [[ $id == "$previous" ]]; then pinned=1; fi
+        printf '%s %s %s %s\n' "$pinned" "$stamp" "$id" "${tags[*]}"
+    done
+}
+
+rotate_rollback_images() {
+    local rows id tag refs users kept=0
+    local -a tags
+    rows=$(rollback_inventory | LC_ALL=C sort -k1,1nr -k2,2nr) || return 1
+    while read -r _ _ id refs; do
+        [[ -n $id ]] || continue
+        if (( kept < 3 )); then
+            kept=$((kept + 1))
+            continue
+        fi
+        # Блокировка выпуска ещё удерживается. Не трогаем даже остановленные
+        # контейнеры и не удаляем по ID, чтобы не снять чужие теги.
+        [[ $(inspect_bot '{{.Id}} {{.Image}} {{.State.Status}}') == "$live_id $candidate running" ]] || return 1
+        users=$(docker container ls -aq --filter "ancestor=$id") || return 1
+        [[ -z $users ]] || continue
+        read -r -a tags <<<"$refs"
+        for tag in "${tags[@]}"; do
+            [[ $(image_id "$tag") == "$id" ]] || return 1
+        done
+        docker image rm --no-prune "${tags[@]}" || return 1
+    done <<<"$rows"
+}
+
 # Канал оператора отделён от SSH stdin и от каталогов контейнеров.
 # Читаем только строго заданные строки, никаких сценариев с сервера.
 control_ok() {
@@ -725,6 +777,8 @@ release() {
         report "NOTES UNCONFIRMED"
     fi
     report "LIVE $target $candidate"
+    # Сбой уборки не должен запускать откат уже подтверждённого выпуска.
+    rotate_rollback_images || report "WARN image-retention"
 }
 
 # Не передавать оставшийся текст пакета в stdin Git или Compose.
