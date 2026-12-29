@@ -25,6 +25,7 @@ from .publications import (
     recipient,
 )
 from .review import Review
+from .selection import SelectionFlow
 from .war import WarMenu
 
 
@@ -43,7 +44,7 @@ def original(bot_id, mid):
     raise Unavailable("Выбери полностью доставленную реплику Лизы из этой личной переписки.")
 
 
-class Publisher(Review):
+class Publisher(SelectionFlow, Review):
     def __init__(self, ui, runtime, shared=None):
         self.ui = ui
         self.runtime = runtime
@@ -138,6 +139,8 @@ class Publisher(Review):
         await self.act(item.id, item.version, "open")
 
     async def modes(self, item):
+        if not item.everyone and not item.source:
+            return await self.counters(item)
         await self.ui.post("Что Лиза сделает?\nРежим Лизы · " + lisa_mode.label(item.wartime), *[
             self.button(item, command.title, "mode", mode) for mode, command in COMMANDS.items()
             if mode != "war" or self.chief
@@ -159,11 +162,12 @@ class Publisher(Review):
         return ""
 
     async def context_menu(self, item, *, update=False, confirm=False):
+        mode = "selection" if item.selection and len(item.selection.counts) > 1 else item.mode
         if not item.flags:
-            item.flags = preferences.load(self.ui.bot.id, item.mode)
+            item.flags = preferences.load(self.ui.bot.id, mode)
             item.period = "day"
         elif not SURROUNDINGS.keys() <= item.flags.keys():
-            item.flags = {**preferences.defaults(item.mode), **item.flags}
+            item.flags = {**preferences.defaults(mode), **item.flags}
         was_allowed = item.history_allowed
         hint = await self.history_access(item, refresh=not update)
         if not self.book.current(item) or not self.has(item, "generate"):
@@ -175,7 +179,7 @@ class Publisher(Review):
         changed = was_allowed != item.history_allowed or bool(item.history_count) != bool(total)
         item.history_count = total
         if confirm and not changed:
-            preferences.confirm(self.ui.bot.id, item)
+            preferences.confirm(self.ui.bot.id, item, mode)
             if room and (item.flags["people"] or item.flags["lisa"]):
                 item.boundary = compose.boundary(self.runtime, room)
                 item.refs = compose.current_refs(room, rows)
@@ -183,7 +187,10 @@ class Publisher(Review):
             await self.audience(item)
             return
 
-        lines = [f"{COMMANDS[item.mode].title} · Контекст"]
+        title = COMMANDS[item.mode].title
+        if item.selection:
+            title = f"Подборка · {sum(item.selection.counts.values())} · {lisa_mode.label(item.wartime)}"
+        lines = [f"{title} · Контекст"]
         actions = []
         widths = []
         if confirm and changed:
@@ -215,6 +222,8 @@ class Publisher(Review):
                                               replace=item.context_mid if update else None)
 
     async def audience(self, item):
+        if item.selection:
+            return await self.selection_audience(item)
         options = list(COMMANDS[item.mode].audiences)
         if "one" in options and not item.has_people:
             options.remove("one")
@@ -363,12 +372,17 @@ class Publisher(Review):
         if item.edit and self.has(item, "edit") and self.has(item, "generate"):
             header.append("Последняя правка не применена. Показана предыдущая версия.")
             actions.append(self.button(item, "Повторить правку", "repeat_edit"))
-        if not item.source and self.has(item, "generate"):
+        if item.selection and item.selection.custom and item.selection.parent and self.has(item, "edit"):
+            for audience in ("none", "one"):
+                title = "Отдельное сообщение" if audience == "none" else "Ответ участнику"
+                actions.append(self.button(item, ("✓ " if item.audience == audience else "") + title,
+                                           "address", audience))
+        if not item.selection and not item.source and self.has(item, "generate"):
             actions.append(self.button(item, apples.ANOTHER_LABEL, "masks"))
             if item.parent:
                 actions.append(self.button(item, "Выбрать заново", "choose"))
         if self.has(item, "edit"):
-            if self.has(item, "generate"):
+            if self.has(item, "generate") and not (item.selection and item.selection.custom):
                 actions.append(self.button(item, "Сказать, что изменить", "ask_edit"))
             actions.append(self.button(item, "Править текст", "ask_replace"))
         actions.append(self.button(item, "Отмена", "cancel"))
@@ -395,7 +409,7 @@ class Publisher(Review):
         actions = []
         if self.has(item, "edit"):
             actions.append(self.button(item, "Править текст", "ask_replace"))
-        if not item.source and self.has(item, "generate"):
+        if not item.selection and not item.source and self.has(item, "generate"):
             actions.append(self.button(item, apples.ANOTHER_LABEL, "masks"))
         if publishable(item.text):
             actions.append(self.button(item, "Вернуться к предпросмотру", "open"))
@@ -440,8 +454,10 @@ class Publisher(Review):
         except Unavailable as exc:
             if not self.book.current(item) or item.stage != "draft":
                 raise
+            if item.selection and isinstance(exc, compose.HistoryChanged):
+                return await self.outdated_selection(item)
             retry = self.button(item, "Обновить", "open")
-            if item.refs or item.boundary is not None:
+            if not item.selection and (item.refs or item.boundary is not None):
                 retry = self.button(item, "Обновить выбор", "refresh")
             await self.ui.post(str(exc), retry,
                                self.button(item, "Отменить черновик", "cancel"))
@@ -449,6 +465,17 @@ class Publisher(Review):
             self.busy.discard(pid)
 
     async def perform(self, item, action, arg=None, *, entities=None):
+        if action == "new_selection":
+            with lisa_mode.using(lisa_mode.state()[0]):
+                await self.begin(item.recipients[0]["invite"])
+            self.book.discard(item)
+            return
+        if action in {"count", "reset_counts", "counts_done"}:
+            return await self.count_action(item, action, arg)
+        if action == "start_selection":
+            return await self.start_selection(item, arg)
+        if action in {"pick", "address", "custom"}:
+            return await self.change_result(item, action, arg)
         if action == "submit":
             return await self.submit(item)
         if action in {"return", "reject"}:
@@ -463,6 +490,8 @@ class Publisher(Review):
             await self.ui.post("Дальнейшие отправки отменены.")
             return
         if action == "open":
+            if item.selection and item.stage == "draft":
+                return await self.reopen_selection(item)
             await self.view(item)
             return
         if action == "masks":
@@ -522,13 +551,16 @@ class Publisher(Review):
                     item.submitted.clear()
                 item.stage = PUBLISHING
                 self.book.save(item)
+                self.book.stop_selection(item)
             await delivery.deliver(self.runtime, self.book, item, action, arg)
             await self.report(item)
             return
-        if action in {"ask_edit", "ask_replace", "ask_return"}:
+        if action in {"ask_edit", "ask_replace", "ask_return", "ask_custom"}:
             prompt = ("Ответь на это сообщение и опиши, что изменить." if action == "ask_edit" else
                       f"Пришли весь новый текст одним ответом до {LIMIT} знаков с пробелами и переносами.")
-            if action == "ask_return":
+            if action == "ask_custom":
+                prompt = f"Ответь своим текстом для «{destination(item.recipients[0])}» до {LIMIT} знаков. Затем покажу предпросмотр."
+            elif action == "ask_return":
                 prompt = "Ответь на это сообщение замечаниями для автора."
             elif action == "ask_replace" and item.mode == "war":
                 budget = LIMIT - news_format.prefix_size(item.war)

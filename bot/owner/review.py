@@ -109,6 +109,9 @@ class Review:
                 raise Unavailable("Публикация уже запущена.")
             return
         key = {
+            "ask_custom": "edit",
+            "custom": "edit",
+            "address": "edit",
             "ask_edit": "edit",
             "ask_replace": "edit",
             "edit": "edit",
@@ -149,6 +152,7 @@ class Review:
         item.captured = True
         item.comment = ""
         self.book.save(item)
+        self.book.stop_selection(item)
         try:
             await self.runtime.admin.publisher.review_card(item)
         except Exception as exc:
@@ -194,10 +198,15 @@ class Review:
         if task := self.book.generations.get(pid):
             task.cancel()
         await self.inform(restored, "Автор отозвал заявку.", owner=True)
+        if restored.selection:
+            with lisa_mode.using(restored.wartime):
+                return await self.reopen_selection(restored)
         await self.view(restored)
 
     @staticmethod
     def reset_review(item):
+        if item.selection:
+            item.selection.reopen()
         item.stage, item.review_id, item.submitted = "draft", "", {}
         item.reviewer_mid = 0
         if not item.everyone:

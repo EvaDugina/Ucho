@@ -252,6 +252,33 @@ async def test_outside_review_source_only_exit_and_exact_reply(rig, monkeypatch)
     assert len([row for row in r.rows() if row["kind"] == "publication"]) == 1
 
 
+async def test_selection_editor_submits_only_final_text(rig):
+    r = rig
+    await r.active()
+    grant(r)
+    await dm(r, "/send")
+    panel = await tap(r, "Группа")
+    await r.press(panel, index=2, uid=EDITOR)
+    await tap(r, "Продолжить")
+    version = await tap(r, "Продолжить")
+    assert version.text == "Ответ Лизы"
+    await click(r, "Выбрать", version, uid=OWNER)
+    assert last(r, EDITOR) == version
+    preview = await tap(r, "Выбрать", msg=version)
+    assert not any(x.startswith("Отправить") for x in buttons(preview))
+    prompt = await tap(r, "Править текст")
+    await dm(r, "Только итог", parent=prompt)
+    await tap(r, "📩")
+    card = last(r, OWNER)
+    assert card.text == "Только итог"
+    assert not any(m.text == "Ответ Лизы" and m.chat.id == OWNER for m, _ in r.sent)
+    before = len(r.sent)
+    await tap(r, "Выбрать", msg=version)
+    assert len(r.sent) == before
+    await click(r, "✅ Согласовать", card)
+    assert r.rows()[-1]["text"] == "Только итог"
+
+
 async def test_withdraw_return_and_rejection(rig):
     r = rig
     await r.active()

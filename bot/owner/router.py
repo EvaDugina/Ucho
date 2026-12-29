@@ -205,6 +205,18 @@ def make_router(bot, runtime):
                 return
             await run(actor, writer.start, parent.message_id if parent else None)
 
+    @router.callback_query(F.data.startswith("pick:"))
+    async def pick(query: CallbackQuery):
+        actor = authorized(query)
+        if not actor or not actor.publisher or not isinstance(query.message, Message):
+            if not runtime or not runtime.replaying:
+                await acknowledge(query, "Действие недоступно.")
+            return
+        if dialogue_pause.paused(bot.id, actor.ui.owner):
+            return await acknowledge(query, "Диалог приостановлен.")
+        await acknowledge(query)
+        await run(actor, actor.publisher.selection_click, query)
+
     @router.callback_query(F.data.startswith("own:"))
     async def callback(query: CallbackQuery):
         actor = authorized(query)

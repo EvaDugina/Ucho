@@ -28,6 +28,43 @@ def destination(target):
 
 
 @dataclass
+class Variant:
+    mode: str
+    audience: str
+    previous: int = 0
+    requested_mask: str = ""
+    state: str = "queued"
+    text: str = ""
+    mask: str = ""
+    entities: list[dict] = field(default_factory=list)
+    mid: int = 0
+
+
+@dataclass
+class Selection:
+    counts: dict[str, int] = field(default_factory=dict)
+    phase: str = "counts"
+    key: str = field(default_factory=token)
+    mid: int = 0
+    variants: list[Variant] = field(default_factory=list)
+    selected: int = 0
+    custom: bool = False
+    parent: int = 0
+    thread: int = 0
+    seen: list[str] = field(default_factory=list)
+
+    def reopen(self):
+        # Новая сессия не должна принять нажатие со старой клавиатуры.
+        self.key = token()
+        self.mid = 0
+        self.seen.clear()
+        for variant in self.variants:
+            variant.mid = 0
+            if variant.state in {"queued", "running"}:
+                variant.state = "interrupted"
+
+
+@dataclass
 class Publication:
     owner: int
     recipients: list[dict]
@@ -73,6 +110,7 @@ class Publication:
     captured: bool = False
     reviewer_mid: int = 0
     comment: str = ""
+    selection: Selection | None = None
 
     @property
     def permission(self):
@@ -127,6 +165,7 @@ class Publications:
         self.keys = store.keys / "_publications" / str(self.owner)
         self.items = {}
         self.generations = {}
+        self.selections = {}
         self.busy = set()
         self.unavailable = 0
         self._check_paths()
@@ -141,6 +180,11 @@ class Publications:
                     # У прежних черновиков до первого вызова всегда добавлялись время и место.
                     data.update(context_ready=bool(data.get("context")), period="visit",
                                 history_count=len(data.get("refs", [])))
+                if data.get("selection"):
+                    selection = Selection(**data["selection"])
+                    selection.variants = [Variant(**v) for v in selection.variants]
+                    selection.reopen()
+                    data["selection"] = selection
                 item = Publication(**data)
                 if (item.owner != self.owner and not item.identity) or item.id != path.stem:
                     continue
@@ -223,7 +267,12 @@ class Publications:
             self.unavailable += 1
             raise
 
+    def stop_selection(self, item):
+        if runner := self.selections.pop(item.id, None):
+            runner.cancel()
+
     def discard(self, item):
+        self.stop_selection(item)
         if task := self.generations.pop(item.id, None):
             task.cancel()
         self.items.pop(item.id, None)

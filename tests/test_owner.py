@@ -612,6 +612,40 @@ async def test_revocation_interrupts_choice_without_second_call(bot, monkeypatch
     assert llm._completion.await_count == 1 and not Publications(bot.store).items
 
 
+async def test_revoke_stops_both_selection_workers(bot, monkeypatch):
+    from bot import request_runtime
+    from bot.owner.ledger import office
+
+    await bot.active()
+    consent = await bot.agree()
+    await bot.text("Текст для отмены")
+    await private(bot, "/send")
+    await click(bot, "Группа")
+    for _ in range(3):
+        await bot.press(bot.sent[-1][0], index=2)
+    menu = await click(bot, "Продолжить")
+    entered = asyncio.Event()
+
+    async def blocked(*args):
+        if llm._completion.await_count == 2:
+            entered.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(llm, "_completion", AsyncMock(side_effect=blocked))
+    with request_runtime.defer():
+        await click(bot, "Продолжить", menu)
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        book = office(bot.bot).publisher.book
+        runner, = book.selections.values()
+        await bot.press(consent, uid=2)
+        await asyncio.gather(runner.task, return_exceptions=True)
+        assert not book.items and not book.selections and not Publications(bot.store).items
+        assert llm._completion.await_count == 2
+    finally:
+        await request_runtime.shutdown()
+
+
 async def test_restart_draft_needs_fresh_preview(bot):
     await bot.active()
     await private(bot, "/send", saved(bot))

@@ -34,6 +34,22 @@ def buttons(message):
     return []
 
 
+async def test_custom_selection_keeps_previous_preview_after_length_error(rig):
+    await rig.active()
+    await private(rig, "/send")
+    menu = await click(rig, "Группа")
+    await rig.press(menu, index=2)
+    await click(rig, "Продолжить")
+    result = await click(rig, "Продолжить")
+    prompt = await click(rig, "Прислать свой", result)
+    error = await private(rig, "я" * 301, prompt)
+    assert "300" in error.text and not any("Отправить" in key for key in buttons(error))
+    await click(rig, "Выбрать", result)
+    await click(rig, "Отправить")
+    assert rig.rows()[-1]["text"] == result.text
+    assert llm._completion.await_count == 2
+
+
 async def card(r):
     await private(r, "/admin")
     await click(r, "Беседы")

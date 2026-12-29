@@ -7,7 +7,7 @@ from test_groups import CHAT, FIRST, OWNER, at, make_rig
 from test_owner import choose_model, click, mount, private
 from test_owner_review import buttons, card
 
-from bot import config, llm, userctx
+from bot import config, lisa_mode, llm, userctx
 from bot.groups import authors, voice
 from bot.groups.store import Store
 from bot.owner import compose, preferences
@@ -255,6 +255,34 @@ async def test_deselected_sources_stay_empty_for_repeats_and_corrections(rig):
     for data in inputs():
         assert not {"history", "time", "day_part", "weather", "place", "reply", "circumstances", "dreams"} & data.keys()
     garden_weather.current.assert_not_awaited()
+
+
+async def test_selection_empty_context_and_mode_survive_repeats(rig):
+    await rig.active()
+    await rig.agree()
+    await rig.text("Скрыто")
+    await private(rig, "/send")
+    await click(rig, "Группа")
+    await rig.press(rig.sent[-1][0], index=2)
+    await rig.press(rig.sent[-1][0], index=2, row=2)
+    await click(rig, "Продолжить")
+    for label in preferences.SWITCHES.values():
+        await click(rig, label)
+    assert lisa_mode.change(True, 0)
+    updated = await click(rig, "Продолжить")
+    assert "Военное положение" in updated.text
+    llm._completion.assert_not_awaited()
+    await click(rig, "Продолжить")
+    entry = next(m for m, _ in rig.sent if "Ещё вариант" in buttons(m))
+    assert lisa_mode.change(False, 1)
+    await click(rig, "Ещё вариант", entry)
+    await click(rig, "✓")
+    assert len(inputs()) == 5
+    for data in inputs():
+        assert not preferences.SWITCHES.keys() & data.keys()
+    garden_weather.current.assert_not_awaited()
+    with userctx.user_scope(OWNER):
+        assert all(preferences.load(rig.bot.id, "free").values())
 
 
 @pytest.mark.parametrize("available", [True, False])

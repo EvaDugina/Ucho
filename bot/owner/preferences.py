@@ -25,7 +25,7 @@ def _read():
 
 def defaults(mode):
     edition = apples.active_edition()
-    keys = edition.defaults("free" if mode == "war" else mode)
+    keys = edition.defaults("free" if mode in {"war", "selection"} else mode)
     # У публикаций свой выбор переписки. Раньше окружение включалось целиком.
     return {key: key in HISTORY or key in {"time", "place", "weather"} or key in keys for key in SWITCHES}
 
@@ -36,12 +36,13 @@ def load(bot_id, mode):
     return {key: saved.get(key, default) is True for key, default in defaults(mode).items()}
 
 
-def confirm(bot_id, item):
+def confirm(bot_id, item, mode=None):
     # Пока открыт экран, в другой публикации могли изменить скрытые здесь флажки.
     path, data = _read()
-    saved = data.setdefault(str(bot_id), {}).setdefault(item.mode, {})
+    mode = mode or item.mode
+    saved = data.setdefault(str(bot_id), {}).setdefault(mode, {})
     keys = SWITCHES if item.history_allowed else SURROUNDINGS
-    baseline = defaults(item.mode)
+    baseline = defaults(mode)
     for key in keys:
         if key in item.flags and item.flags[key] != baseline[key]:
             saved[key] = item.flags[key]

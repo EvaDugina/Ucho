@@ -27,6 +27,10 @@ def position(target):
 
 def identity(item):
     name = "Готовый ответ" if item.source else compose.COMMANDS[item.mode].title if item.mode else "Черновик"
+    if item.selection and item.selection.custom:
+        name = "Свой текст"
+    elif item.selection and not item.selection.selected:
+        name = "Подборка"
     stamp = datetime.fromtimestamp(item.created, MOSCOW).strftime("%d.%m %H:%M")
     return f"№{item.id[:6]} · {stamp} · {name}"
 
@@ -49,7 +53,8 @@ def _record(runtime, item, target, room):
         store.append(room, uid=0, at=target["at"], text=item.text, ids=target["ids"],
                      kind="publication", mask=item.mask, entities=item.entities, parent=item.parent, thread=item.thread,
                      missing=target["manual"], boundary=target["attempt_seq"], publication=item.id,
-                     mode=item.mode if not item.source else "ready", manual_mask=item.manual_mask,
+                     mode="ready" if item.source or (item.selection and item.selection.custom) else item.mode,
+                     manual_mask=item.manual_mask,
                      own=item.owner == config.OWNER_TELEGRAM_ID or item.via_review)
         if room.last_mid == target["attempt_mid"] and target["at"] >= room.last_at:
             runtime.interrupt(room, automatic_only=True)
