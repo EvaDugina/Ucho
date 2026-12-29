@@ -21,6 +21,14 @@ def paragraph(text: str) -> str:
     return " ".join(text.split())
 
 
+def war_paragraph(text: str) -> str:
+    """В /news отдельная строка для заключительной реплики в скобках передаёт паузу."""
+    body, _, last = text.rstrip().rpartition("\n")
+    if body.strip() and re.fullmatch(r"\([^()]+\)", last.strip()):
+        return paragraph(body) + "\n" + paragraph(last)
+    return paragraph(text)
+
+
 def sentence_count(text: str) -> int:
     # Пропущенный пробел после точки не должен скрывать четвёртую фразу.
     # Саму пунктуацию автора при этом не редактируем.

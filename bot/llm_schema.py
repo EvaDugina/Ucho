@@ -19,7 +19,7 @@ from pydantic_core import PydanticCustomError
 from . import about, formatting, moods
 from .config import DOMAINS
 from .groups.authors import CODE
-from .lisa_text import MAX_SENTENCES, contains_link, paragraph, sentence_count
+from .lisa_text import MAX_SENTENCES, contains_link, paragraph, sentence_count, war_paragraph
 from .voice import MaskProposal
 
 Text = Annotated[str, StringConstraints(pattern=r"\S")]
@@ -103,7 +103,7 @@ class GroupReturn(PlainDialogue):
 
 class WarEntry(LisaComposition):
     heading: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[^\r\n]+$")]
-    text: Annotated[str, AfterValidator(paragraph), StringConstraints(max_length=300, pattern=r"\S")]
+    text: Annotated[str, AfterValidator(war_paragraph), StringConstraints(max_length=300, pattern=r"\S")]
     lead: Annotated[str, StringConstraints(strip_whitespace=True, max_length=140, pattern=r"^[^\r\n]+$")]
     anchor: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"\S")]
 

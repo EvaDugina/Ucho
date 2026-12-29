@@ -101,6 +101,34 @@ async def test_same_article_in_three_views_and_transfer_after_restart(rig, model
     assert model.await_count == 2
 
 
+async def test_quiet_aside_keeps_its_line_in_all_views_and_send(rig, monkeypatch):
+    await rig.active()
+    heading = "Киев. Опять без света."
+    lead = "В Киеве снова отключили электричество."
+    line = "При свечах я необыкновенно хороша!\n(сколько можно.)"
+    answer = dict(heading=heading, text=line, mood="досада", lead=lead, anchor="сколько можно")
+    model = AsyncMock(side_effect=[Completion('{"choice":1}', "stub"), Completion(json.dumps(answer), "stub")])
+    monkeypatch.setattr(llm, "_completion", model)
+    monkeypatch.setattr(war_news, "manual", AsyncMock(return_value=article(title=heading, text=lead)))
+
+    plain = await private(rig, "/news " + URL)
+    assert plain.text == heading + "\n" + line
+    assert line in model.await_args.args[1][0]["content"]
+    quoted = await click(rig, "С цитатой", plain)
+    assert quoted.text == lead + "\n" + line
+    linked = await click(rig, "Со ссылкой", quoted)
+    assert linked.text == heading + "\n" + line
+    italic, link = rig.sent[-1][1]["entities"]
+    assert italic.extract_from(linked.text) == heading
+    assert link.extract_from(linked.text) == answer["anchor"] and link.url == URL
+
+    mount(rig)
+    await private(rig, "/send", linked)
+    preview = await click(rig, "Группа")
+    assert preview.text == linked.text and rig.sent[-1][1]["entities"] == [italic, link]
+    assert model.await_count == 2
+
+
 async def test_own_without_url_and_edit_only_the_line(rig, model):
     await rig.active()
     first = await private(rig, "/news " + TEXT)

@@ -119,6 +119,12 @@ def test_war_limit_and_no_links():
     schema.validate_python(data)
     entry = schema.validate_python(dict(data, text="Вечер.\n\nГасила свет.", anchor="свет"))
     assert entry.text == "Вечер. Гасила свет."
+    for text, expected in (
+        ("Хочу погасить свет.\nСама.", "Хочу погасить свет. Сама."),
+        ("Гасила свет. (Сама.)", "Гасила свет. (Сама.)"),
+        ("Гасила\nсвет.\r\n\r\n(сама.)", "Гасила свет.\n(сама.)"),
+    ):
+        assert schema.validate_python(dict(data, text=text, anchor="свет")).text == expected
     with pytest.raises(ValidationError, match="дословно"):
         schema.validate_python(dict(data, text=LINE, anchor="вернуться домой"))
     for heading in ("", " ", "Две\nстроки", URL, "я" * (len(LEAD) + 1)):
