@@ -114,16 +114,29 @@ def for_result(result, mode):
     return resolve(result["text"], result.get("spans", []), mode)
 
 
+def manual_entities(text, entities):
+    """Сохраняем диапазоны Telegram без пересборки по совпадениям слов."""
+    encoded = text.encode("utf-16-le")
+    marks = []
+    for entity in entities or ():
+        left = entity.offset * 2
+        right = left + entity.length * 2
+        if not 0 <= left < right <= len(encoded):
+            raise ValueError("Выделение выходит за границы текста.")
+        # Telegram считает пары суррогатов за две позиции. Не разрезаем эмодзи.
+        encoded[left:right].decode("utf-16-le")
+        marks.append(entity.model_dump(mode="json", exclude_none=True))
+    return marks
+
+
 def slice_ranges(entries, start, size):
     result = []
     for e in entries:
         left = max(start, e["offset"])
         right = min(start + size, e["offset"] + e["length"])
         if left < right:
-            mark = dict(type=e["type"], offset=left - start, length=right - left)
-            if e["type"] == "text_link":
-                mark["url"] = e["url"]
-            result.append(mark)
+            # Ссылка, язык блока кода и другие параметры относятся к выделению.
+            result.append(dict(e, offset=left - start, length=right - left))
     return result
 
 

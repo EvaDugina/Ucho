@@ -15,7 +15,7 @@ from .publications import PUBLISHING, REVIEW, destination, eligible, publishable
 from .ui import Panels
 
 log = logging.getLogger(__name__)
-FIELDS = ("text", "entities", "source_mode", "mask", "manual_mask", "edit", "wartime")
+FIELDS = ("text", "entities", "manual_text", "source_mode", "mask", "manual_mask", "edit", "wartime")
 
 
 class Review:
@@ -96,6 +96,10 @@ class Review:
                 raise Unavailable("Заявка уже на согласовании.")
             return
         if item.stage == PUBLISHING:
+            if action in {"ask_replace", "replace"} and self.can_correct(item):
+                return
+            if delivery.needs_correction(item) and action in {"resume", "retry", "again"}:
+                raise Unavailable("Сначала исправь оформление и подтверди новый предпросмотр.")
             if action not in {
                 "open",
                 "cancel",
@@ -129,6 +133,12 @@ class Review:
         if action == "submit" and (self.chief or (item.everyone and not item.via_review)):
             raise Unavailable("Создай заявку заново.")
 
+    def can_correct(self, item):
+        if not delivery.needs_correction(item) or any(t["status"] == "unknown" for t in item.recipients):
+            return False
+        return (self.chief and item.via_review and self.has(item, "submit")
+                or self.ui.owner == item.owner and self.has(item, "edit"))
+
     async def inform(self, item, text, *, owner=False):
         if not owner and not self.grant(item):
             return
@@ -156,11 +166,18 @@ class Review:
         try:
             await self.runtime.admin.publisher.review_card(item)
         except Exception as exc:
+            if delivery.format_rejected(exc) and self.book.current(item) and item.stage == REVIEW:
+                self.reset_review(item)
+                self.book.save(item)
+                return await self.format_error(item, "replace")
             log.warning("Карточка доступна из очереди (%s)", type(exc).__name__)
         if self.book.current(item) and item.stage == REVIEW:
             await self.status_card(item)
 
     async def status_card(self, item):
+        if not item.review_id:
+            # Владелец исправляет остаток уже начатой рассылки.
+            return await self.ui.post(f"📩 На повторном согласовании · {delivery.identity(item)}")
         await self.ui.post(
             f"📩 На согласовании · {delivery.identity(item)}",
             ("Отозвать и доработать", self.withdraw, item.id, item.review_id),
@@ -182,6 +199,7 @@ class Review:
             or not self.book.current(item)
             or item.owner != self.ui.owner
             or item.stage != REVIEW
+            or not item.review_id
             or item.review_id != review_id
             or not self.has(item, "submit")
         ):
@@ -211,14 +229,16 @@ class Review:
         if not item.everyone:
             item.via_review = False
 
-    async def review_card(self, item):
+    async def review_card(self, item, *, proposed=None):
+        current = item
+        item = proposed or current
         if not self.chief:
             return await self.status_card(item)
         grant = self.grant(item)
         if not grant or not self.has(item, "submit"):
             raise Unavailable("Автор потерял доступ.")
         rows = await compose.snapshot(self.runtime, item)
-        if not self.book.current(item) or item.stage != REVIEW:
+        if not self.book.current(current) or item.stage != REVIEW:
             raise Unavailable("Заявка отозвана.")
         header = [
             f"📩 На согласовании · {delivery.identity(item)}",
@@ -253,10 +273,7 @@ class Review:
         )
         header.append("🍎 Ответ Лизы")
         mid = await self.ui.post("\n".join(header), formatted=True)
-        if self.book.current(item) and item.stage == REVIEW:
-            item.reviewer_mid = await self.ui.post(item.text, *actions, poem=item.poem, parent=mid, entities=item.entities)
-            if self.book.current(item):
-                self.book.save(item)
+        return await self.post_preview(current, item, mid, actions)
 
     async def decide(self, item, action, arg):
         if action == "reject":

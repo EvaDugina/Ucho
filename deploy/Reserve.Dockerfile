@@ -10,7 +10,7 @@ LABEL org.ucho.recovery="3" \
 COPY bot/main.py bot/llm_schema.py bot/lisa_text.py bot/llm.py bot/ratelimit.py bot/
 # /news и /send используют тот же выбор режима, что и остальные ответы.
 # В старой основе нет generation(), а история разделена по режимам.
-COPY bot/lisa_mode.py bot/apple_telegram.py bot/
+COPY bot/lisa_mode.py bot/apple_telegram.py bot/formatting.py bot/
 COPY bot/groups/voice.py bot/groups/delivery.py bot/groups/
 COPY bot/owner/maintenance.py bot/owner/waiting.py bot/owner/
 COPY bot/services/private_reply.py bot/services/returns.py bot/services/dialogue_memory.py bot/services/waiting_messages.py bot/services/
@@ -25,6 +25,7 @@ COPY prompts/apples/war.md prompts/apples/war-examples.md prompts/apples/war-cho
 COPY deploy/check_rollback.py deploy/check_storage.py deploy/
 COPY tests/test_rollback_guard.py tests/test_reserve.py tests/
 COPY tests/test_lisa_mode.py tests/test_maintenance_modes.py tests/test_waiting.py tests/
+COPY tests/test_send_formatting.py tests/
 COPY tests/test_news_day.py tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py tests/
 COPY tests/smoke/test_war_news.py tests/smoke/
 CMD ["python", "-m", "bot.main", "--reserve"]

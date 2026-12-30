@@ -116,6 +116,7 @@ class Publication:
     reviewer_mid: int = 0
     comment: str = ""
     selection: Selection | None = None
+    manual_text: bool = False
 
     @property
     def permission(self):
@@ -123,7 +124,7 @@ class Publication:
 
     @property
     def poem(self):
-        return self.mode == "poem"
+        return self.mode == "poem" and not self.manual_text
 
     @property
     def has_people(self):
@@ -193,7 +194,13 @@ class Publications:
                     selection.reopen()
                     data["selection"] = selection
                 item = Publication(**data)
+                # Старая незавершённая замена могла ждать выбора ссылки без текста
+                # предпросмотра. Сохраняем исходную реплику даже при длинной помете.
+                if (item.mode == "war" and not item.text and item.war.get("view") == "link"
+                        and item.war.get("line") and not item.war.get("anchor") and "heading" in item.war):
+                    item.text, item.entities, item.manual_text = item.war["line"], [], True
                 if item.submitted:
+                    item.submitted.setdefault("manual_text", False)
                     item.submitted.setdefault("wartime", item.wartime)
                 if (item.owner != self.owner and not item.identity) or item.id != path.stem:
                     continue
@@ -269,6 +276,8 @@ class Publications:
             pending = path.with_suffix(".pending")
             _write(pending, item.checkpoint.encode())
             data = asdict(item)
+            if not item.manual_text:
+                data.pop("manual_text")
             if not item.extra_reply:
                 data.pop("extra_reply")
             if item.selection:

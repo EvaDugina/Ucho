@@ -254,7 +254,7 @@ async def _completion(task: str, messages: list[dict], temperature: float) -> Co
              **ROUTES, "lisa_waiting": "margins",
              "lisa_reaction": "reaction", "lisa_war": "margins", "war_choice": "select_mask",
              "war_morning": "select_mask", "war_occasion": "select_mask",
-             "lisa_dialogue": "reaction", "war_anchor": "select_mask",
+             "lisa_dialogue": "reaction",
              "lisa_memory": "about", "lisa_choose": "select_mask", "group_choice": "select_mask"}.get(task, task)
     models = _models_for(route)
     from .owner import economy, ledger

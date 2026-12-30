@@ -10,7 +10,7 @@ from .. import lisa_mode
 from ..services import apples
 from . import compose, selection_jobs
 from .compose import AUDIENCES, COMMANDS, Unavailable
-from .publications import Selection, Variant, destination, publishable
+from .publications import Selection, Variant, destination
 
 MODES = ("free", "question", "thought", "poem")
 MAX_VARIANTS = 12
@@ -35,16 +35,17 @@ def use_variant(item, number):
         raise Unavailable("Вариант ещё не готов.")
     item.selection.selected = number
     item.selection.custom = False
+    item.manual_text = False
     item.mode, item.text, item.entities = job.mode, job.text, list(job.entities)
     item.wartime = job.wartime
     item.mask, item.manual_mask, item.edit = job.mask, bool(job.requested_mask), ""
     address(item, job.audience)
 
 
-def apply_custom(item, text):
+def apply_custom(item):
     item.selection.selected = 0
     item.selection.custom = True
-    item.mode, item.text, item.entities = "free", text, []
+    item.mode = "free"
     item.mask, item.manual_mask, item.edit = "", False, ""
     address(item, "none")
 
@@ -334,11 +335,5 @@ class SelectionFlow:
             await compose.snapshot(self.runtime, replace(item, parent=batch.parent if arg == "one" else 0,
                                                          thread=batch.thread if arg == "one" else 0))
             address(item, arg)
-        elif action == "custom":
-            if not publishable(arg):
-                await self.ui.post("Текст должен содержать от 1 до 300 знаков. Пришли исправленный вариант.",
-                                   self.button(item, "Прислать свой текст", "ask_custom"))
-                return
-            apply_custom(item, arg)
         self.book.save(item)
         await self.view(item)

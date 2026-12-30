@@ -146,6 +146,7 @@ async def test_ready_text_and_correction_do_not_consume_question(bot):
     assert bot.sent[-1][1]["entities"][0].type == "pre"
     prompt = await click(bot, "Править текст")
     new = await private(bot, "  Море\n         спит", prompt)
+    assert not bot.sent[-1][1]["entities"]
     await click(bot, "Отправить", preview)
     assert len(bot.rows()) == 1
     await click(bot, "Отправить", new)
@@ -153,6 +154,7 @@ async def test_ready_text_and_correction_do_not_consume_question(bot):
     assert len(bot.rows()) == 2
     assert bot.rows()[-1]["text"] == new.text == "  Море\n         спит"
     assert bot.rows()[-1]["parent"] == 0
+    assert not next(opts["entities"] for m, opts in bot.sent if m.chat.id == CHAT and m.text == new.text)
     with userctx.user_scope(OWNER):
         assert dialogue_memory.question_for(1)["event_id"] == question["event_id"]
         assert len(list(session_log.iter_events())) == 3

@@ -4,11 +4,13 @@ from datetime import timedelta
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import SendMessage
 from test_admin_expansion import rig as admin_rig
 from test_delegates import buttons
 from test_groups import OWNER
 from test_owner import click, mount, private
-from test_war import ANSWER, DATELINE, HEADING, LEAD, LINE, TEXT, URL, article, other_news
+from test_war import ANSWER, HEADING, LEAD, LINE, TEXT, URL, article, other_news
 from test_war import model as news_model
 
 from bot import config, formatting, llm, session_log, userctx
@@ -39,7 +41,7 @@ async def test_same_issue_remembers_delivered_entries_even_from_first_button(rig
             return Completion('{"choice":1}', "stub")
         assert task == "lisa_war"
         text = next(texts)
-        return Completion(json.dumps(dict(heading=HEADING, dateline="", text=text, anchor=text,
+        return Completion(json.dumps(dict(heading=HEADING, text=text, anchor=text,
                                           lead=LEAD, mood="тихо")), "stub")
 
     model = AsyncMock(side_effect=reply)
@@ -87,7 +89,7 @@ async def test_send_uses_only_saved_draft_versions_and_allows_edits(rig, model):
     await click(rig, "Ещё вариант")
     await click(rig, "Трепет")
     first = {"heading": HEADING, "text": LINE}
-    edited = {"heading": HEADING, "text": "Моя правка."}
+    edited = {"heading": "", "text": "Моя правка."}
     assert [p.get("previous_entries") for p in requests(model)] == [None, None, [first], None, [first, edited]]
     assert all("previous_entries" not in p for p in requests(model, "lisa_choose"))
     assert requests(model)[3]["draft"] == LINE
@@ -188,10 +190,10 @@ async def test_same_article_in_three_views_and_transfer_after_restart(rig, model
     assert heading.type == "italic" and heading.extract_from(clean.text) == HEADING
     linked = await click(rig, "Со ссылкой", clean)
     assert linked.message_id == plain.message_id and len(rig.sent) == count
-    assert linked.text == DATELINE + "\n" + LINE and URL not in linked.text
+    assert linked.text == ANSWER and URL not in linked.text
     assert rig.sent[-1][1]["link_preview_options"].is_disabled
     place, link = rig.sent[-1][1]["entities"]
-    assert place.type == "bold" and place.extract_from(linked.text) == DATELINE
+    assert place.type == "italic" and place.extract_from(linked.text) == HEADING
     assert link.type == "text_link" and link.url == URL and link.extract_from(linked.text) == "ненавижу войну"
     mount(rig)
     await private(rig, "/send", linked)
@@ -206,31 +208,22 @@ async def test_same_article_in_three_views_and_transfer_after_restart(rig, model
     assert model.await_count == 2
 
 
-@pytest.mark.parametrize("episode, dateline", [
-    ("В Карачеве в 09:00", "Карачев. 9 утра."),
-    ("В Карачеве около девяти утра", "Карачев. Около 9 утра."),
-    ("В Карачеве утром", "Карачев. Утро."),
-    ("В Карачеве", "Карачев."),
-    ("Под Карачевом в 09:00", "Под Карачевом. 9 утра."),
-    ("В Брянской области утром", "Брянская область. Утро."),
-    ("В 09:00", "9 утра."),
-    ("В одном из домов", ""),
-])
-async def test_link_uses_only_event_dateline(rig, monkeypatch, episode, dateline):
+@pytest.mark.parametrize("episode", ["В Карачеве в 09:00", "В одном из домов"])
+async def test_link_keeps_heading_with_or_without_event_time(rig, monkeypatch, episode):
     report = episode + " после обстрела отключили свет."
     material = article(text=report, date="2026-12-28T15:30:00+03:00")
     monkeypatch.setattr(war_news, "manual", AsyncMock(return_value=material))
     line = "🍎 Хожу по комнатам и трогаю стены ладонями."
-    data = dict(heading="Опять без света.", dateline=dateline, text=line,
+    data = dict(heading="Опять без света.", text=line,
                 anchor="трогаю стены ладонями", lead=report, mood="тихо")
     model = AsyncMock(side_effect=[Completion('{"choice":1}', "stub"), Completion(json.dumps(data), "stub")])
     monkeypatch.setattr(llm, "_completion", model)
     plain = await private(rig, "/news " + URL)
     assert "15:30" in rig.sent[-2][0].text
     linked = await click(rig, "Со ссылкой", plain)
-    assert linked.text == (dateline + "\n" if dateline else "") + line
+    assert linked.text == plain.text == data["heading"] + "\n" + line
     *prefix, link = rig.sent[-1][1]["entities"]
-    assert [(e.type, e.extract_from(linked.text)) for e in prefix] == ([("bold", dateline)] if dateline else [])
+    assert [(e.type, e.extract_from(linked.text)) for e in prefix] == [("italic", data["heading"])]
     assert link.type == "text_link" and link.url == URL and link.extract_from(linked.text) == data["anchor"]
     assert (await click(rig, "Только Лиза", linked)).text == plain.text
     assert model.await_count == 2
@@ -243,7 +236,7 @@ async def test_quiet_aside_keeps_its_line_in_all_views_and_send(rig, monkeypatch
     heading = "Киев. Опять без света."
     lead = "В Киеве снова отключили электричество."
     line = "При свечах я необыкновенно хороша!\n(сколько можно.)"
-    answer = dict(heading=heading, dateline="Киев.", text=line, mood="досада", lead=lead, anchor="сколько можно")
+    answer = dict(heading=heading, text=line, mood="досада", lead=lead, anchor="сколько можно")
     model = AsyncMock(side_effect=[Completion('{"choice":1}', "stub"), Completion(json.dumps(answer), "stub")])
     monkeypatch.setattr(llm, "_completion", model)
     monkeypatch.setattr(war_news, "manual", AsyncMock(return_value=article(title=heading, text=lead)))
@@ -254,9 +247,9 @@ async def test_quiet_aside_keeps_its_line_in_all_views_and_send(rig, monkeypatch
     quoted = await click(rig, "С цитатой", plain)
     assert quoted.text == lead + "\n" + line
     linked = await click(rig, "Со ссылкой", quoted)
-    assert linked.text == "Киев.\n" + line
+    assert linked.text == plain.text
     place, link = rig.sent[-1][1]["entities"]
-    assert place.type == "bold" and place.extract_from(linked.text) == "Киев."
+    assert place.type == "italic" and place.extract_from(linked.text) == heading
     assert link.extract_from(linked.text) == answer["anchor"] and link.url == URL
 
     mount(rig)
@@ -266,7 +259,7 @@ async def test_quiet_aside_keeps_its_line_in_all_views_and_send(rig, monkeypatch
     assert model.await_count == 2
 
 
-async def test_own_without_url_and_edit_only_the_line(rig, model):
+async def test_own_without_url_and_manual_replacement_of_whole_quote(rig, model):
     await rig.active()
     first = await private(rig, "/news " + TEXT)
     assert "Со ссылкой" not in buttons(first)
@@ -282,17 +275,15 @@ async def test_own_without_url_and_edit_only_the_line(rig, model):
     assert json.loads(model.await_args.args[1][1]["content"])["draft"] == LINE
     prompt = await click(rig, "Править текст")
     changed = await private(rig, "У самого плинтуса.", prompt)
-    assert changed.text == LEAD + "\nУ самого плинтуса."
-    assert (await click(rig, "Только Лиза")).text == HEADING + "\nУ самого плинтуса."
-    await click(rig, "С цитатой")
+    assert changed.text == "У самого плинтуса."
+    assert not set(news_format.LABELS.values()).intersection(buttons(changed))
     await click(rig, "Отправить")
     row = rig.rows()[-1]
-    assert row["text"] == changed.text
-    assert row["entities"] == [dict(type="blockquote", offset=0, length=len(LEAD))]
+    assert row["text"] == changed.text and not row.get("entities")
     assert model.await_count == 5
 
 
-async def test_link_reselected_inside_exact_manual_edit(rig, model, monkeypatch):
+async def test_send_views_and_manual_text_without_source_link(rig, model, monkeypatch):
     await rig.active()
     monkeypatch.setattr(war_news, "manual", AsyncMock(return_value=article()))
     await private(rig, "/send")
@@ -301,24 +292,24 @@ async def test_link_reselected_inside_exact_manual_edit(rig, model, monkeypatch)
     await click(rig, "Прислать свою")
     await private(rig, URL)
     await click(rig, "Продолжить")
-    await click(rig, "Без адресата")
-    await click(rig, "Со ссылкой")
+    plain = await click(rig, "Без адресата")
+    linked = await click(rig, "Со ссылкой")
+    heading, link = rig.sent[-1][1]["entities"]
+    assert linked.text == plain.text == ANSWER
+    assert heading.type == "italic" and heading.extract_from(linked.text) == HEADING
+    assert link.extract_from(linked.text) == "ненавижу войну" and link.url == URL
+    assert (await click(rig, "Только Лиза")).text == plain.text
+    assert rig.sent[-1][1]["entities"] == [heading]
+    linked = await click(rig, "Со ссылкой")
     prompt = await click(rig, "Править текст")
     text = "О возвращении домой.\n\n🍎 Хочу вернуться домой."
-    linked = await private(rig, text, prompt)
-    assert linked.text == DATELINE + "\n" + text
-    place, link = rig.sent[-1][1]["entities"]
-    assert place.type == "bold" and place.extract_from(linked.text) == DATELINE
-    assert link.offset == formatting.units(DATELINE + "\nО возвращении домой.\n\n🍎 Хочу ")
-    assert link.url == URL and link.extract_from(linked.text) == "вернуться домой"
-    assert model.await_args.args[0] == "war_anchor"
-    assert json.loads(model.await_args.args[1][1]["content"]) == {"text": text}
-    clean = await click(rig, "Только Лиза")
-    heading, = rig.sent[-1][1]["entities"]
-    assert clean.text == HEADING + "\n" + text and heading.type == "italic"
-    await click(rig, "Отправить")
-    assert rig.rows()[-1]["text"] == clean.text and rig.rows()[-1]["entities"] == [heading.model_dump(exclude_none=True)]
-    assert model.await_count == 4
+    manual = await private(rig, text, prompt)
+    assert manual.text == text and not rig.sent[-1][1]["entities"]
+    assert not set(news_format.LABELS.values()).intersection(buttons(manual))
+    await click(rig, "Только Лиза", linked)
+    await click(rig, "Отправить", manual)
+    assert rig.rows()[-1]["text"] == text and not rig.rows()[-1].get("entities")
+    assert model.await_count == 3
 
 
 async def test_inline_views_for_legacy_line_and_utf16_link():
@@ -340,43 +331,40 @@ async def test_telegram_link_keeps_exact_occurrence_and_source(rig, model, monke
     linked = await click(rig, "Со ссылкой")
     await private(rig, "/send", linked)
     await click(rig, "Группа")
-    line = "🍎 Домой.  Домой."
-    offset = formatting.units("🍎 Домой.  ")
-    mark = dict(type="text_link", url=URL, offset=offset, length=5)
-    for marks in ([dict(mark, url="https://example.org/different")], [mark, mark], [mark]):
-        prompt = await click(rig, "Править текст")
-        await rig.text(line, uid=OWNER, chat=OWNER, parent=prompt, entities=marks)
-        message, kwargs = rig.sent[-1]
-        if marks != [mark]:
-            assert message.text == linked.text
-    assert message.text == DATELINE + "\n" + line
-    title, link = kwargs["entities"]
-    assert title.extract_from(message.text) == DATELINE
-    assert link.offset == formatting.units(DATELINE + "\n") + offset
-    assert link.extract_from(message.text) == "Домой" and link.url == URL
-    await click(rig, "С цитатой")
-    await click(rig, "Со ссылкой")
-    assert rig.sent[-1][1]["entities"] == [title, link]
+    line = "  🍎 Домой.  Домой.\n\nЕщё одна ссылка.  "
+    offset = formatting.units("  🍎 Домой.  ")
+    marks = [
+        dict(type="italic", offset=2, length=offset + 3),
+        dict(type="text_link", url="https://example.org/other#news", offset=offset, length=5),
+        dict(type="text_link", url="https://example.com/", offset=formatting.units(line.split("ссылка")[0]), length=6),
+    ]
+    prompt = await click(rig, "Править текст")
+    await rig.text(line, uid=OWNER, chat=OWNER, parent=prompt, entities=marks)
+    message, kwargs = rig.sent[-1]
+    assert message.text == line and kwargs["entities"] == formatting.telegram(marks)
+    assert kwargs["entities"][1].extract_from(line) == "Домой"
+    assert kwargs["entities"][2].extract_from(line) == "ссылка"
+    assert URL in rig.sent[-2][0].text
     await click(rig, "Отправить")
-    assert rig.rows()[-1]["entities"][-1]["offset"] == link.offset
+    assert rig.rows()[-1]["entities"] == marks
     assert model.await_count == 2
 
 
-async def test_plain_edit_selects_fragment_only_when_link_requested(rig, model, monkeypatch):
+async def test_explicit_model_edit_receives_whole_manual_publication(rig, model, monkeypatch):
     await rig.active()
     monkeypatch.setattr(war_news, "manual", AsyncMock(return_value=article()))
     plain = await private(rig, "/news " + URL)
     await private(rig, "/send", plain)
     await click(rig, "Группа")
     prompt = await click(rig, "Править текст")
-    line = "🍎 Как я хочу вернуться домой."
-    assert (await private(rig, line, prompt)).text == HEADING + "\n" + line
+    line = "🍎 Вечер.\n\nКак я хочу  вернуться домой."
+    assert (await private(rig, line, prompt)).text == line
     assert model.await_count == 2
-    linked = await click(rig, "Со ссылкой")
-    assert rig.sent[-1][1]["entities"][-1].extract_from(linked.text) == "вернуться домой"
-    await click(rig, "Только Лиза")
-    await click(rig, "Со ссылкой")
-    assert model.await_count == 3
+    ask = await click(rig, "Сказать, что изменить")
+    result = await private(rig, "Чуть короче", ask)
+    assert requests(model)[-1]["draft"] == line
+    assert result.text == ANSWER and "Со ссылкой" in buttons(result)
+    assert len(rig.rows()) == 1
 
 
 @pytest.mark.parametrize("with_line", [True, False])
@@ -395,7 +383,7 @@ async def test_import_old_entry_once_without_reopening_source(rig, model, monkey
                                     message_id=original.message_id, metadata={"mode": "war", "war": war})
     await private(rig, "/send", original)
     card = await click(rig, "Группа")
-    assert card.text == (DATELINE + "\n" + LINE if with_line else ANSWER)
+    assert card.text == ANSWER
     assert len(rig.sent[-1][1]["entities"]) == (2 if with_line else 1)
     assert json.loads(model.await_args.args[1][1]["content"])["previous"] == war.get("line", old)
     assert model.await_count == 3
@@ -406,7 +394,7 @@ async def test_import_old_entry_once_without_reopening_source(rig, model, monkey
     await private(rig, exact, prompt)
     mount(rig)
     draft, = Publications(rig.store).items.values()
-    assert draft.war["line"] == exact and draft.text == HEADING + "\n" + exact
+    assert draft.manual_text and draft.text == exact
     await private(rig, "/admin")
     await click(rig, "Требуют решения")
     assert (await click(rig, "Вернуться к черновику")).text == draft.text
@@ -415,98 +403,132 @@ async def test_import_old_entry_once_without_reopening_source(rig, model, monkey
     assert model.await_count == 3
 
 
-async def test_anchor_format_retry_cannot_change_line_or_url(monkeypatch):
-    call = AsyncMock(side_effect=[Completion('{"anchor":"Чужое слово"}', "stub"),
-                                  Completion('{"anchor":"слово"}', "stub")])
-    monkeypatch.setattr(llm, "_completion", call)
-    assert await war_voice.choose_anchor("Первое слово.") == "слово"
-    assert call.await_count == 2
-
-
-async def test_retry_link_after_model_failure_preserves_manual_line(rig, model, monkeypatch):
+async def test_owner_two_lines_and_nine_character_link_after_restart(rig, model, monkeypatch):
     await rig.active()
     monkeypatch.setattr(war_news, "manual", AsyncMock(return_value=article()))
-    await private(rig, "/news " + URL)
-    await private(rig, "/send", await click(rig, "Со ссылкой"))
-    await click(rig, "Группа")
-    prompt = await click(rig, "Править текст")
-    line = "И как теперь  вернуться?"
-    picker = AsyncMock(side_effect=[LLMFormatError("war_anchor"), "теперь"])
-    monkeypatch.setattr(war_voice, "choose_anchor", picker)
-    start = len(rig.sent)
-    saved = await private(rig, line, prompt)
-    assert saved.text == HEADING + "\n" + line
-    assert any("Правка сохранена" in msg.text for msg, _ in rig.sent[start:])
-    draft, = Publications(rig.store).items.values()
-    assert draft.war["line"] == line
+    heading = "Утром на пустом вокзале"
+    line = "Мне надоело ждать. От окна до двери ровно девять шагов. Я считала"
+    text = heading + "\n" + line
+    assert len(text) == 89 and len(heading) == 23 and len(line) == 65
+    marks = [dict(type="italic", offset=0, length=23), dict(type="text_link", offset=80, length=9, url=URL)]
+    data = dict(heading=heading, text=line, anchor="Я считала", lead=LEAD, mood="тихо")
+    model.side_effect = [Completion('{"choice":1}', "stub"), Completion(json.dumps(data), "stub")]
+    plain = await private(rig, "/news " + URL)
     linked = await click(rig, "Со ссылкой")
-    assert linked.text == DATELINE + "\n" + line
-    assert rig.sent[-1][1]["entities"][-1].extract_from(linked.text) == "теперь"
-    assert picker.await_count == 2
+    assert plain.text == linked.text == text and rig.sent[-1][1]["entities"] == formatting.telegram(marks)
+    await private(rig, "/send", linked)
+    await click(rig, "Группа")
+    for _ in range(3):
+        prompt = await click(rig, "Править текст")
+        await rig.text(text, uid=OWNER, chat=OWNER, parent=prompt, entities=marks)
+        preview, options = rig.sent[-1]
+        assert preview.text == text and options["entities"] == formatting.telegram(marks)
+        assert options["entities"][1].extract_from(preview.text) == "Я считала"
+    mount(rig)
+    await private(rig, "/admin")
+    await click(rig, "Требуют решения")
+    restored = await click(rig, "Вернуться к черновику")
+    assert restored.text == text and rig.sent[-1][1]["entities"] == formatting.telegram(marks)
+    assert not set(news_format.LABELS.values()).intersection(buttons(restored))
+    await click(rig, "Отправить")
+    sent, = [opts for m, opts in rig.sent if m.chat.id < 0 and m.text == text]
+    assert sent["entities"] == formatting.telegram(marks)
+    assert rig.rows()[-1]["entities"] == marks and model.await_count == 2
 
 
-async def test_manual_limit_includes_heading_without_losing_previous_draft(rig, model):
+@pytest.mark.parametrize("failure", ["telegram", "offset", "model", "edited_preview"])
+async def test_failed_replacement_preserves_manual_version(rig, model, failure):
     await rig.active()
     plain = await private(rig, "/news " + TEXT)
     await private(rig, "/send", plain)
     await click(rig, "Группа")
-    line = "я" * (299 - len(HEADING))
+    prompt = await click(rig, "Править текст")
+    exact = "  Мой  текст.\n\nЕщё строка."
+    marks = [dict(type="italic", offset=2, length=3)]
+    await rig.text(exact, uid=OWNER, chat=OWNER, parent=prompt, entities=marks)
+    edit = failure in {"model", "edited_preview"}
+    prompt = await click(rig, "Сказать, что изменить" if edit else "Править текст")
+    new = "🍎 Другой вариант."
+
+    def reject(chat, text, **values):
+        if text in {new, ANSWER}:
+            raise TelegramBadRequest(method=SendMessage(chat_id=chat, text=text), message="can't parse entities")
+        return rig.send(chat, text, **values)
+
+    if failure == "model":
+        model.side_effect = LLMFormatError("lisa_war")
+    if failure in {"telegram", "edited_preview"}:
+        rig.bot.send_message.side_effect = reject
+    await rig.text(new, uid=OWNER, chat=OWNER, parent=prompt,
+                   entities=[dict(type="bold", offset=int(failure == "offset"), length=2)])
+    draft, = Publications(rig.store).items.values()
+    assert draft.manual_text and draft.text == exact and draft.entities == marks
+    assert not any(m.text == new for m, _ in rig.sent)
+    if failure != "model":
+        assert "исправленный текст" in rig.sent[-1][0].text
+        retry = await click(rig, "Править текст")
+        assert (await private(rig, "Исправлено", retry)).text == "Исправлено"
+        assert not rig.sent[-1][1]["entities"]
+
+
+async def test_manual_limit_counts_whole_publication_without_losing_previous_draft(rig, model):
+    await rig.active()
+    plain = await private(rig, "/news " + TEXT)
+    await private(rig, "/send", plain)
+    await click(rig, "Группа")
+    line = "я" * 300
     prompt = await click(rig, "Править текст")
     too_long = await private(rig, line + "я", prompt)
     assert "301" in too_long.text and "Отправить" not in buttons(too_long)
     assert (await click(rig, "Вернуться к предпросмотру")).text == ANSWER
     prompt = await click(rig, "Править текст")
     changed = await private(rig, line, prompt)
-    assert len(changed.text) == 300 and changed.text == HEADING + "\n" + line
+    assert changed.text == line
     assert "С цитатой" not in buttons(changed)
     await click(rig, "Отправить")
     assert rig.rows()[-1]["text"] == changed.text
     assert model.await_count == 2
 
 
-async def test_only_link_fits_and_manual_text_survives_anchor_failure(rig, model, monkeypatch):
+@pytest.mark.parametrize("pending", [True, False])
+async def test_old_manual_attempt_and_saved_preview_survive_restart(rig, model, monkeypatch, pending):
     await rig.active()
     monkeypatch.setattr(war_news, "manual", AsyncMock(return_value=article()))
     await private(rig, "/news " + URL)
     await private(rig, "/send", await click(rig, "Со ссылкой"))
     await click(rig, "Группа")
-    line = "я" * (299 - len(DATELINE))
-    prompt = await click(rig, "Править текст")
-    assert str(len(line)) in prompt.text
-    too_long = await private(rig, line + "я", prompt)
-    assert "301" in too_long.text and "Отправить" not in buttons(too_long)
-    await click(rig, "Вернуться к предпросмотру")
-    prompt = await click(rig, "Править текст")
-    monkeypatch.setattr(war_voice, "choose_anchor", AsyncMock(side_effect=[LLMFormatError("war_anchor"), "я"]))
-    pending = await private(rig, line, prompt)
-    assert line in pending.text and "Отправить" not in buttons(pending)
+    book = Publications(rig.store)
+    draft, = book.items.values()
+    line = "я" * 295
+    draft.war.update(view="link", line=line, anchor="" if pending else "я", dateline="Там.")
+    draft.text = "" if pending else "Там.\n" + line
+    draft.entities = [] if pending else [dict(type="bold", offset=0, length=4),
+                                         dict(type="text_link", offset=5, length=1, url=URL)]
+    book.save(draft)
     mount(rig)
     await private(rig, "/admin")
     await click(rig, "Требуют решения")
-    await click(rig, "Вернуться к черновику")
-    linked = await click(rig, "Со ссылкой")
-    assert linked.text == DATELINE + "\n" + line and len(linked.text) == 300
-    assert not {"Только Лиза", "С цитатой"}.intersection(buttons(linked))
+    preview = await click(rig, "Вернуться к черновику")
+    assert preview.text == (line if pending else draft.text)
+    assert rig.sent[-1][1]["entities"] == formatting.telegram(draft.entities)
     await click(rig, "Отправить")
-    assert rig.rows()[-1]["text"] == linked.text
+    assert rig.rows()[-1]["text"] == preview.text and model.await_count == 2
 
 
-async def test_link_limit_without_dateline_and_older_heading():
+async def test_link_limit_counts_same_heading_as_plain():
     war = dict(material=article(), heading="Темно.", line="я" * 300, lead=LEAD, view="link", anchor="я")
-    for fields in ({}, {"dateline": ""}):
-        saved = dict(war, **fields)
-        assert news_format.prefix_size(saved) == 0
-        assert list(news_format.available(saved)) == ["link"]
-        text, marks = news_format.render(saved)
-        assert text == war["line"] and marks == [dict(type="text_link", offset=0, length=1, url=URL)]
+    assert not news_format.available(war)
     war.update(line="я" * (299 - len(war["heading"])), dateline="Брянская область. Утро.")
-    assert list(news_format.available(war)) == ["plain"]
-    assert not news_format.needs_anchor(dict(war, anchor=""))
+    assert list(news_format.available(war)) == ["link", "plain"]
+    linked, marks = news_format.render(war)
+    plain, heading = news_format.render(dict(war, view="plain"))
+    assert len(linked) == 300 and linked == plain
+    assert marks == heading + [dict(type="text_link", offset=7, length=1, url=URL)]
 
 
 async def test_bad_url_absent_anchor_and_long_manual_text():
     war = {"material": article(url="tg://user?id=1")}
-    news_format.prepare(war, dict(heading="Темно.", dateline="", text="Хочу погасить свет. Сама.", lead="В городе нет света.",
+    news_format.prepare(war, dict(heading="Темно.", text="Хочу погасить свет. Сама.", lead="В городе нет света.",
                                   anchor="погасить свет"))
     assert "link" not in news_format.available(war)
     war["material"]["url"] = URL

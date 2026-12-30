@@ -22,7 +22,6 @@ from bot.services import war_news as news
 rig = admin_rig
 TEXT = "По предварительным данным, семьи из приграничного района смогут вернуться домой после разминирования."
 HEADING = "Может быть, разрешат вернуться домой."
-DATELINE = "Приграничный район."
 LINE = "Сколько я сегодня раз начинала писать, что ненавижу войну. И всякий раз такое чувство, будто я расписалась в получении."
 ANSWER = HEADING + "\n" + LINE
 URL = "https://example.org/event"
@@ -61,12 +60,10 @@ def model(monkeypatch):
             payload = {"choice": 1}
         elif task == "war_occasion":
             payload = {"choice": 1, "mask": "plain"}
-        elif task == "war_anchor":
-            payload = {"anchor": "вернуться домой"}
         else:
             assert task == "lisa_war"
             assert "Единственное основание для новости" in messages[0]["content"]
-            payload = {"heading": HEADING, "dateline": DATELINE, "text": LINE, "mood": "тихо", "lead": LEAD,
+            payload = {"heading": HEADING, "text": LINE, "mood": "тихо", "lead": LEAD,
                        "anchor": "ненавижу войну"}
         return Completion(json.dumps(payload), "stub")
     stub = AsyncMock(side_effect=call)
@@ -126,7 +123,7 @@ async def test_private_addresses_never_reach_socket(url, monkeypatch):
 
 def test_war_limit_and_no_links():
     schema = GROUP_SCHEMAS["lisa_war"]
-    data = {"heading": HEADING, "dateline": "", "text": "я" * (299 - len(LEAD)), "mood": "тихо",
+    data = {"heading": HEADING, "text": "я" * (299 - len(LEAD)), "mood": "тихо",
             "lead": LEAD, "anchor": "я"}
     schema.validate_python(data)
     entry = schema.validate_python(dict(data, text="Вечер.\n\nГасила свет.", anchor="свет"))
@@ -142,10 +139,7 @@ def test_war_limit_and_no_links():
     for heading in ("", " ", "Две\nстроки", URL, "я" * (len(LEAD) + 1)):
         with pytest.raises(ValidationError):
             schema.validate_python(dict(data, heading=heading))
-    schema.validate_python(dict(data, dateline="я" * len(LEAD)))
-    for dateline in ("Две\nстроки", URL, "я" * (len(LEAD) + 1), None):
-        with pytest.raises(ValidationError):
-            schema.validate_python(dict(data, dateline=dateline))
+    assert "dateline" not in schema.json_schema()["properties"]
     for text in ("", data["text"] + "я", "я" * 301, URL, "Подробнее на aif.ru"):
         with pytest.raises(ValidationError):
             schema.validate_python(dict(data, text=text))
@@ -290,9 +284,9 @@ async def test_publication_with_own_material_and_edits(rig, model):
     assert all(war_voice.rules() in system for system in (generated, edited))
     assert json.loads(model.await_args.args[1][1]["content"])["news"]["text"] == TEXT
     prompt = await click(rig, "Править текст")
-    assert (await private(rig, ANSWER + " " + URL, prompt)).text == ANSWER
+    assert (await private(rig, ANSWER + " " + URL, prompt)).text == ANSWER + " " + URL
     await click(rig, "Отправить")
-    assert rig.rows()[-1]["text"] == ANSWER
+    assert rig.rows()[-1]["text"] == ANSWER + " " + URL
 
 
 @pytest.mark.asyncio

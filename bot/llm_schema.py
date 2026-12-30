@@ -103,12 +103,11 @@ class GroupReturn(PlainDialogue):
 
 class WarEntry(LisaComposition):
     heading: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[^\r\n]+$")]
-    dateline: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[^\r\n]*$")]
     text: Annotated[str, AfterValidator(war_paragraph), StringConstraints(max_length=300, pattern=r"\S")]
     lead: Annotated[str, StringConstraints(strip_whitespace=True, max_length=140, pattern=r"^[^\r\n]+$")]
     anchor: Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"\S")]
 
-    @field_validator("text", "heading", "dateline", "lead")
+    @field_validator("text", "heading", "lead")
     @classmethod
     def without_links(cls, text):
         if contains_link(text):
@@ -117,7 +116,7 @@ class WarEntry(LisaComposition):
 
     @model_validator(mode="after")
     def with_lead(self):
-        for prefix in (self.heading, self.dateline, self.lead):
+        for prefix in (self.heading, self.lead):
             if prefix and (len(prefix) + 1 + len(self.text) > 300 or CODE.search(prefix)):
                 raise ValueError("Первая строка не подходит для публикации")
         if self.anchor not in self.text:

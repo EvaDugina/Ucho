@@ -25,6 +25,18 @@ def position(target):
     return len(target["ids"]) + len(target["manual"])
 
 
+def format_rejected(exc):
+    # Ошибки доступа, Reply и временные сбои остаются локальными для беседы.
+    return isinstance(exc, TelegramBadRequest) and any(part in exc.message.casefold() for part in (
+        "entity", "entities", "can't parse", "custom emoji", "custom_emoji",
+        "wrong http url", "wrong url", "unsupported url", "url_invalid", "invalid url", "url is invalid",
+    ))
+
+
+def needs_correction(item):
+    return any(t.get("format_error") for t in item.recipients)
+
+
 def identity(item):
     name = "Готовый ответ" if item.source else compose.COMMANDS[item.mode].title if item.mode else "Черновик"
     if item.selection and item.selection.custom:
@@ -37,6 +49,11 @@ def identity(item):
 
 def report(item):
     lines = ["Результат публикации · " + identity(item)]
+    if needs_correction(item):
+        lines.append("Telegram отклонил оформление. Рассылка остановлена. "
+                     "Проверь ссылки и выделения и исправь текст вручную.")
+        if any(t["status"] == "unknown" for t in item.recipients):
+            lines.append("Сначала проверь беседы, где доставка не подтверждена.")
     for target in item.recipients:
         reason = target.get("reason")
         detail = f" · {reason}" if reason else ""
@@ -182,13 +199,19 @@ async def _one(runtime, book, item, target, action):
                 target["status"] = "waiting"
             book.save(item)
 
-        try:
-            await tracked_part(runtime.bot, room, target, item.text, runtime.now(), persist,
-                               parent=item.parent, thread=item.thread, poem=item.poem, entities=item.entities)
-        except (TelegramForbiddenError, TelegramBadRequest, TelegramRetryAfter) as exc:
+        def refused(exc):
+            if format_rejected(exc):
+                target["format_error"] = True
+                _failure(target, "failed", "Telegram отклонил оформление")
+                return
             reason = ("ограничение Telegram" if isinstance(exc, TelegramRetryAfter)
                       else "Telegram отклонил отправку, проверь права и исходное сообщение")
             _failure(target, "failed", reason)
+
+        try:
+            await tracked_part(runtime.bot, room, target, item.text, runtime.now(), persist, on_refusal=refused,
+                               parent=item.parent, thread=item.thread, poem=item.poem, entities=item.entities)
+        except (TelegramForbiddenError, TelegramBadRequest, TelegramRetryAfter):
             return
         except BaseException as exc:
             if not target.get("sending"):
@@ -204,6 +227,8 @@ async def _one(runtime, book, item, target, action):
 async def deliver(runtime, book, item, action="send", index=None):
     if item.stage != PUBLISHING or runtime.replaying:
         raise compose.Unavailable("Публикация недоступна.")
+    if needs_correction(item) and action not in {"seen", "skip"}:
+        raise compose.Unavailable("Сначала исправь оформление и подтверди новый предпросмотр.")
     for i, target in enumerate(item.recipients):
         if runtime.paused() and action not in {"seen", "skip"}:
             break
@@ -220,3 +245,5 @@ async def deliver(runtime, book, item, action="send", index=None):
             continue
         await _one(runtime, book, item, target, action)
         book.save(item)
+        if target.get("format_error"):
+            break

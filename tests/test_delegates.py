@@ -267,16 +267,21 @@ async def test_selection_editor_submits_only_final_text(rig):
     preview = await tap(r, "Выбрать", msg=version)
     assert not any(x.startswith("Отправить") for x in buttons(preview))
     prompt = await tap(r, "Править текст")
-    await dm(r, "Только итог", parent=prompt)
+    marks = [dict(type="italic", offset=0, length=6),
+             dict(type="text_link", offset=7, length=4, url="https://example.org/")]
+    await r.text("Только итог", uid=EDITOR, chat=EDITOR, parent=prompt, entities=marks)
+    assert [e.model_dump(exclude_none=True) for e in r.sent[-1][1]["entities"]] == marks
     await tap(r, "📩")
     card = last(r, OWNER)
     assert card.text == "Только итог"
+    assert [e.model_dump(exclude_none=True) for e in next(o for m, o in r.sent if m == card)["entities"]] == marks
     assert not any(m.text == "Ответ Лизы" and m.chat.id == OWNER for m, _ in r.sent)
     before = len(r.sent)
     await tap(r, "Выбрать", msg=version)
     assert len(r.sent) == before
     await click(r, "✅ Согласовать", card)
     assert r.rows()[-1]["text"] == "Только итог"
+    assert r.rows()[-1]["entities"] == marks
 
 
 async def test_withdraw_return_and_rejection(rig):

@@ -112,7 +112,7 @@ async def notify_delivery(bot, store, room):
         store.save(room)
 
 
-async def tracked_part(bot, room, job, part, now, persist, **options):
+async def tracked_part(bot, room, job, part, now, persist, *, on_refusal=None, **options):
     """Незакрытая попытка на диске означает неизвестный результат, даже после остановки."""
     job.update(sending=True, attempt_at=now, attempt_mid=room.last_mid, attempt_seq=room.seq)
     try:
@@ -122,8 +122,11 @@ async def tracked_part(bot, room, job, part, now, persist, **options):
         raise
     try:
         sent = await send_group_part(bot, room.chat, part, **options)
-    except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter):
+    except (TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter) as exc:
         job["sending"] = False
+        # Причина остановки и снятие признака отправки должны пережить сбой вместе.
+        if on_refusal:
+            on_refusal(exc)
         persist()
         raise
     job.setdefault("ids", []).append(sent.message_id)

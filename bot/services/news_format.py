@@ -1,4 +1,4 @@
-"""Три оформления одной дневниковой записи. Источник и адрес принадлежат программе."""
+"""Три оформления одной дневниковой записи. Для записей Лизы адрес берём из материала."""
 from __future__ import annotations
 
 from .. import formatting
@@ -20,39 +20,17 @@ def _url(material):
 
 def prepare(war, result):
     """Сохраняем части независимо, чтобы смена вида не меняла ни слова."""
-    war.update(heading=result["heading"], dateline=result["dateline"], line=result["text"],
+    war.pop("dateline", None)
+    war.update(heading=result["heading"], line=result["text"],
                lead=result["lead"], anchor=result["anchor"])
     war.pop("anchor_start", None)
     if war.get("view") not in available(war):
         war["view"] = "plain"
 
 
-def manual(war, line, entities):
-    """Telegram задаёт диапазон в UTF-16. Запоминаем именно выбранное вхождение."""
-    links = [e for e in entities or () if e.type == "text_link"]
-    updated = dict(war, line=line, anchor="")
-    updated.pop("anchor_start", None)
-    if links:
-        url = _url(war["material"])
-        if len(links) != 1 or not url or _url({"url": links[0].url}) != url:
-            raise ValueError("Выдели одну фразу и прикрепи к ней ссылку на исходную статью.")
-        link = links[0]
-        if link.offset < 0 or link.length <= 0 or link.offset + link.length > formatting.units(line):
-            raise ValueError("Выдели фразу целиком.")
-        start = len(line.encode("utf-16-le")[:2 * link.offset].decode("utf-16-le"))
-        fragment = link.extract_from(line)
-        if not fragment.strip():
-            raise ValueError("Выдели слово или фразу для ссылки.")
-        updated.update(anchor=fragment, anchor_start=start)
-    return updated
-
-
 def _prefix(war, view):
     if view == "quote":
         return war["lead"]
-    if view == "link":
-        # У ранних записей ссылка стояла в пояснении. Из старой пометы место не угадываем.
-        return war["lead"] if "heading" not in war else war.get("dateline", "")
     return war.get("heading", "")
 
 
@@ -93,15 +71,8 @@ def available(war):
     return result
 
 
-def needs_anchor(war):
-    return "heading" in war and not war.get("anchor") and _link_fits(war)
-
-
 def alternatives(war):
-    choices = available(war)
-    if needs_anchor(war):
-        choices["link"] = LABELS["link"]
-    return [(label, key) for key, label in choices.items() if key != war.get("view", "plain")]
+    return [(label, key) for key, label in available(war).items() if key != war.get("view", "plain")]
 
 
 def render(war):
@@ -125,7 +96,7 @@ def render(war):
     marks = []
     prefix = ""
     if heading:
-        marks.append(dict(type="bold" if view == "link" else "italic", offset=0, length=formatting.units(heading)))
+        marks.append(dict(type="italic", offset=0, length=formatting.units(heading)))
         prefix = heading + "\n"
     if view == "link":
         marks.append(_link(war, prefix + line[:_position(war)]))

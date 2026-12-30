@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from datetime import datetime
 from hashlib import sha256
 
@@ -386,7 +387,7 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer, show_target)
                 item.entities = []
                 item.declined = True
                 book.save(item)
-                return
+                return None, None
             row = rows[index]
             item.parent, item.thread = row["ids"][0], row["thread"]
             book.save(item)
@@ -396,11 +397,16 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer, show_target)
             quote_mid = await show_target(reply_preview(item, rows))
             require_access()
             rows = await snapshot(runtime, item)
+    if item.edit:
+        # Редактура не должна затереть ручную версию, если предпросмотр отклонён.
+        edited = replace(item, war=dict(item.war), manual_mask=False)
+        await write(runtime, edited, edition, rows, mask, require_access, reviewer)
+        return quote_mid, edited
     first_news = await write(runtime, item, edition, rows, mask, require_access, reviewer)
     book.save(item)
     if first_news:
         news_day.delivery(runtime.bot.id, item.war["material"], "sent")
-    return quote_mid
+    return quote_mid, None
 
 
 async def write(runtime, item, edition, rows, mask, require_access, reviewer=None):
@@ -413,10 +419,12 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
     mode = "weather" if "weather" in data and item.mode == "free" else item.mode
     if item.source and item.edit and mode != "war":
         # В старых переносах не сохранён исходный жанр.
-        mode = item.source_mode or ("poem" if item.poem else "reaction")
+        mode = item.source_mode or ("poem" if item.mode == "poem" else "reaction")
     task = MODES[mode].task if mode in MODES else {"reaction": "lisa_dialogue", "war": "lisa_war"}[mode]
     if mode == "war":
         data.update(war_voice.context(item.war))
+        # Вручную присланный текст неделим. Старая помета в него не входит.
+        previous = dict(item.war, heading="", line=item.text) if item.manual_text else item.war
 
     async def call(name, parts, temperature, schema=None):
         require_access()
@@ -429,7 +437,7 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
         if "history" in data:
             system += "\n\n" + HISTORY_FORMAT
         if name == "lisa_war" and not item.edit:
-            system = war_voice.with_previous(system, data, war_voice.draft_entries(item.war))
+            system = war_voice.with_previous(system, data, war_voice.draft_entries(previous))
         payload = _json(data)
         if len(system.encode()) + len(payload.encode()) > config.GROUP_CONTEXT_BYTES:
             raise Unavailable("Текст с контекстом слишком длинный. Сократи правку или измени текст вручную.")
@@ -460,7 +468,7 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
             if item.mask:
                 data["current_mask"] = item.mask
             data.update(behavior="Отредактировать черновик по указаниям владельца",
-                        draft=item.war.get("line", item.text), correction=item.edit)
+                        draft=item.text if item.manual_text else item.war.get("line", item.text), correction=item.edit)
         if mode == "war":
             chooser["О войне"] = ("Выбери настроение Лизы для её военного дневника. Без жалости и утешений. "
                                   "Даже во время войны Лиза может быть увлечена делом или довольна собой. "
@@ -503,7 +511,7 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
     first_news = mode == "war" and "first_mask" in item.war
     if mode == "war":
         if not item.edit and item.war.get("line"):
-            item.war["previous_entries"] = war_voice.draft_entries(item.war)
+            item.war["previous_entries"] = war_voice.draft_entries(previous)
         news_format.prepare(item.war, result)
         item.war.pop("first_mask", None)
         item.text, item.entities = news_format.render(item.war)
@@ -511,6 +519,7 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
     else:
         item.entities = formatting.for_result(result, mode)
         item.text = result["text"]
+    item.manual_text = False
     item.wartime = edition._wartime
     item.mask, item.edit = mask, ""
     return first_news

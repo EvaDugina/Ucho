@@ -112,7 +112,11 @@ async def test_common_context_and_address_manual_message(rig, monkeypatch):
     own = await click(r, "Прислать свой", latest(r, "Прислать свой"))
     text = "  мой ответ\n    " + "ю" * 284
     text += "!" * (300 - len(text))
-    preview = await private(r, text, own)
+    marks = [dict(type="italic", offset=2, length=9),
+             dict(type="text_link", offset=6, length=5, url="https://example.org/")]
+    await r.text(text, uid=OWNER, chat=OWNER, parent=own, entities=marks)
+    preview, options = r.sent[-1]
+    assert [e.model_dump(exclude_none=True) for e in options["entities"]] == marks
     assert preview.text == text and "Ответ участнику" in buttons(preview)
     reply = await click(r, "Ответ участнику")
     assert "Я купил билет" in r.sent[-2][0].text and reply.text == text
@@ -124,6 +128,7 @@ async def test_common_context_and_address_manual_message(rig, monkeypatch):
     await click(r, "Отправить", final)
     row = r.rows()[-1]
     assert (row["text"], row["thread"], row["parent"]) == (text, 18, target)
+    assert row["entities"] == marks
     assert len(calls) == 9
 
 
