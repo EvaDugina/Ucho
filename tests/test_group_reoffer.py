@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiogram.types import Message
-from test_group_notices import button, terms
+from test_group_notices import button, card_tap, terms
 from test_group_notices import rig as notice_rig
 from test_groups import CHAT, FIRST, OWNER, channel, user
 
@@ -17,10 +17,13 @@ rig = notice_rig
 pytestmark = pytest.mark.asyncio
 
 
-async def setup(r, *, sender=None, source_changes=None, **changes):
+async def setup(r, *, sender=None, source_changes=None, legacy=False, **changes):
     hello = await r.active()
     msg = await r.text("Неужели?", parent=hello)
-    consent.forget(r.runtime, CHAT)
+    if legacy:
+        consent.pending(r.room, 2).pop("card")
+    else:
+        consent.forget(r.runtime, CHAT)
     r.store.save(r.room)
     r.now += 86400
     r.calls.clear()
@@ -43,6 +46,32 @@ async def setup(r, *, sender=None, source_changes=None, **changes):
     r.bot.session.side_effect = telegram
     return dict(chat=CHAT, mid=msg.message_id, minute=int(msg.date.timestamp()) // 60,
                 text=msg.text, author_id=2, parent_text=FIRST)
+
+
+async def test_verified_legacy_replacement_once(rig):
+    r = rig
+    data = await setup(r, legacy=True)
+    r.start()
+    key = consent.pending(r.room, 2)["nonce"]
+    assert await reoffer.repeat(r.runtime, **data) == "inactive"
+    assert await reoffer.repeat(r.runtime, **data, replace_legacy=True) == "offered"
+    assert await reoffer.repeat(r.runtime, **data, replace_legacy=True) == "inactive"
+    assert sum(isinstance(c, SendPrivateNotice) for c in r.calls) == 1
+    assert consent.pending(r.room, 2)["nonce"] == key and not r.room.grants
+    await r.feed(card_tap(r))
+    assert r.rows()[-1]["parent"] == data["mid"] and len(r.rows()) == 3
+
+
+@pytest.mark.parametrize("case", ["granted", "newer", "absent"])
+async def test_no_legacy_replacement_after_change(rig, case):
+    r = rig
+    data = await setup(r, legacy=case != "absent")
+    if case == "granted":
+        r.store.grant(r.room, 2)
+    if case == "newer":
+        await r.text("Ещё", parent=r.sent[-1][0])
+    assert await reoffer.repeat(r.runtime, **data, replace_legacy=True) == "inactive"
+    assert not any(isinstance(c, SendPrivateNotice) for c in r.calls)
 
 
 async def test_local_reoffer_after_expiry_once(rig):

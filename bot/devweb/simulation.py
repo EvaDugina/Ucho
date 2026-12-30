@@ -248,6 +248,17 @@ class Simulation(Runtime):
 
     async def press(self, action, uid):
         room = self.room
+        if action == "directGrant":
+            item = self.notice(uid)
+            if not item or not (card := item.get("card")):
+                raise ValueError("Просьба уже устарела.")
+            await self.feed(callback_query={
+                "id": str(self.chat.next_id), "chat_instance": "studio", "from": person(uid),
+                "message": self.message(self.cid, BOT, 0, ephemeral_message_id=card["identifier"],
+                                        caption=consent.ASK, receiver_user=person(uid)),
+                "data": f"notice:{item['nonce']}:accept",
+            })
+            return
         if action in {"allow", "deny"}:
             uid = config.OWNER_TELEGRAM_ID
             mid, nonce = room.request_id, room.attempt
@@ -375,7 +386,7 @@ class Simulation(Runtime):
                     await self.try_return()
                 elif type(uid) is not int or uid not in PEOPLE:
                     raise ValueError("Выбери участника группы.")
-                elif action in ("grant", "later", "revoke"):
+                elif action in ("grant", "directGrant", "later", "revoke"):
                     if (str(uid) in room.grants) != (action == "revoke"):
                         raise ValueError("Согласие уже изменилось.")
                     if "notice" in data:
@@ -407,7 +418,7 @@ class Simulation(Runtime):
             return state
         if viewer in PEOPLE and (item := self.notice(viewer)):
             original = self.bot.session.originals.get(viewer, {})
-            reminder = original.get("message_id") == item["mid"] and original.get("reminder", False)
+            reminder = "card" not in item or original.get("reminder", False)
             state["notice"] = dict(uid=viewer, text=consent.REMINDER if reminder else consent.ASK,
                                    nonce=item["nonce"], reminder=reminder, terms=consent.TERMS.format(title=room.title))
         rows = list(islice(self.store.events(room), 150))

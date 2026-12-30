@@ -20,7 +20,7 @@ async def _original(bot, chat, mid):
     return await consent.original(bot, chat, mid, owner)
 
 
-async def repeat(runtime, *, chat, mid, minute, text, author_id, parent_text):
+async def repeat(runtime, *, chat, mid, minute, text, author_id, parent_text, replace_legacy=False):
     """Идентификатор участника и текст для ответа принимаем только от Telegram."""
     room = runtime.rooms.get(chat)
     if (not room or not room.available or not room.admin or runtime.replaying or runtime.paused()
@@ -64,11 +64,24 @@ async def repeat(runtime, *, chat, mid, minute, text, author_id, parent_text):
     async with runtime.locks[chat]:
         if (runtime.rooms.get(chat) is not room or not room.available or not room.admin
                 or room.publication_epoch != epoch or runtime.replaying or runtime.paused()
-                or getattr(runtime, "offline", None) or str(user.id) in room.grants
-                or consent.pending(room, user.id)):
+                or getattr(runtime, "offline", None) or str(user.id) in room.grants):
             return "inactive"
-        offer = consent.prepare(runtime, room, msg, original_id=parent["ids"][0])
-        runtime.store.save(room)
+        item = consent.pending(room, user.id)
+        if replace_legacy is True:
+            # В 0.8.0 идентификатор эфемерной фотографии не записывался.
+            # Не угадываем его и не меняем действующую ссылку на условия.
+            if (not item or not item["offered"] or "card" in item or item["mid"] != mid
+                    or item["at"] != int(msg.date.timestamp()) or item["thread"] != consent.topic(msg)
+                    or item["parent"] != parent["ids"][0]):
+                return "inactive"
+        elif item or replace_legacy is not False:
+            return "inactive"
+        else:
+            offer = consent.prepare(runtime, room, msg, original_id=parent["ids"][0])
+            runtime.store.save(room)
+    if replace_legacy:
+        sent = await consent.send(runtime, room, user.id, item, mid, item["thread"], replace_legacy=True)
+        return "offered" if sent else "unconfirmed"
     return "offered" if offer and await offer() else "unconfirmed"
 
 

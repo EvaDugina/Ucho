@@ -28,6 +28,7 @@ class SendPrivateNotice(PrivateReply):
     photo: InputFile
     has_spoiler: bool = True
     caption: str
+    caption_entities: list[MessageEntity]
     reply_markup: InlineKeyboardMarkup
 
 

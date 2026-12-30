@@ -255,6 +255,8 @@ def consent_link(text):
 
 def consent_choice(query):
     fields = (query.data or "").split(":")
+    if len(fields) == 3 and fields[0] == "notice":
+        return fields[-1] == "accept"
     return len(fields) == 4 and fields[0] == "grp" and fields[-1] in {"accept", "back"}
 
 
@@ -374,10 +376,11 @@ def make_router(runtime):
             runtime.store.save(room)
 
     @router.callback_query(F.data.startswith("notice:"))
-    async def answer_notice(query: CallbackQuery):
+    async def answer_notice(query: CallbackQuery, event_update: Update):
+        result = await consent.confirm_card(runtime, query, event_update.update_id)
         if not runtime.replaying:
-            await acknowledge(query, consent.STALE)
-        return False
+            await acknowledge(query, result)
+        return result in {consent.ACCEPTED, consent.REPEAT}
 
     @router.callback_query(F.data.startswith("grp:"))
     async def manage(query: CallbackQuery, event_update: Update):

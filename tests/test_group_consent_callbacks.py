@@ -1,4 +1,4 @@
-"""Открытие условий и подтверждение в личке на реальном маршруте aiogram."""
+"""Обе кнопки согласия на реальном маршруте aiogram."""
 import asyncio
 import logging
 from unittest.mock import AsyncMock
@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock
 import pytest
 from aiogram.types import Update
 from mvp_harness import dispatcher
-from test_group_notices import button, mention, target, terms
+from test_group_notices import button, card_tap, mention, target, terms
 from test_group_notices import rig as notice_rig
-from test_groups import CHAT, user
+from test_groups import CHAT, channel, user
 from test_preflight_boundaries import dm
 from test_preflight_boundaries import separate_vault as separate_vault
 
@@ -18,6 +18,84 @@ from bot.telegram_extras import CheckOriginal, PrivateReminder, SendPrivateNotic
 
 rig = notice_rig
 pytestmark = pytest.mark.asyncio
+
+
+async def test_card_accepts_latest_without_start_even_after_restart(rig):
+    r = rig
+    hello = await r.active()
+    await r.text("Первый секрет", parent=hello, message_thread_id=hello.message_id)
+    tap = card_tap(r)
+    await r.runtime.shutdown()
+    r.start()
+    r.now += 86400 * 365
+    last = await mention(r, is_topic_message=True, message_thread_id=35)
+    await r.text("Чужая реплика", uid=3)
+    assert len(r.rows()) == 1 and not r.room.grants
+    assert last.text not in str(r.store.load(CHAT))
+    llm._completion.assert_not_awaited()
+    await asyncio.gather(r.feed(tap), r.feed(tap))
+    assert [row["text"] for row in r.rows()[1:]] == [last.text, "Ответ Лизы"]
+    assert r.rows()[-1]["parent"] == last.message_id and r.rows()[-1]["thread"] == 35
+    assert set(r.store.load(CHAT).grants) == {"2"} and not consent.pending(r.room, 2)
+    assert not [m for m, _ in r.sent if m.chat.id == 2]
+    assert "Первый секрет" not in str(llm._completion.await_args_list)
+    assert sum(isinstance(c, CheckOriginal) for c in r.calls) == 1
+
+
+@pytest.mark.parametrize("first", ["card", "private"])
+async def test_one_consent_for_both_buttons(rig, first):
+    r = rig
+    await r.active()
+    await mention(r)
+    await terms(r)
+    taps = [card_tap(r), button(r)]
+    if first == "private":
+        taps.reverse()
+    assert not r.room.grants
+    await asyncio.gather(*(r.feed(tap) for tap in taps))
+    assert [e["kind"] for e in r.rows()[1:]] == ["direct", "reply"]
+    assert sum(isinstance(c, CheckOriginal) for c in r.calls) == 1
+    r.store.revoke(r.room, 2)
+    await mention(r)
+    for tap in taps:
+        await r.feed(tap)
+    assert not r.room.grants and consent.pending(r.room, 2)
+
+
+@pytest.mark.parametrize("case", ["uid", "receiver", "chat", "author", "identifier", "topic",
+                                  "parent", "private", "nonce", "pause", "left", "new_invite"])
+async def test_unrelated_card_cannot_confirm(rig, case):
+    r = rig
+    await r.active()
+    original = await mention(r, is_topic_message=True, message_thread_id=7)
+    tap = card_tap(r)
+    q = tap["callback_query"]
+    msg = q["message"]
+    changes = {
+        "receiver": {"receiver_user": user(3)},
+        "chat": {"chat": msg.chat.model_copy(update={"id": CHAT - 1})},
+        "private": {"chat": msg.chat.model_validate(channel(2))},
+        "author": {"from_user": original.from_user},
+        "identifier": {"ephemeral_message_id": msg.ephemeral_message_id + 1},
+        "topic": {"message_thread_id": 8},
+        "parent": {"reply_to_message": original.model_copy(update={"message_id": 12345})},
+    }
+    q["message"] = msg.model_copy(update=changes.get(case, {}))
+    if case == "uid":
+        q["from"] = user(3)
+    if case == "nonce":
+        q["data"] = "notice:other:accept"
+    if case == "pause":
+        r.room.change_presence("paused", r.now)
+    if case == "left":
+        await r.join("left", uid=2)
+    if case == "new_invite":
+        await r.join("left")
+        await r.active()
+    await r.feed(tap)
+    assert not r.room.grants and not r.room.replies
+    assert not any(isinstance(c, CheckOriginal) for c in r.calls)
+    llm._completion.assert_not_awaited()
 
 
 @pytest.mark.parametrize("via", ["photo", "reminder", "panel"])
@@ -159,7 +237,8 @@ async def test_two_fast_messages_produce_one_card(rig):
     assert [row["text"] for row in r.rows()[1:]] == ["Два", "Ответ Лизы"]
 
 
-async def test_offline_start_and_confirmation_wait_for_replay(rig, monkeypatch):
+@pytest.mark.parametrize("direct", [True, False])
+async def test_offline_start_and_confirmation_wait_for_replay(rig, monkeypatch, direct):
     from bot.services import returns
 
     r = rig
@@ -174,7 +253,7 @@ async def test_offline_start_and_confirmation_wait_for_replay(rig, monkeypatch):
     assert await recovery.process_offline_backlog(r.bot, dp)
     assert not r.room.grants and "последнего обращения" in r.sent[-1][0].text
     last = await r.text("При перезапуске", parent=hello)
-    tap = Update.model_validate(dict(update_id=802, **button(r)))
+    tap = Update.model_validate(dict(update_id=802, **(card_tap(r) if direct else button(r))))
     r.bot.get_updates = AsyncMock(side_effect=[[tap, tap], []])
     assert await recovery.process_offline_backlog(r.bot, dp)
     assert len(r.room.replies) == 1 and r.room.replies[0]["mid"] == last.message_id

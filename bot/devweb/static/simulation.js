@@ -122,14 +122,12 @@ export function groupChat(chat, thread, scrollEnd) {
       photo.alt = "Зеркальце Лизы";
       cover.append(el("summary","","Открыть фото под спойлером"), photo);
       privacy.replaceChildren(el("h3","","Видит только " + p.name));
-      if (state.notice.reminder) {
-        const reminder = note("");
-        const [before, after] = state.notice.text.split("видеть и помнить");
-        reminder.append(before, button("видеть и помнить",terms,"link"), after);
-        privacy.append(reminder);
-      } else {
-        privacy.append(cover, note(state.notice.text), line(button("Разрешить",terms,"primary")));
-      }
+      const words = state.notice.reminder ? "видеть и помнить" : "увидеть и помнить";
+      const [before, after] = state.notice.text.split(words);
+      const caption = note("");
+      caption.append(before, button(words,terms,"link"), after);
+      if (state.notice.reminder) privacy.append(caption);
+      else privacy.append(cover, caption, line(control("Разрешить","directGrant",{},"primary")));
     }
     const quiet = Math.ceil(state.quiet/60);
     const reason = state.burst ? "Порог разговора достигнут" : state.count >= state.target ?

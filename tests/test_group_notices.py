@@ -52,7 +52,21 @@ async def mention(r, text="Скажи 🐈 @LISA_test_bot сейчас", uid=2, 
 def target(r, uid=2):
     message = next(m for m in r.calls if isinstance(m, SendPrivateNotice)
                    and m.ephemeral_message_parameters["receiver_user_id"] == uid)
-    return message.reply_markup.inline_keyboard[0][0].url
+    return message.caption_entities[0].url
+
+
+def card_tap(r, uid=2):
+    method = next(m for m in reversed(r.calls) if isinstance(m, SendPrivateNotice)
+                  and m.ephemeral_message_parameters["receiver_user_id"] == uid)
+    msg = Message.model_validate(dict(
+        chat=channel(CHAT), date=r.now, from_user=user(1), message_id=0,
+        ephemeral_message_id=r.calls.index(method) + 1, receiver_user=user(uid),
+        is_topic_message=bool(method.message_thread_id), message_thread_id=method.message_thread_id,
+        reply_to_message=r.originals[method.reply_parameters.message_id],
+        reply_markup=method.reply_markup, caption=method.caption,
+    ))
+    return {"callback_query": {"id": str(r.n), "from": user(uid), "chat_instance": "g",
+                               "message": msg, "data": method.reply_markup.inline_keyboard[0][0].callback_data}}
 
 
 async def terms(r, uid=2, url=None):
@@ -80,8 +94,11 @@ async def test_non_forum_reply_chain_accepts_private_confirmation_once(rig, topi
     assert notice.caption == ("Я уже собралась ответить, а спросить забыла. Позволишь ли ты мне увидеть "
                               "и помнить твои слова? Господи, ведь сейчас я слепа как старуха!")
     [[key]] = notice.reply_markup.inline_keyboard
-    assert key.text == "Разрешить" and key.url and not key.callback_data
-    assert len(key.url.split("?start=")[1]) <= 64
+    assert key.text == "Разрешить" and not key.url and key.callback_data
+    assert len(key.callback_data.encode()) <= 64
+    entity, = notice.caption_entities
+    assert entity.type == "text_link" and entity.extract_from(notice.caption) == "увидеть и помнить"
+    assert len(entity.url.split("?start=")[1]) <= 64
     panel = await terms(rig)
     assert panel.text == consent.TERMS.format(title=rig.room.title)
     [[key]] = panel.reply_markup.inline_keyboard
@@ -154,7 +171,7 @@ async def test_last_across_topics_and_one_answer(rig):
     old_link = target(r)
     await mention(r)
     assert isinstance(r.calls[-1], SendPrivateNotice)
-    assert r.calls[-1].reply_markup.inline_keyboard[0][0].url != old_link
+    assert r.calls[-1].caption_entities[0].url != old_link
     before = len(r.sent)
     await terms(r, url=old_link)
     assert len(r.sent) == before and not r.room.grants

@@ -177,7 +177,8 @@ async def test_group_invite_consent_and_history(tmp_path, model):
         assert not list(tmp_path.rglob("*.bin"))
 
 
-async def test_notice_is_private_in_studio(tmp_path, model):
+@pytest.mark.parametrize("direct", [True, False])
+async def test_notice_is_private_in_studio(tmp_path, model, direct):
     async with browser(tmp_path) as client:
         url = await create(client, "group") + "/group"
         await act(client, url, "allow")
@@ -191,6 +192,11 @@ async def test_notice_is_private_in_studio(tmp_path, model):
         model.assert_not_awaited()
         assert "/start g_mine" in panel["notice"]["terms"]
         assert not panel["notice"]["reminder"] and "старуха!" in panel["notice"]["text"]
+        if direct:
+            state = await act(client, url, "directGrant")
+            assert "notice" not in state and state["messages"][-2]["text"] == question
+            assert state["messages"][-1]["parent"] == state["messages"][-2]["id"]
+            return
         question = "А теперь, @lisa_studio_bot?"
         panel = await act(client, url, "say", text=question)
         assert panel["notice"]["reminder"] and "видеть и помнить" in panel["notice"]["text"]

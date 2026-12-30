@@ -156,7 +156,7 @@ def test_ephemeral_form_and_folder():
     target = "https://t.me/lisa_test_bot?start=g_ask_invite_token"
     params = dict(chat_id=-55, message_thread_id=432, ephemeral_message_parameters={"receiver_user_id": 123},
                   reply_parameters=ReplyParameters(message_id=99))
-    notice = SendPrivateNotice(**params, **consent.card(target))
+    notice = SendPrivateNotice(**params, **consent.card(target, "nonce"))
 
     def fields(method):
         form = session.build_form_data(bot, method)
@@ -168,7 +168,10 @@ def test_ephemeral_form_and_folder():
     assert notice.photo.path.is_file() and 0 < len(data["caption"]) <= 1024
     assert data["caption"] == consent.ASK and "text" not in data
     (row,) = json.loads(data["reply_markup"])["inline_keyboard"]
-    assert row == [{"text": "Разрешить", "url": target}]
+    assert row == [{"text": "Разрешить", "callback_data": "notice:nonce:accept"}]
+    entity, = json.loads(data["caption_entities"])
+    assert entity["type"] == "text_link" and entity["url"] == target
+    assert data["caption"][entity["offset"]:entity["offset"] + entity["length"]] == "увидеть и помнить"
     assert json.loads(data["ephemeral_message_parameters"]) == {"receiver_user_id": 123}
     assert data["message_thread_id"] == "432" and json.loads(data["reply_parameters"])["message_id"] == 99
     reminder = PrivateReminder(**params, text=consent.REMINDER,

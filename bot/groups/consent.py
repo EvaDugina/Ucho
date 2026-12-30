@@ -1,4 +1,4 @@
-"""Адресная просьба в группе и подтверждение в личке. До согласия храним только привязку."""
+"""Адресная просьба и согласие в группе или личке. До выбора храним только привязку."""
 from __future__ import annotations
 
 import asyncio
@@ -15,6 +15,7 @@ from aiogram.types import (
 )
 
 from .. import formatting
+from ..callbacks import remove_buttons
 from ..services import reply_quote, start_caption
 from ..telegram_extras import CheckOriginal, DeleteNotice, PrivateReminder, SendPrivateNotice
 from . import delivery
@@ -71,9 +72,10 @@ async def url(bot, room, item, *, details=False):
     return f"https://t.me/{username}?start=g_{action}_{room.invite}_{item['nonce']}"
 
 
-def card(target):
-    button = InlineKeyboardButton(text="Разрешить", url=target)
+def card(target, nonce):
+    button = InlineKeyboardButton(text="Разрешить", callback_data=f"notice:{nonce}:accept")
     return dict(photo=FSInputFile(start_caption.MIRROR), caption=ASK,
+                caption_entities=[link(ASK, "увидеть и помнить", target)],
                 reply_markup=InlineKeyboardMarkup(inline_keyboard=[[button]]))
 
 
@@ -136,7 +138,7 @@ def _receipt(notice, uid):
         return key
 
 
-async def send(runtime, room, uid, item, mid, thread):
+async def send(runtime, room, uid, item, mid, thread, *, replace_legacy=False):
     chat = room.chat
     # Две быстрые реплики не должны породить две фотографии. Не считаем
     # просьбу показанной до получения адресной квитанции Telegram.
@@ -146,23 +148,28 @@ async def send(runtime, room, uid, item, mid, thread):
                 if (not _active(runtime, room, uid, item) or not await runtime.check(room, writing=True)
                         or not _active(runtime, room, uid, item)):
                     return
+                if replace_legacy and (not item["offered"] or "card" in item or item["mid"] != mid):
+                    return
                 target = await url(runtime.bot, room, item)
                 params = dict(chat_id=chat, message_thread_id=thread or None,
                               reply_parameters=ReplyParameters(message_id=mid, allow_sending_without_reply=False),
                               ephemeral_message_parameters={"receiver_user_id": uid})
-                if item["offered"]:
+                if item["offered"] and not replace_legacy:
                     method = PrivateReminder(**params, text=REMINDER,
                                              entities=[link(REMINDER, "видеть и помнить", target)])
                 else:
-                    method = SendPrivateNotice(**params, **card(target))
+                    method = SendPrivateNotice(**params, **card(target, item["nonce"]))
                 notice = await runtime.bot(method)
-                if not _receipt(notice, uid) or notice.chat.id != chat:
+                identifier = _receipt(notice, uid)
+                if not identifier or notice.chat.id != chat:
                     log.warning("group consent: invalid_receipt")
                     return
         except (TelegramAPIError, TimeoutError, OSError, ValueError) as exc:
             log.warning("group consent: offer_failed %s", type(exc).__name__)
             return
-        if not item["offered"]:
+        if isinstance(method, SendPrivateNotice):
+            # Новое обращение меняет цель ответа, но не адрес первой кнопки.
+            item["card"] = dict(identifier=identifier, mid=mid, thread=thread)
             item["offered"] = True
             runtime.store.save(room)
             log.info("group consent: offered")
@@ -208,8 +215,33 @@ async def _question(bot, room, uid, item):
                 parent=item["parent"], kind="direct", entities=reply_quote.source(msg, msg.text).get("entities", []))
 
 
+async def confirm_card(runtime, query, update_id):
+    """Квитанцию первой карточки проверяем под тем же замком, что и отправку."""
+    msg, sender = query.message, query.from_user
+    if (not msg or msg.chat.type not in {"group", "supergroup"} or sender.is_bot
+            or not getattr(msg, "from_user", None) or msg.from_user.id != runtime.bot.id):
+        return STALE
+    chat, uid = msg.chat.id, sender.id
+    async with runtime.locks[chat]:
+        room = runtime.rooms.get(chat)
+        item = pending(room, uid) if room else None
+        card_info = item.get("card") if item else None
+        parent = msg.reply_to_message
+        if (not card_info or query.data != f"notice:{item['nonce']}:accept"
+                or _receipt(msg, uid) != card_info["identifier"] or topic(msg) != card_info["thread"]
+                or (parent and (parent.chat.id != chat or parent.message_id != card_info["mid"]))):
+            return STALE
+        panel = room.panels.get(str(uid), {})
+        result = await confirm(runtime, room, sender, item["nonce"], update_id)
+        if not result:
+            return RETRY if pending(room, uid) else STALE
+        if panel.get("mid") and panel.get("request") == item["nonce"]:
+            runtime.cleanup(remove_buttons(runtime.bot, uid, panel["mid"]))
+        return result
+
+
 async def confirm(runtime, room, sender, nonce, update_id):
-    """Только из проверенной личной панели под замком комнаты."""
+    """Из проверенной карточки или личной панели под замком комнаты."""
     uid = sender.id
     item = pending(room, uid)
 
