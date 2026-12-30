@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 import sys
 
@@ -15,9 +16,9 @@ _SECTIONS = {"feat": "Что нового", "fix": "Исправления", "ot
 _LIMIT = 8
 
 
-def format_notes(revision: str, history: str) -> str:
-    if not re.fullmatch("[0-9a-f]{40}", revision):
-        raise ValueError("Неизвестная версия")
+def format_notes(version: str, history: str) -> str:
+    # Сборки вне выпуска могут содержать SHA или вывод git describe вместо тега.
+    label = f" · {version}" if re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", version) else ""
     sections = {key: [] for key in _SECTIONS}
     seen = set()
     for record in history.split("\n"):
@@ -37,10 +38,10 @@ def format_notes(revision: str, history: str) -> str:
             sections[section].append("• " + text[0].upper() + text[1:])
 
     if not seen:
-        return f"🍎 Яблонная запущена · {revision[:8]}\n\nНовых записей об изменениях нет."
+        return f"🍎 Яблонная запущена{label}\n\nНовых записей об изменениях нет."
 
     # Даже восемь строк из одних эмодзи помещаются в одно сообщение Telegram.
-    blocks = [f"🍎 Яблонная обновлена · {revision[:8]}"]
+    blocks = [f"🍎 Яблонная обновлена{label}"]
     remaining = _LIMIT
     for key, items in sections.items():
         if items and remaining:
@@ -53,9 +54,11 @@ def format_notes(revision: str, history: str) -> str:
 
 
 async def notify_owner(revision: str, history: str) -> None:
+    if not re.fullmatch("[0-9a-f]{40}", revision):
+        raise ValueError("Неизвестная ревизия")
     if OWNER_TELEGRAM_ID <= 0:
         raise ValueError("Для уведомления нужен личный чат владельца")
-    text = format_notes(revision, history)
+    text = format_notes(os.environ.get("UCHO_VERSION", ""), history)
     async with asyncio.timeout(20), create_bot() as bot:
         await bot.send_message(
             OWNER_TELEGRAM_ID, text, parse_mode=None,
