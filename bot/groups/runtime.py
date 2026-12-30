@@ -36,7 +36,6 @@ class Runtime:
         self.store = store or Store(bot.id)
         self.clock = clock
         self.rooms = {}
-        self.notices = {}
         self.locks = defaultdict(asyncio.Lock)
         self.tasks = {}
         self.cleanups = set()
@@ -152,8 +151,6 @@ class Runtime:
 
     async def shutdown(self):
         self.replaying = True
-        for chat in self.rooms:
-            consent.forget(self, chat)
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()

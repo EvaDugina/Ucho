@@ -6,7 +6,7 @@ import re
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramAPIError
-from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
+from aiogram.types import CallbackQuery, ChatMemberUpdated, LinkPreviewOptions, Message, Update
 
 from .. import config, request_runtime
 from .. import lisa_lines as lines
@@ -31,6 +31,7 @@ CONTENT = {
 # Новое сообщение заменяет прежнее только для одного участника и одной беседы.
 # По действию, пришедшему от клиента, нельзя определить, что было ему предложено.
 _CHOICES = {
+    "terms": (("Разрешить", "accept"),),
     "ask": (("Позволяю", "grant"), ("Не сейчас", "later")),
     "allowed": (("Отозвать согласие", "revoke"),),
     "revoke_only": (("Отозвать согласие", "revoke"),),
@@ -39,16 +40,20 @@ _CHOICES = {
 }
 
 
-async def _panel(runtime, room, uid, *, view=None):
+async def _panel(runtime, room, uid, *, view=None, receipt=None):
     key = str(uid)
+    item = consent.pending(room, uid)
+    if item and view is None:
+        view = "terms"
     view = view or ("allowed" if key in room.grants else "ask")
     nonce = token()
+    options = {}
     if view in {"details", "revoke_only"}:
         text = lines.DETAILS.format(provider=config.LLM_PROVIDER_NAME)
     elif view == "revoked":
         text = lines.REVOKED
     elif view == "allowed":
-        text = lines.ALLOWED
+        text = receipt or lines.ALLOWED
     else:
         text = lines.ASK
 
@@ -59,10 +64,19 @@ async def _panel(runtime, room, uid, *, view=None):
         extra = (label, "details")
         actions = (*actions, extra)
         markup.inline_keyboard.extend(delivery.buttons(room, nonce, extra).inline_keyboard)
-    sent = await runtime.bot.send_message(uid, f"«{room.title}»\n\n{text}", reply_markup=markup)
+    if view == "terms":
+        text = consent.TERMS.format(title=room.title)
+        target = await consent.url(runtime.bot, room, item, details=True)
+        options = dict(entities=[consent.link(text, "данные вашего профиля Telegram", target)],
+                       link_preview_options=LinkPreviewOptions(is_disabled=True), parse_mode=None)
+    else:
+        text = f"«{room.title}»\n\n{text}"
+    sent = await runtime.bot.send_message(uid, text, reply_markup=markup, **options)
     previous = room.panels.get(key, {}).get("mid")
     mid = delivery.remember(room, uid, sent)
     room.panels[key] = {"mid": mid, "nonce": nonce, "actions": [action for _, action in actions]}
+    if item:
+        room.panels[key]["request"] = item["nonce"]
     if view == "revoke_only":
         room.panels[key]["revoke_only"] = True
     runtime.store.save(room)
@@ -117,7 +131,8 @@ async def _owner(runtime, room, action, nonce, mid):
     return True
 
 
-async def _participate(runtime, room, uid, action, nonce, mid, update_id):
+async def _participate(runtime, room, sender, action, nonce, mid, update_id):
+    uid = sender.id
     key = str(uid)
     panel = room.panels.get(key, {})
     if panel.get("mid") != mid or panel.get("nonce") != nonce:
@@ -148,6 +163,18 @@ async def _participate(runtime, room, uid, action, nonce, mid, update_id):
         return True
     if key in room.grants:
         return False
+    if action == "accept":
+        receipt = await consent.confirm(runtime, room, sender, panel.get("request"), update_id)
+        if not receipt:
+            if consent.pending(room, uid):
+                await _notice(runtime, room, uid, consent.RETRY)
+            return False
+        await _panel(runtime, room, uid, receipt=receipt)
+        return True
+    # Обычная панель могла быть открыта ещё до первого обращения.
+    if consent.pending(room, uid) and action != "later":
+        await _panel(runtime, room, uid)
+        return True
     if action == "reopen":
         await _panel(runtime, room, uid)
         return True
@@ -170,7 +197,6 @@ async def _participate(runtime, room, uid, action, nonce, mid, update_id):
         await _panel(runtime, room, uid)
         return True
     if action == "later":
-        consent.forget(runtime, room.chat, uid)
         room.panels.pop(key)
         runtime.store.save(room)
         return True
@@ -200,7 +226,7 @@ async def callback(runtime, query, update_id=0):
                        or (room.stage == "uncertain" and room.notice_id == msg.message_id)
                        or any(x.get("notice_id") == msg.message_id for x in room.unconfirmed.values()))
         else:
-            accepted = await _participate(runtime, room, uid, action, nonce, msg.message_id, update_id)
+            accepted = await _participate(runtime, room, query.from_user, action, nonce, msg.message_id, update_id)
             if accepted and action in {"details", "back", "reopen"}:
                 return True  # Предыдущую разметку уже сняла _panel.
             current = room.panels.get(str(uid), {}).get("mid") == msg.message_id
@@ -220,6 +246,16 @@ def is_revocation(query):
 def mine(text):
     match = LINK.fullmatch(text or "")
     return bool(match and match.group(1) == "mine")
+
+
+def consent_link(text):
+    match = LINK.fullmatch(text or "")
+    return match and consent.LINK.fullmatch(match.group(1))
+
+
+def consent_choice(query):
+    fields = (query.data or "").split(":")
+    return len(fields) == 4 and fields[0] == "grp" and fields[-1] in {"accept", "back"}
 
 
 def _direct(runtime, room, message):
@@ -297,13 +333,13 @@ async def incoming(runtime, message, update_id=0):
         else:
             room.arrived(mid, at)
         runtime.interrupt(room, automatic_only=True)
+        if addressed and str(uid) not in room.grants and (not away or offline):
+            offer = consent.prepare(runtime, room, message)
         runtime.store.save(room)
         if room.replies:
             runtime.enqueue(room)
         if confirmed:
             await _panel(runtime, room, uid)
-        elif addressed and not away and str(uid) not in room.grants:
-            offer = consent.prepare(runtime, room, message)
     if offer:
         await request_runtime.after_admission(offer)
 
@@ -338,10 +374,10 @@ def make_router(runtime):
             runtime.store.save(room)
 
     @router.callback_query(F.data.startswith("notice:"))
-    async def answer_notice(query: CallbackQuery, event_update: Update):
-        if runtime.replaying:
-            return False
-        return await consent.handle(runtime, query, event_update.update_id)
+    async def answer_notice(query: CallbackQuery):
+        if not runtime.replaying:
+            await acknowledge(query, consent.STALE)
+        return False
 
     @router.callback_query(F.data.startswith("grp:"))
     async def manage(query: CallbackQuery, event_update: Update):
@@ -353,6 +389,15 @@ def make_router(runtime):
     async def open_panel(message: Message):
         uid = message.chat.id
         if not message.from_user or message.from_user.id != uid or message.from_user.is_bot:
+            return
+        if match := consent_link(message.text):
+            action, invite, nonce = match.groups()
+            room = runtime.room_for(invite)
+            if room:
+                async with runtime.locks[room.chat]:
+                    item = consent.pending(room, uid)
+                    if runtime.rooms.get(room.chat) is room and item and item["nonce"] == nonce:
+                        await _panel(runtime, room, uid, view="details" if action == "info" else "terms")
             return
         room = None if mine(message.text) else runtime.room_for(LINK.fullmatch(message.text).group(1))
         # У старых снимков нет соответствия между устаревшей ссылкой и группой.

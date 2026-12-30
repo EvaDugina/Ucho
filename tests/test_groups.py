@@ -279,6 +279,12 @@ async def test_reopen_is_not_consent_even_after_restart(rig, consent):
     assert not rig.room.grants and len(rig.sent) == count + 1
     await rig.press(request, index=0 if consent else 1, uid=2)
     await rig.press(request, uid=2)
+    assert not rig.room.grants
+    if consent:
+        # Прежняя панель не предлагала включить в согласие последний вопрос.
+        terms = rig.sent[-1][0]
+        assert "последнего обращения" in terms.text
+        await rig.press(terms, uid=2)
     assert bool(rig.room.grants) is consent
     await rig.text("После выбора")
     assert [r["text"] for r in rig.rows()] == [FIRST] + (["После выбора"] if consent else [])

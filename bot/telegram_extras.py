@@ -2,12 +2,19 @@
 from __future__ import annotations
 
 from aiogram.methods.base import TelegramMethod
-from aiogram.types import InlineKeyboardMarkup, InputFile, Message, ReplyParameters
+from aiogram.types import (
+    InlineKeyboardMarkup,
+    InputFile,
+    LinkPreviewOptions,
+    Message,
+    MessageEntity,
+    ReplyParameters,
+)
 from pydantic import PositiveInt
 
 
 class PrivateReply(TelegramMethod[Message]):
-    # Обе адресные отправки проходят проверку получателя в TelegramSession.
+    # Все адресные отправки проходят проверку получателя в TelegramSession.
     __returning__ = Message
     chat_id: int
     ephemeral_message_parameters: dict[str, PositiveInt]
@@ -22,6 +29,13 @@ class SendPrivateNotice(PrivateReply):
     has_spoiler: bool = True
     caption: str
     reply_markup: InlineKeyboardMarkup
+
+
+class PrivateReminder(PrivateReply):
+    __api_method__ = "sendMessage"
+    text: str
+    entities: list[MessageEntity]
+    link_preview_options: LinkPreviewOptions = LinkPreviewOptions(is_disabled=True)
 
 
 class CheckOriginal(PrivateReply):

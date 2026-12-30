@@ -7,10 +7,7 @@ import tempfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from aiogram.types import ReplyParameters
-
 from .. import config
-from ..telegram_extras import CheckOriginal, DeleteNotice
 from . import consent, delivery
 
 
@@ -20,19 +17,7 @@ async def _original(bot, chat, mid):
     owner = config.OWNER_TELEGRAM_ID
     if not delivery.member(await bot.get_chat_member(chat, owner)):
         return None
-    probe = await bot(CheckOriginal(
-        chat_id=chat, ephemeral_message_parameters={"receiver_user_id": owner},
-        reply_parameters=ReplyParameters(message_id=mid, allow_sending_without_reply=False)))
-    key = getattr(probe, "ephemeral_message_id", None)
-    if not key or probe.chat.id != chat or probe.message_id != 0:
-        return None
-    try:
-        receiver = getattr(probe, "receiver_user", None)
-        if receiver and (receiver.get("id") if isinstance(receiver, dict) else receiver.id) != owner:
-            return None
-        return probe.reply_to_message
-    finally:
-        await bot(DeleteNotice(chat_id=chat, receiver_user_id=owner, ephemeral_message_id=key))
+    return await consent.original(bot, chat, mid, owner)
 
 
 async def repeat(runtime, *, chat, mid, minute, text, author_id, parent_text):
@@ -80,9 +65,10 @@ async def repeat(runtime, *, chat, mid, minute, text, author_id, parent_text):
         if (runtime.rooms.get(chat) is not room or not room.available or not room.admin
                 or room.publication_epoch != epoch or runtime.replaying or runtime.paused()
                 or getattr(runtime, "offline", None) or str(user.id) in room.grants
-                or (chat, user.id) in runtime.notices):
+                or consent.pending(room, user.id)):
             return "inactive"
         offer = consent.prepare(runtime, room, msg, original_id=parent["ids"][0])
+        runtime.store.save(room)
     return "offered" if offer and await offer() else "unconfirmed"
 
 

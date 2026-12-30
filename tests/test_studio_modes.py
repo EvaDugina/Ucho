@@ -189,7 +189,13 @@ async def test_notice_is_private_in_studio(tmp_path, model):
             state = await (await client.get(url + path)).json()
             assert "notice" not in state and question not in str(state)
         model.assert_not_awaited()
-        assert "/start g_mine" in panel["notice"]["text"]
+        assert "/start g_mine" in panel["notice"]["terms"]
+        assert not panel["notice"]["reminder"] and "старуха!" in panel["notice"]["text"]
+        question = "А теперь, @lisa_studio_bot?"
+        panel = await act(client, url, "say", text=question)
+        assert panel["notice"]["reminder"] and "видеть и помнить" in panel["notice"]["text"]
+        assert question not in str(panel)
+        model.assert_not_awaited()
         assert "details" not in panel["notice"]
         state = await act(client, url, "grant")
         assert "notice" not in state and state["messages"][-2]["text"] == question

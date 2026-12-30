@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 from aiogram.types import Message
-from test_group_notices import button
+from test_group_notices import button, terms
 from test_group_notices import rig as notice_rig
 from test_groups import CHAT, FIRST, OWNER, channel, user
 
@@ -20,8 +20,9 @@ pytestmark = pytest.mark.asyncio
 async def setup(r, *, sender=None, source_changes=None, **changes):
     hello = await r.active()
     msg = await r.text("Неужели?", parent=hello)
-    consent.forget(r.runtime, CHAT, dismiss=False)
-    r.now += consent.TTL + 1
+    consent.forget(r.runtime, CHAT)
+    r.store.save(r.room)
+    r.now += 86400
     r.calls.clear()
     original = r.bot.session.side_effect
     source = msg.model_copy(update={"reply_to_message": None, "message_thread_id": hello.message_id})
@@ -34,7 +35,7 @@ async def setup(r, *, sender=None, source_changes=None, **changes):
                                         reply_to_message=source)).model_copy(update=changes)
 
     async def telegram(bot, method, **kwargs):
-        if isinstance(method, CheckOriginal):
+        if isinstance(method, CheckOriginal) and method.ephemeral_message_parameters["receiver_user_id"] == OWNER:
             r.calls.append(method)
             return probe
         return await original(bot, method, **kwargs)
@@ -62,6 +63,7 @@ async def test_local_reoffer_after_expiry_once(rig):
     assert card.reply_parameters.message_id == data["mid"] == probe.reply_parameters.message_id
     assert len(r.rows()) == 1 and not r.room.grants and data["text"] not in str(r.calls)
     llm._completion.assert_not_awaited()
+    await terms(r)
     tap = button(r)
     await r.feed(tap)
     await r.feed(tap)
@@ -73,7 +75,7 @@ async def test_local_reoffer_after_expiry_once(rig):
 async def test_same_display_name_does_not_identify_the_sender(rig):
     data = await setup(rig, sender={"id": 3})
     assert await reoffer.repeat(rig.runtime, **data) == "wrong_author"
-    assert not rig.runtime.notices and not rig.room.grants
+    assert not consent.pending(rig.room, 2) and not rig.room.grants
     assert not any(isinstance(c, SendPrivateNotice) for c in rig.calls)
     llm._completion.assert_not_awaited()
 
@@ -88,7 +90,7 @@ async def test_same_display_name_does_not_identify_the_sender(rig):
 async def test_author_id_alone_is_not_enough(rig, changes, result):
     data = await setup(rig, source_changes=changes)
     assert await reoffer.repeat(rig.runtime, **data) == result
-    assert not rig.runtime.notices and not rig.room.grants
+    assert not consent.pending(rig.room, 2) and not rig.room.grants
     assert not any(isinstance(c, SendPrivateNotice) for c in rig.calls)
     llm._completion.assert_not_awaited()
 
@@ -121,5 +123,5 @@ async def test_reoffer_fails_closed(rig, case):
     assert not any(isinstance(c, SendPrivateNotice) for c in r.calls)
     assert len(r.rows()) == 1
     if case == "newer":
-        assert r.runtime.notices[CHAT, 2].text == "Новая"
+        assert consent.pending(r.room, 2)["mid"] == r.room.last_mid
     llm._completion.assert_not_awaited()

@@ -114,13 +114,22 @@ export function groupChat(chat, thread, scrollEnd) {
       note(state.admin ? "Упомяни @lisa_studio_bot или ответь на реплику Лизы." : "Обратись через @lisa_studio_bot или нажми «Ответить» под репликой Лизы."),
       state.admin ? control("Снять права администратора","member") : control("Сделать администратором","admin")));
     if (state.notice?.uid === p.uid) {
+      const terms = () => modal("Условия участия", ...state.notice.terms.split("\n\n").map(t=>note(t)),
+        line(button("Назад",close,"link"), control("Разрешить","grant",{},"primary")));
       const cover = el("details", "sim-mirror");
       const photo = el("img");
       photo.src = "/start-mirror.jpg";
       photo.alt = "Зеркальце Лизы";
       cover.append(el("summary","","Открыть фото под спойлером"), photo);
-      privacy.replaceChildren(el("h3","","Видит только " + p.name), cover, note(state.notice.text),
-        line(control("разрешить","grant",{},"primary")));
+      privacy.replaceChildren(el("h3","","Видит только " + p.name));
+      if (state.notice.reminder) {
+        const reminder = note("");
+        const [before, after] = state.notice.text.split("видеть и помнить");
+        reminder.append(before, button("видеть и помнить",terms,"link"), after);
+        privacy.append(reminder);
+      } else {
+        privacy.append(cover, note(state.notice.text), line(button("Разрешить",terms,"primary")));
+      }
     }
     const quiet = Math.ceil(state.quiet/60);
     const reason = state.burst ? "Порог разговора достигнут" : state.count >= state.target ?

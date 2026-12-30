@@ -23,7 +23,7 @@ from ..groups.state import MOSCOW, QUIET, sunday
 from ..groups.store import Store
 from ..owner import compose
 from ..services import apples
-from ..telegram_extras import DeleteNotice, SendPrivateNotice
+from ..telegram_extras import CheckOriginal, DeleteNotice, PrivateReminder, SendPrivateNotice
 from .chat import LocalTransport, now_ms
 from .generation import Experiment
 
@@ -71,6 +71,8 @@ class GroupTransport(LocalTransport):
     def __init__(self, simulation):
         super().__init__()
         self.sim = simulation
+        # Виртуальный Telegram хранит только последний оригинал каждого автора до ответа.
+        self.originals = {}
 
     async def make_request(self, bot, method, timeout=None):
         sim = self.sim
@@ -81,10 +83,14 @@ class GroupTransport(LocalTransport):
             return SimpleNamespace(title=sim.chat.title, permissions=SimpleNamespace(can_send_messages=True))
         if name == "getChatMember":
             return SimpleNamespace(status=sim.status if method.user_id == BOT else "member")
-        if isinstance(method, SendPrivateNotice):
+        if isinstance(method, (SendPrivateNotice, PrivateReminder, CheckOriginal)):
             if method.ephemeral_message_parameters["receiver_user_id"] not in PEOPLE:
                 raise ValueError("Неизвестный участник")
-            msg = sim.message(sim.cid, BOT, 0, ephemeral_message_id=sim.chat.allocate(), caption=method.caption)
+            uid = method.ephemeral_message_parameters["receiver_user_id"]
+            extra = {}
+            if isinstance(method, CheckOriginal):
+                extra["reply_to_message"] = self.originals.pop(uid, None)
+            msg = sim.message(sim.cid, BOT, 0, ephemeral_message_id=sim.chat.allocate(), **extra)
             return Message.model_validate(msg).as_(bot)
         if isinstance(method, DeleteNotice):
             return True
@@ -238,27 +244,21 @@ class Simulation(Runtime):
         })
 
     def notice(self, uid):
-        item = self.notices.get((self.cid, uid))
-        if item and self.room and consent.active(self, self.room, item):
-            return item
+        return consent.pending(self.room, uid) if self.room else None
 
     async def press(self, action, uid):
         room = self.room
-        if action in {"grant", "later"} and (item := self.notice(uid)):
-            if action != "grant":
-                raise ValueError("У этой просьбы есть только кнопка «разрешить».")
-            await self.feed(callback_query={
-                "id": str(self.chat.next_id), "chat_instance": "studio", "from": person(uid),
-                "message": self.message(self.cid, BOT, 0, ephemeral_message_id=item.identifier,
-                                        caption=item.content()["caption"]),
-                "data": f"notice:{item.nonce}:yes",
-            })
-            return
         if action in {"allow", "deny"}:
             uid = config.OWNER_TELEGRAM_ID
             mid, nonce = room.request_id, room.attempt
         else:
-            await self.feed(message=self.message(uid, uid, self.chat.allocate(), text="/start g_" + room.invite))
+            payload = "g_" + room.invite
+            if item := self.notice(uid):
+                if action != "grant":
+                    raise ValueError("У этой просьбы есть только кнопка «Разрешить».")
+                payload = (await consent.url(self.bot, room, item)).split("?start=")[1]
+                action = "accept"
+            await self.feed(message=self.message(uid, uid, self.chat.allocate(), text="/start " + payload))
             panel = room.panels[str(uid)]
             mid, nonce = panel["mid"], panel["nonce"]
         await self.feed(callback_query={
@@ -306,7 +306,13 @@ class Simulation(Runtime):
             elif not direct:
                 self.info = ("Лиза учитывает разговор и ждёт паузы." if room.admin else
                              "Лиза отвечает на Reply или @lisa_studio_bot.")
-        await self.feed(message=self.message(self.cid, uid, self.chat.allocate(), **values))
+        reminder = bool(self.notice(uid))
+        msg = self.message(self.cid, uid, self.chat.allocate(), **values)
+        await self.feed(message=msg)
+        if (item := self.notice(uid)) and item["mid"] == msg["message_id"]:
+            self.bot.session.originals[uid] = dict(msg, reminder=reminder)
+        elif not item:
+            self.bot.session.originals.pop(uid, None)
 
     async def sample(self):
         authors = [uid for uid in PEOPLE if str(uid) in self.room.grants]
@@ -374,7 +380,7 @@ class Simulation(Runtime):
                         raise ValueError("Согласие уже изменилось.")
                     if "notice" in data:
                         current = self.notice(uid)
-                        if not current or current.nonce != data["notice"]:
+                        if not current or current["nonce"] != data["notice"]:
                             raise ValueError("Просьба уже устарела.")
                     await self.press(action, uid)
                 elif action in ("say", "sticker"):
@@ -400,7 +406,10 @@ class Simulation(Runtime):
                 state["invitation"] = self.invitation
             return state
         if viewer in PEOPLE and (item := self.notice(viewer)):
-            state["notice"] = dict(uid=viewer, text=item.content()["caption"], nonce=item.nonce)
+            original = self.bot.session.originals.get(viewer, {})
+            reminder = original.get("message_id") == item["mid"] and original.get("reminder", False)
+            state["notice"] = dict(uid=viewer, text=consent.REMINDER if reminder else consent.ASK,
+                                   nonce=item["nonce"], reminder=reminder, terms=consent.TERMS.format(title=room.title))
         rows = list(islice(self.store.events(room), 150))
         state.update(admin=room.admin, count=room.count, target=room.target, burst=room.burst,
                      edition_note=self.edition_note,

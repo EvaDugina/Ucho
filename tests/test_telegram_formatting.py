@@ -12,11 +12,11 @@ from test_apples import CHOSEN
 from test_apples import tg as tg_fixture
 
 from bot import formatting, session_log
-from bot.groups.consent import Notice
+from bot.groups import consent
 from bot.llm_schema import GROUP_SCHEMAS, SCHEMAS
 from bot.services import private_delivery, reply_quote
 from bot.services.waiting_messages import Finding
-from bot.telegram_extras import EditFolder, SendFolder, SendPrivateNotice
+from bot.telegram_extras import EditFolder, PrivateReminder, SendFolder, SendPrivateNotice
 from bot.telegram_session import TelegramSession
 
 tg = tg_fixture
@@ -153,10 +153,10 @@ def test_open_question_and_single_family():
 def test_ephemeral_form_and_folder():
     session = TelegramSession()
     bot = Bot("1:offline", session=session)
-    item = Notice("invite", "epoch", 123, 99, 11, 432, 0, 888, "Только в памяти")
-    notice = SendPrivateNotice(chat_id=-55, message_thread_id=item.thread, **item.content(),
-                               ephemeral_message_parameters={"receiver_user_id": item.uid},
-                               reply_parameters=ReplyParameters(message_id=item.mid))
+    target = "https://t.me/lisa_test_bot?start=g_ask_invite_token"
+    params = dict(chat_id=-55, message_thread_id=432, ephemeral_message_parameters={"receiver_user_id": 123},
+                  reply_parameters=ReplyParameters(message_id=99))
+    notice = SendPrivateNotice(**params, **consent.card(target))
 
     def fields(method):
         form = session.build_form_data(bot, method)
@@ -166,12 +166,17 @@ def test_ephemeral_form_and_folder():
     assert notice.__api_method__ == "sendPhoto" and data["has_spoiler"] == "true"
     assert data["photo"].startswith("attach://") and notice.photo.path.name == "start-mirror.jpg"
     assert notice.photo.path.is_file() and 0 < len(data["caption"]) <= 1024
-    assert "/start g_mine" in data["caption"] and "text" not in data
+    assert data["caption"] == consent.ASK and "text" not in data
     (row,) = json.loads(data["reply_markup"])["inline_keyboard"]
-    assert row == [{"text": "разрешить", "callback_data": f"notice:{item.nonce}:yes"}]
+    assert row == [{"text": "Разрешить", "url": target}]
     assert json.loads(data["ephemeral_message_parameters"]) == {"receiver_user_id": 123}
     assert data["message_thread_id"] == "432" and json.loads(data["reply_parameters"])["message_id"] == 99
-    assert "notice:" in data["reply_markup"] and item.text not in str(data)
+    reminder = PrivateReminder(**params, text=consent.REMINDER,
+                               entities=[consent.link(consent.REMINDER, "видеть и помнить", target)])
+    data = fields(reminder)
+    assert "reply_markup" not in data and json.loads(data["link_preview_options"])["is_disabled"]
+    assert json.loads(data["entities"])[0]["url"] == target
+    assert json.loads(data["ephemeral_message_parameters"]) == {"receiver_user_id": 123}
     with pytest.raises(ValueError):
         fields(notice.model_copy(update={"ephemeral_message_parameters": {}}))
     msg = dict(message_id=0, ephemeral_message_id=222, date=12, chat=dict(type="supergroup", id=-55),
