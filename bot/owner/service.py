@@ -10,7 +10,7 @@ import time
 from contextvars import ContextVar
 from datetime import timedelta
 
-from .. import lisa_mode, userctx
+from .. import userctx
 from ..groups.state import sunday
 from . import contacts
 from .access import Directory, profiles
@@ -120,8 +120,6 @@ class Service:
             put(db, name, value)
             if name == "maintenance":
                 if enabled:
-                    wartime = lisa_mode.state()[0]
-                    put(db, "maintenance_wartime", wartime)
                     if self.runtime:
                         for room in self.runtime.rooms.values():
                             put(db, f"floor:{room.chat}", [value, room.seq])
@@ -136,8 +134,6 @@ class Service:
         if name == "maintenance":
             book.epoch = value
             self.emergency = False
-            if enabled:
-                book.maintenance_wartime = wartime
         else:
             book.stop = value
         if self.runtime:

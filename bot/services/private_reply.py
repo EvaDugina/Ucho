@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import AsyncExitStack
 
 from aiogram import Bot
 
@@ -130,27 +131,24 @@ def _checkpoint(**fields):
         request_runtime.save_state(state)
 
 
-async def _write(bot: Bot, **kwargs):
+async def _write(bot: Bot, *, started_mode=None, **kwargs):
     mode = kwargs.get("mode", "reaction")
     label = "/" + command_catalog.BY_MODE[mode].name if mode in command_catalog.BY_MODE else "Разговор"
     if kwargs.get("returning") or kwargs.get("offline"):
         label = "Возвращение в личку"
-    entry = kwargs.get("previous") or kwargs.get("event")
-    if entry:
-        wartime = entry["metadata"].get("wartime", False)
-    elif kwargs.get("snapshot") is not None:
-        wartime = kwargs["snapshot"].get("wartime", False)
-    else:
-        wartime = lisa_mode.current()
-    with track(bot, label, _can_manage()), lisa_mode.using(wartime):
+    # Снимок передаётся при восстановлении. Вариант старого ответа получает
+    # его данные позже, когда режим новой попытки уже определён.
+    if kwargs.get("snapshot") is not None:
+        started_mode = kwargs["snapshot"].get("wartime", False)
+    async with AsyncExitStack() as stack:
         if not _can_manage() and mode != "reaction":
             if not _can_write(bot, mode):
                 return
-            async with ratelimit.public(uid=userctx.current_uid()):
-                if _can_write(bot, mode):
-                    return await _compose(bot, **kwargs)
+            await stack.enter_async_context(ratelimit.public(uid=userctx.current_uid()))
+            if not _can_write(bot, mode):
                 return
-        return await _compose(bot, **kwargs)
+        with track(bot, label, _can_manage()), lisa_mode.generation(started_mode):
+            return await _compose(bot, **kwargs)
 
 
 async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_button=None, chosen=None,
@@ -173,21 +171,23 @@ async def _compose(bot: Bot, *, event=None, mode="reaction", previous=None, old_
         if saved and saved["bot_id"] != bot.id:
             return
         snapshot = saved if saved and "sources" in saved else answer_context.legacy(bot.id, details, saved)
+        if details.get("wartime", False) != lisa_mode.current():
+            # Прежняя погода, время и реплики остаются. Меняются только блоки
+            # образа, которые действительно были переданы для исходного текста.
+            data = snapshot["data"]
+            snapshot = {**snapshot, "data": {**data, **apples.active_edition().surroundings(data)}}
     sources = snapshot["sources"] if snapshot else answer_context.current(bot.id, mode)
     waiting = "reaction" if mode in apples.DIALOGUE_MODES else mode
     await request_runtime.start_waiting("weather" if mode == "free" and "weather" in sources else waiting)
     if old_button:
         await remove_buttons(bot, uid, old_button)
     series = offline or (service.away.series(returning[1]) + [event] if returning else [])
-    if offline:
-        series = [row for row in series if row["metadata"].get("wartime", False) == lisa_mode.current()]
     if snapshot is None:
         snapshot = await answer_context.capture(
             bot.id, mode, sources, series[0] if series else event, before=root,
             reply=details.get("reply", reply), recover=recover or bool(series),
         )
-    if lisa_mode.current():
-        snapshot["wartime"] = True
+    snapshot = {**snapshot, "wartime": lisa_mode.current()}
     context = snapshot["data"]
     if mode == "free" and "weather" in context:
         mode = "weather"

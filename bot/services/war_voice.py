@@ -150,8 +150,6 @@ def delivered_entries(war):
             continue
         if not isinstance(previous.get("line"), str) or not previous["line"].strip():
             continue
-        if previous.get("wartime", False) != war.get("wartime", False):
-            continue
         row = previous["material"]
         if previous.get("variant_issue", row.get("issue")) != war["variant_issue"]:
             continue

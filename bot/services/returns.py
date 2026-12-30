@@ -7,7 +7,7 @@ from uuid import uuid4
 from aiogram.exceptions import TelegramAPIError, TelegramRetryAfter
 from aiogram.types import Message
 
-from .. import ratelimit, session, session_log, userctx, users, vault
+from .. import lisa_mode, ratelimit, session, session_log, userctx, users, vault
 from .. import request_runtime as requests
 from ..errors import LLMError
 from ..middleware import is_private_user_chat
@@ -408,7 +408,17 @@ async def _process_batch(bot, uid, batch, series, write):
             return
         try:
             async with ratelimit.public(uid=uid):
-                await write(bot, event=series[-1], offline=None if batch.get("live") else series)
+                if "wartime" not in batch:
+                    # Повтор после сбоя или перезапуска продолжает тот же ответ.
+                    state = journal.load_state()
+                    queue = journal.bot_state(state, bot.id).get("returns")
+                    if not queue or queue[0]["sid"] != sid:
+                        return
+                    batch = queue[0]
+                    batch["wartime"] = lisa_mode.state()[0]
+                    journal.save_state(state)
+                await write(bot, event=series[-1], offline=None if batch.get("live") else series,
+                            started_mode=batch["wartime"])
         except LLMError as exc:
             state = journal.load_state()
             record = journal.bot_state(state, bot.id)

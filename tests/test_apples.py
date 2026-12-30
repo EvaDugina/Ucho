@@ -23,7 +23,16 @@ from aiogram.methods import (
 from aiogram.types import Message, Update
 from aiohttp.test_utils import TestClient, TestServer
 
-from bot import apple_telegram, llm, request_runtime, session, session_log, userctx, users
+from bot import (
+    apple_telegram,
+    lisa_mode,
+    llm,
+    request_runtime,
+    session,
+    session_log,
+    userctx,
+    users,
+)
 from bot.devweb.apples import AppleDrafts, create_app
 from bot.devweb.generation import preview
 from bot.devweb.settings import DEFAULT_MODEL
@@ -1386,8 +1395,34 @@ async def test_stale_menu_removed_commands_and_location(tg, stub_completion, wea
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("choice", ["liza:none", "liza:all"])
+async def test_switch_for_private_variants_changes_only_persona(tg, stub_completion, weather_http, monkeypatch,
+                                                              tmp_path, choice):
+    monkeypatch.setattr(lisa_mode, "_path", lambda: tmp_path / "mode.json")
+    model = AsyncMock(side_effect=[CHOSEN, ENTRY, {"mask": "faith"}, ENTRY, ENTRY])
+    stub_completion(model)
+    await tg.feed("/liza")
+    await tg.write(choice)
+    original = model.await_args.args[1]
+    assert lisa_mode.change(True, 0)
+    await tg.feed(apples.ANOTHER, tap=1000 + len(tg.calls))
+    system, data = model.await_args.args[1]
+    assert "собирательный дух матерей" in system["content"]
+    expected = json.loads(original[1]["content"])
+    expected.update(apples.active_edition().surroundings(expected))
+    assert json.loads(data["content"]) == expected
+    assert session.get().dialogue_input["wartime"]
+    assert lisa_mode.change(False, 1)
+    await tg.feed("apples:mood:plain", tap=1000 + len(tg.calls))
+    assert model.await_args.args[1] == original
+    assert not session.get().dialogue_input["wartime"]
+    assert weather_http.get.call_count == int(choice == "liza:all")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("command,answer,forecasts", [("/liza", ENTRY, 1), ("/ask", QUESTION, 0), ("/muse", REACTION, 0)])
-async def test_recover_interrupted_entry(tg, stub_completion, weather_http, monkeypatch, command, answer, forecasts):
+async def test_recover_interrupted_entry(tg, stub_completion, weather_http, monkeypatch, tmp_path, command, answer, forecasts):
+    monkeypatch.setattr(lisa_mode, "_path", lambda: tmp_path / "mode.json")
     started = asyncio.Event()
 
     async def generate(task, messages, **kwargs):
@@ -1408,6 +1443,7 @@ async def test_recover_interrupted_entry(tg, stub_completion, weather_http, monk
     await asyncio.gather(task, return_exceptions=True)
     session.restore_all(only_uid=tg.uid, restore_voice=False)
     monkeypatch.setattr(garden_time, "snapshot", lambda: pytest.fail("Время выбрано ранее"))
+    assert lisa_mode.change(True, 0)
     model.side_effect = [answer]
     await apple_telegram.restore_entry(tg.bot)
     await apple_telegram.restore_entry(tg.bot)
@@ -2062,7 +2098,8 @@ async def test_all_context_combinations(as_user, stub_completion, weather_http):
 
 
 @pytest.mark.asyncio
-async def test_question_owner_menu_retry_variants_and_memory(tg, stub_completion, weather_http):
+async def test_question_owner_menu_retry_variants_and_memory(tg, stub_completion, weather_http, monkeypatch, tmp_path):
+    monkeypatch.setattr(lisa_mode, "_path", lambda: tmp_path / "mode.json")
     calls = []
     variants = iter([REACTION, QUESTION, {**QUESTION, "text": "Как бы назвать белую собаку?"}])
 
@@ -2100,11 +2137,13 @@ async def test_question_owner_menu_retry_variants_and_memory(tg, stub_completion
     await tg.feed("/pebble")
     assert len(calls) == 4
     session.restore_all(only_uid=tg.uid, restore_voice=False)
+    assert lisa_mode.change(True, 0)
     await tg.feed("Финик")
     data = calls[-1][1]
     assert data["reply"] == {"role": "assistant", "text": variant}
     assert data["history"] == [data["reply"]]
     assert calls[-1][0] == "lisa_dialogue" and data["message"] == "Финик"
+    assert lisa_mode.change(False, 1)
     await tg.feed("Помнишь собаку?")
     assert calls[-3] == ("lisa_memory", [{"turn": 0, "question": variant,
                                           "user": "Финик", "assistant": REACTION["text"]}])

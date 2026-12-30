@@ -54,7 +54,7 @@ def _record(runtime, item, target, room):
                      kind="publication", mask=item.mask, entities=item.entities, parent=item.parent, thread=item.thread,
                      missing=target["manual"], boundary=target["attempt_seq"], publication=item.id,
                      mode="ready" if item.source or (item.selection and item.selection.custom) else item.mode,
-                     manual_mask=item.manual_mask,
+                     manual_mask=item.manual_mask, wartime=item.wartime,
                      own=item.owner == config.OWNER_TELEGRAM_ID or item.via_review)
         if room.last_mid == target["attempt_mid"] and target["at"] >= room.last_at:
             runtime.interrupt(room, automatic_only=True)

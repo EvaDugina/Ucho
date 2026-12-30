@@ -15,7 +15,7 @@ from .publications import PUBLISHING, REVIEW, destination, eligible, publishable
 from .ui import Panels
 
 log = logging.getLogger(__name__)
-FIELDS = ("text", "entities", "source_mode", "mask", "manual_mask", "edit")
+FIELDS = ("text", "entities", "source_mode", "mask", "manual_mask", "edit", "wartime")
 
 
 class Review:
@@ -199,8 +199,7 @@ class Review:
             task.cancel()
         await self.inform(restored, "Автор отозвал заявку.", owner=True)
         if restored.selection:
-            with lisa_mode.using(restored.wartime):
-                return await self.reopen_selection(restored)
+            return await self.reopen_selection(restored)
         await self.view(restored)
 
     @staticmethod

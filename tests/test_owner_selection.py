@@ -9,7 +9,7 @@ from test_groups import CHAT, OWNER
 from test_owner import choose_model, click, mount, private
 from test_owner_review import buttons
 
-from bot import llm, request_runtime
+from bot import lisa_mode, llm, request_runtime
 from bot.llm_schema import Completion
 from bot.owner.ledger import office
 from bot.owner.publications import Publications
@@ -184,12 +184,17 @@ async def test_extra_keeps_versions_and_ignores_late_history(rig, monkeypatch):
     preview = await click(r, "Выбрать", first)
     await r.text("Новый снег")
     assert "Мысль 1" == preview.text
+    assert lisa_mode.change(True, 0)
     await click(r, "Ещё вариант", first)
     await click(r, "✓")
     assert llm._completion.await_count == 3 and len(results(r)) == 2
     second = results(r)[-1]
+    restored = Publications(r.store).items[current(r).id]
+    assert [v.wartime for v in restored.selection.variants] == [False, True]
     assert (await click(r, "Выбрать", second)).text == "Мысль 2"
+    assert current(r).wartime
     new = await click(r, "Выбрать", first)
+    assert not current(r).wartime
     assert new.text == "Мысль 1"
     await click(r, "Отправить", preview)
     await click(r, "Отправить", new)

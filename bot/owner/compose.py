@@ -79,8 +79,7 @@ async def participates(runtime, room, uid):
 
 
 def boundary(runtime, room):
-    # Последняя публикация другого образа не обрывает историю этого режима.
-    for row in lisa_mode.history(runtime.store.events(room, outgoing_only=True)):
+    for row in runtime.store.events(room, outgoing_only=True):
         return row.get("boundary", row["seq"] - 1)
     return 0
 
@@ -150,7 +149,7 @@ def _visit(runtime, room):
     start = boundary(runtime, room)
     # Сообщение могло ждать блокировку во время отправки Лизы. Порядок
     # записи в журнал в этом случае отличается от порядка в Telegram.
-    delivered = list(lisa_mode.history(runtime.store.events(room, after=start, outgoing_only=True)))
+    delivered = list(runtime.store.events(room, after=start, outgoing_only=True))
     last_mid = max((mid for r in delivered for mid in r["ids"]), default=0)
     last_at = max((r["at"] for r in delivered), default=0)
     return start, last_mid, last_at
@@ -158,7 +157,7 @@ def _visit(runtime, room):
 
 def _after_visit(runtime, room):
     start, last_mid, last_at = _visit(runtime, room)
-    for row in lisa_mode.history(runtime.store.events(room, after=start)):
+    for row in runtime.store.events(room, after=start):
         if row["uid"] and row["ids"] and row["ids"][0] > last_mid and row["at"] >= last_at:
             yield row
 
@@ -171,7 +170,7 @@ def _period_rows(runtime, room, item, counts):
     visit, last_mid, last_at = _visit(runtime, room) if people else (0, 0, 0)
     # За один проход считаем доступные события до обрезки по бюджету.
     # После визита в тихой беседе могут остаться и более старые сообщения.
-    for row in lisa_mode.history(runtime.store.events(room, outgoing_only=not people)):
+    for row in runtime.store.events(room, outgoing_only=not people):
         if not row["uid"] and row["at"] < starts["week"]:
             break
         if row["at"] > now or not (people and row["ids"] if row["uid"] else lisa):
@@ -268,7 +267,7 @@ async def snapshot(runtime, item):
     chosen = {seq for seq, _ in item.refs}
     events = runtime.store.events(room, after=item.refs[0][0] - 1, until=item.refs[-1][0],
                                   outgoing_only=not item.has_people)
-    rows = [r for r in events if r["seq"] in chosen and r.get("wartime", False) == item.wartime][::-1]
+    rows = [r for r in events if r["seq"] in chosen][::-1]
     if current_refs(room, rows) != item.refs:
         raise Unavailable("Состав разрешённых сообщений изменился.")
     if item.parent:
@@ -312,18 +311,28 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
     mode = "reaction" if item.mode in apples.DIALOGUE_MODES else item.mode
     if mode == "free" and item.flags.get("weather"):
         mode = "weather"
-    async with waiting_messages.while_writing(runtime.bot, reviewer or item.owner, mode):
-        with lisa_mode.using(item.wartime):
+    uid = reviewer or item.owner
+    chat = None if item.everyone else item.recipients[0]["chat"]
+    async with waiting_messages.while_writing(runtime.bot, uid, mode), ratelimit.public(uid=uid, chat=chat):
+        with lisa_mode.generation():
             return await _generate(runtime, book, item, choose=choose, mask=mask, reviewer=reviewer,
                                    show_target=show_target)
 
 
 def pin_edition(item, edition):
     extra = war_voice.rules() + war_voice.variant_rules() if item.mode == "war" else ""
-    revision = sha256((edition.model_dump_json() + extra).encode()).hexdigest()
-    if item.edition and item.edition != revision:
-        raise Unavailable("Инструкции изменились. Начни новый предпросмотр через /send.")
-    item.edition = revision
+
+    def revision(value):
+        return sha256((value.model_dump_json() + extra).encode()).hexdigest()
+
+    # Карточки прежней версии содержат отпечаток только одного образа.
+    # Разрешаем смену /war, сохраняя проверку самой редакции.
+    current = revision(edition)
+    if item.edition and item.edition != current:
+        with lisa_mode.using(not edition._wartime):
+            if item.edition != revision(group_edition()):
+                raise Unavailable("Инструкции изменились. Начни новый предпросмотр через /send.")
+    item.edition = current
 
 
 async def _generate(runtime, book, item, *, choose, mask, reviewer, show_target):
@@ -345,7 +354,8 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer, show_target)
 
     require_access()
     edition = group_edition()
-    if item.mode == "war" and mask is None and not item.text and not item.edit:
+    if (item.mode == "war" and mask is None and not item.text and not item.edit
+            and item.war.get("wartime", False) == edition._wartime):
         mask = item.war.get("first_mask")
     if mask is not None and mask not in edition.moods:
         raise Unavailable("Эта маска больше недоступна. Выбери другую.")
@@ -363,41 +373,43 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer, show_target)
         item.entities = []
     item.declined = False
     book.save(item)
-    async with ratelimit.public(uid=reviewer or item.owner, chat=None if item.everyone else item.recipients[0]["chat"]):
-        rows = await snapshot(runtime, item)
-        quote_mid = None
-        if item.audience == "one":
-            if not any(r["uid"] for r in rows):
-                raise Unavailable("Нет доступных реплик для выбора.")
-            if choose or not item.parent:
-                index = await choose_message(edition, item.mode, numbered_history(runtime.store, item.recipients[0]["chat"], rows))
-                require_access()
-                if index is None:
-                    item.text = item.mask = ""
-                    item.entities = []
-                    item.declined = True
-                    book.save(item)
-                    return
-                row = rows[index]
-                item.parent, item.thread = row["ids"][0], row["thread"]
+    rows = await snapshot(runtime, item)
+    quote_mid = None
+    if item.audience == "one":
+        if not any(r["uid"] for r in rows):
+            raise Unavailable("Нет доступных реплик для выбора.")
+        if choose or not item.parent:
+            index = await choose_message(edition, item.mode, numbered_history(runtime.store, item.recipients[0]["chat"], rows))
+            require_access()
+            if index is None:
+                item.text = item.mask = ""
+                item.entities = []
+                item.declined = True
                 book.save(item)
-                rows = await snapshot(runtime, item)
-            if show_target:
-                require_access()
-                quote_mid = await show_target(reply_preview(item, rows))
-                require_access()
-                rows = await snapshot(runtime, item)
-        first_news = await write(runtime, item, edition, rows, mask, require_access, reviewer)
-        book.save(item)
-        if first_news:
-            news_day.delivery(runtime.bot.id, item.war["material"], "sent")
-        return quote_mid
+                return
+            row = rows[index]
+            item.parent, item.thread = row["ids"][0], row["thread"]
+            book.save(item)
+            rows = await snapshot(runtime, item)
+        if show_target:
+            require_access()
+            quote_mid = await show_target(reply_preview(item, rows))
+            require_access()
+            rows = await snapshot(runtime, item)
+    first_news = await write(runtime, item, edition, rows, mask, require_access, reviewer)
+    book.save(item)
+    if first_news:
+        news_day.delivery(runtime.bot.id, item.war["material"], "sent")
+    return quote_mid
 
 
 async def write(runtime, item, edition, rows, mask, require_access, reviewer=None):
     """Работает с переданной копией. Сохранение результата принадлежит вызывающему коду."""
     data = dict(item.context, behavior=COMMANDS[item.mode].behavior,
                 audience=AUDIENCES[item.audience], form=COMMANDS[item.mode].form)
+    # Одна подборка может содержать ответы разных режимов. Общий снимок
+    # не меняем, чтобы параллельные варианты не подменяли данные друг друга.
+    data.update(edition.surroundings(item.context))
     mode = "weather" if "weather" in data and item.mode == "free" else item.mode
     if item.source and item.edit and mode != "war":
         # В старых переносах не сохранён исходный жанр.
@@ -463,7 +475,7 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
         temperature = 0.2
         sections = {key: sections[key] for key in ("Личность Лизы", "Расположение духа", "Названия мест")
                     if key in sections}
-        if mode in {"free", "weather"} and not item.wartime:
+        if mode in {"free", "weather"} and not edition._wartime:
             sections["Дневник"] = "Пиши для себя. В желаниях нет встреч и телесной близости."
     else:
         temperature = 0.75 if mode == "war" else edition.temperature(mode, apples.MASK, 0.85)
@@ -495,8 +507,10 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
         news_format.prepare(item.war, result)
         item.war.pop("first_mask", None)
         item.text, item.entities = news_format.render(item.war)
+        item.war["wartime"] = edition._wartime
     else:
         item.entities = formatting.for_result(result, mode)
         item.text = result["text"]
+    item.wartime = edition._wartime
     item.mask, item.edit = mask, ""
     return first_news

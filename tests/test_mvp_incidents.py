@@ -19,7 +19,7 @@ from test_preflight_boundaries import separate_vault as separate_vault
 from test_preflight_boundaries import tg as tg_fixture
 from test_war import TEXT
 
-from bot import config, main, recovery, session, session_log, userctx
+from bot import config, lisa_mode, main, recovery, session, session_log, userctx
 from bot import request_runtime as rr
 from bot.errors import LLMError
 from bot.intake import DurableDispatcher
@@ -508,6 +508,7 @@ async def test_bounded_failure_advances_queue(tg, monkeypatch, restart, permanen
 
     async def generate(mode, **kw):
         texts.append(kw["text"])
+        assert lisa_mode.current() == (kw["text"] == "Второе")
         if kw["text"] == "Первое":
             first.set()
             await release.wait()
@@ -520,6 +521,7 @@ async def test_bounded_failure_advances_queue(tg, monkeypatch, restart, permanen
     await recovery.process_offline_backlog(tg.bot, DurableDispatcher())
     await asyncio.wait_for(first.wait(), 5)
     await tg.feed({"message_id": 2, "text": "Второе"})
+    assert lisa_mode.change(True, 0)
     release.set()
     if restart:
         for _ in range(200):

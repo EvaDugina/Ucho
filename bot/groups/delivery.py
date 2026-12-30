@@ -192,6 +192,6 @@ def confirm_job(store, room, job, now):
                  quote_range=[quote["quote_position"], formatting.units(quote["quote"])] if quote else None,
                  mask=job.get("mask"), parent=job.get("mid", 0), thread=job.get("thread", 0),
                  own=job.get("uid") == config.OWNER_TELEGRAM_ID, entities=job.get("entities"),
-                 missing=job.get("manual_parts"), boundary=job.get("attempt_seq"))
+                 missing=job.get("manual_parts"), boundary=job.get("attempt_seq"), wartime=job.get("wartime"))
     if at >= room.last_at and room.last_mid == job.get("attempt_mid", room.last_mid):
         room.appearance(at)

@@ -36,6 +36,7 @@ def use_variant(item, number):
     item.selection.selected = number
     item.selection.custom = False
     item.mode, item.text, item.entities = job.mode, job.text, list(job.entities)
+    item.wartime = job.wartime
     item.mask, item.manual_mask, item.edit = job.mask, bool(job.requested_mask), ""
     address(item, job.audience)
 
@@ -77,7 +78,7 @@ class SelectionFlow:
         if self.chief and not total:
             actions.append(self.button(item, COMMANDS["war"].title, "mode", "war"))
         actions.append(self.button(item, "Отмена", "cancel"))
-        text = (f"{destination(item.recipients[0])}\nРежим Лизы · {lisa_mode.label(item.wartime)}\n"
+        text = (f"{destination(item.recipients[0])}\nРежим Лизы · {lisa_mode.label(lisa_mode.current())}\n"
                 f"Выбрано {total} из {MAX_VARIANTS}\n"
                 "Собери подборку кнопками − и +." + ("" if total else " Для одной реплики нажми на название."))
         item.context_mid = await self.ui.post(text, *actions, widths=(3, 3, 3, 3, 1),
@@ -107,9 +108,7 @@ class SelectionFlow:
             item.mode = next(iter(item.selection.counts))
             item.selection.phase = "context"
             item.context_mid = 0
-            item.wartime = lisa_mode.state()[0]
-            with lisa_mode.using(item.wartime):
-                return await self.context_menu(item)
+            return await self.context_menu(item)
         self.book.save(item)
         await self.counters(item, update=True)
 
@@ -139,12 +138,6 @@ class SelectionFlow:
         batch = item.selection
         if not batch or batch.phase != "audience":
             raise Unavailable("Подборка уже запущена.")
-        active_mode = lisa_mode.state()[0]
-        if active_mode != item.wartime:
-            item.wartime = active_mode
-            await self.ui.post("Режим Лизы изменился. Проверь контекст ещё раз.")
-            with lisa_mode.using(item.wartime):
-                return await self.perform(item, "refresh")
         audience, plain_poem = choice
         if audience == "one" and not item.has_people:
             raise Unavailable("Нет доступных реплик участников.")
@@ -185,7 +178,7 @@ class SelectionFlow:
         selection_jobs.check(self, item, batch.key)
         jobs = batch.variants
         ready = sum(j.state == "ready" for j in jobs)
-        lines = [f"Подборка · {destination(item.recipients[0])}", lisa_mode.label(item.wartime),
+        lines = [f"Подборка · {destination(item.recipients[0])}", "Текущий режим · " + lisa_mode.label(lisa_mode.current()),
                  f"Готово {ready} из {len(jobs)}"]
         buttons = []
         if self.has(item, "edit"):
@@ -266,35 +259,34 @@ class SelectionFlow:
             return
         if not job and action == "cancel":
             return await self.act(pid, item.version, "cancel")
-        with lisa_mode.using(item.wartime):
-            try:
-                selection_jobs.check(self, item, key)
-            except compose.HistoryChanged:
-                return await self.outdated_selection(item)
-            batch.seen.append(query.id)
+        try:
+            selection_jobs.check(self, item, key)
+        except compose.HistoryChanged:
+            return await self.outdated_selection(item)
+        batch.seen.append(query.id)
+        self.book.save(item)
+        if not job or action == "custom":
+            return await self.selection_control(item, action)
+        if action == "retry" and job.state == "failed":
+            job.state, job.mid = "queued", 0
             self.book.save(item)
-            if not job or action == "custom":
-                return await self.selection_control(item, action)
-            if action == "retry" and job.state == "failed":
-                job.state, job.mid = "queued", 0
-                self.book.save(item)
-                return await selection_jobs.schedule(self, item)
-            if job.state != "ready":
-                return
-            if action == "pick":
-                await compose.snapshot(self.runtime, replace(item, parent=batch.parent if job.audience == "one" else 0,
-                                                             thread=batch.thread if job.audience == "one" else 0))
-                selection_jobs.check(self, item, key)
-                return await self.act(pid, item.version, "pick", n)
-            if action == "more":
-                choices = [
-                    (("✓ " if mask == job.mask else "") + mood[0], self.extra, pid, key, n, mask)
-                    for mask, mood in compose.group_edition().moods.items()
-                ]
-                await self.ui.post(f"Вариант №{n} · Выбери настроение.",
-                                   ("Пусть Лиза выберет другую", self.extra, pid, key, n, ""),
-                                   *choices, ("Назад", self.ui.post, "Варианты остались в подборке."),
-                                   widths=(1, 3), parent=job.mid, scope=key)
+            return await selection_jobs.schedule(self, item)
+        if job.state != "ready":
+            return
+        if action == "pick":
+            await compose.snapshot(self.runtime, replace(item, parent=batch.parent if job.audience == "one" else 0,
+                                                         thread=batch.thread if job.audience == "one" else 0))
+            selection_jobs.check(self, item, key)
+            return await self.act(pid, item.version, "pick", n)
+        if action == "more":
+            choices = [
+                (("✓ " if mask == job.mask else "") + mood[0], self.extra, pid, key, n, mask)
+                for mask, mood in compose.group_edition().moods.items()
+            ]
+            await self.ui.post(f"Вариант №{n} · Выбери настроение.",
+                               ("Пусть Лиза выберет другую", self.extra, pid, key, n, ""),
+                               *choices, ("Назад", self.ui.post, "Варианты остались в подборке."),
+                               widths=(1, 3), parent=job.mid, scope=key)
 
     async def selection_control(self, item, action):
         batch = item.selection
@@ -323,15 +315,14 @@ class SelectionFlow:
         item = self.book.items.get(pid)
         if not item:
             return
-        with lisa_mode.using(item.wartime):
-            selection_jobs.check(self, item, key)
-            if mask and mask not in compose.group_edition().moods:
-                raise Unavailable("Настроение недоступно.")
-            batch = item.selection
-            original = batch.variants[number - 1]
-            batch.variants.append(Variant(original.mode, original.audience, number, mask))
-            self.book.save(item)
-            await selection_jobs.schedule(self, item)
+        selection_jobs.check(self, item, key)
+        if mask and mask not in compose.group_edition().moods:
+            raise Unavailable("Настроение недоступно.")
+        batch = item.selection
+        original = batch.variants[number - 1]
+        batch.variants.append(Variant(original.mode, original.audience, number, mask))
+        self.book.save(item)
+        await selection_jobs.schedule(self, item)
 
     async def change_result(self, item, action, arg):
         batch = item.selection

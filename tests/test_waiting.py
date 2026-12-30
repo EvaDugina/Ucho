@@ -9,12 +9,12 @@ from aiogram import Dispatcher
 from aiogram.exceptions import TelegramBadRequest
 from test_groups import CHAT, OWNER, make_rig
 
-from bot import config, request_runtime, session_log, userctx
+from bot import config, lisa_mode, request_runtime, session_log, userctx
 from bot.errors import VaultError
 from bot.owner import waiting
 from bot.owner.router import make_router
 from bot.owner.ui import Panels
-from bot.services import dialogue_memory, waiting_messages
+from bot.services import dialogue_memory, waiting_messages, wartime
 from bot.telegram_extras import SendFolder
 
 pytestmark = pytest.mark.asyncio
@@ -52,6 +52,23 @@ async def test_waiting_requires_raw_before_generation(owner, stub_completion, mo
     await owner.text("/waiting", uid=OWNER, chat=OWNER)
     model.assert_not_awaited()
     assert owner.sent[-1][0].text == "Я перерыла весь секретер. Нашла ключ от него же. Загляни попозже."
+
+
+async def test_waiting_switch_during_generation_preserves_voice(owner, stub_completion):
+    assert lisa_mode.change(True, 0)
+
+    async def answer(task, messages, temperature):
+        assert "собирательный дух матерей" in messages[0]["content"]
+        assert any(hint in messages[1]["content"] for hint in wartime.HINTS.values())
+        assert lisa_mode.change(False, 1)
+        return FINDING
+
+    stub_completion(answer)
+    await owner.text("/waiting", uid=OWNER, chat=OWNER)
+    with userctx.user_scope(OWNER):
+        event = session_log.iter_events()[-1]
+        assert event["role"] == "assistant" and event["metadata"]["wartime"]
+    assert not lisa_mode.current()
 
 
 async def test_waiting_generates_one_persistent_terminal_per_command(owner, stub_completion):
@@ -220,8 +237,9 @@ async def test_uncertain_folder_reuses_ready_result_after_restart(owner, monkeyp
         with pytest.raises(TimeoutError):
             await waiting.accept(actor, SimpleNamespace(message_id=779, text="/waiting", from_user=None))
         (path, old), = waiting.pending_items(owner.bot.id, OWNER)
-        assert old["ready"] == {"form": "folder", "text": answer.text}
+        assert old["ready"] == {"form": "folder", "text": answer.text, "wartime": False}
         assert len(calls) == 1 and not owner.sent
+        assert lisa_mode.change(True, 0)
         await waiting.review(actor)
         assert len(calls) == 1 and "Продолжить" in str(owner.sent[-1][0].reply_markup)
         await waiting.review(actor)
@@ -237,6 +255,7 @@ async def test_uncertain_folder_reuses_ready_result_after_restart(owner, monkeyp
         assert len(owner.findings) == 1  # Досылка готового результата обходится без генерации.
         _, saved = list(session_log.iter_events())
         assert saved["text"] == answer.text and saved["telegram_message_id"] == 899
+        assert not saved["metadata"]["wartime"]
 
 
 async def test_waiting_does_not_send_prompt_or_draft_on_failure(owner, stub_completion):

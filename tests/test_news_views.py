@@ -110,7 +110,7 @@ async def test_entries_scope_and_context_budget(monkeypatch):
         for mid, changes in [(1, {}), (2, {"wartime": True}), (3, {"variant_issue": "2020-01-01"}), (None, {})]:
             session_log.append_required(session_id="war-1-test", role="assistant", kind="war", text=ANSWER,
                                         message_id=mid, metadata={"war": dict(war, heading=HEADING, line=LINE, **changes)})
-        assert war_voice.delivered_entries(war) == [{"heading": HEADING, "text": LINE}]
+        assert war_voice.delivered_entries(war) == [{"heading": HEADING, "text": LINE}] * 2
     with userctx.user_scope(OWNER + 1):
         assert not war_voice.delivered_entries(war)
 

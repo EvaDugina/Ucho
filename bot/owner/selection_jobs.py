@@ -62,7 +62,7 @@ class Queue:
             publisher.book.save(item)
             return True
 
-    async def generate(self, job, edition):
+    async def generate(self, job):
         batch = self.selection
         addressed = job.audience == "one"
         original = batch.variants[job.previous - 1] if job.previous else None
@@ -74,7 +74,9 @@ class Queue:
             self.check()
             rows = await compose.snapshot(runtime, copy)
             self.check()
-            with track(runtime.bot, "/send · " + COMMANDS[job.mode].title, self.publisher.chief):
+            with track(runtime.bot, "/send · " + COMMANDS[job.mode].title, self.publisher.chief), lisa_mode.generation():
+                edition = compose.group_edition()
+                compose.pin_edition(copy, edition)
                 await compose.write(runtime, copy, edition, rows, job.requested_mask or None, self.check)
             self.check()
             await compose.snapshot(runtime, copy)
@@ -136,7 +138,7 @@ class Queue:
                     break
                 if job.state == "queued":
                     job.state = "running"
-                    self.pending[asyncio.create_task(self.generate(job, edition))] = n
+                    self.pending[asyncio.create_task(self.generate(job))] = n
             if not self.pending:
                 return
             done, _ = await asyncio.wait(self.pending, return_when=asyncio.FIRST_COMPLETED)
@@ -151,6 +153,7 @@ class Queue:
                     variant.state = "failed"
                 else:
                     variant.state = "ready"
+                    variant.wartime = result.wartime
                     variant.text, variant.mask, variant.entities = result.text, result.mask, result.entities
                     if item.identity and item.refs:
                         item.captured = True
@@ -167,9 +170,8 @@ class Queue:
             return
         self.task = asyncio.current_task()
         try:
-            with lisa_mode.using(item.wartime):
-                async with ratelimit.public(uid=item.owner, chat=item.recipients[0]["chat"], batch=True):
-                    await self.process()
+            async with ratelimit.public(uid=item.owner, chat=item.recipients[0]["chat"], batch=True):
+                await self.process()
         except asyncio.CancelledError:
             raise
         except Exception as exc:

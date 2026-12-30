@@ -58,7 +58,8 @@ async def test_return_survives_two_restarts(rig, monkeypatch, kind, initial, mix
     await rig.service.toggle("maintenance", True)
     await submit(rig, "Первая", parent)
     await switch(rig, not initial)
-    assert lisa_mode.label(initial) in (await private(rig, "/war")).text
+    menu = (await private(rig, "/war")).text
+    assert lisa_mode.label(not initial) in menu and "останутся" not in menu
     restart(rig)
     if mixed:
         await submit(rig, "Вторая", parent)
@@ -69,23 +70,24 @@ async def test_return_survives_two_restarts(rig, monkeypatch, kind, initial, mix
     restart(rig)
     await flush(rig)
     words = ["Первая", "Вторая"] if mixed else ["Первая"]
-    assert calls == [(kind, initial, words)]
+    assert calls == [(kind, not initial, words)]
     assert [m.chat.id for m, _ in rig.findings] == ([] if parent else [35])
     assert sum(m.text == "Вернулась" for m, _ in rig.sent) == 1
     assert lisa_mode.current() is not initial
     if parent:
         rows = [row for row in rig.rows() if row["kind"] in {"away_direct", "return"}]
         assert [row["text"] for row in rows] == words + ["Вернулась"]
-        assert all(row.get("wartime", False) is initial for row in rows)
+        assert [row.get("wartime", False) for row in rows] == [initial] + [not initial] * len(words)
     else:
         with userctx.user_scope(35):
             rows = list(session_log.iter_events())
         assert sorted(row["text"] for row in rows) == sorted(words + ["Вернулась"])
-        assert all(row["metadata"].get("wartime", False) is initial for row in rows)
+        for row in rows:
+            assert row["metadata"].get("wartime", False) == (initial if row["text"] == "Первая" else not initial)
 
 
 @pytest.mark.parametrize("initial", [True, False])
-async def test_merge_before_dispatch_keeps_original_mode(rig, monkeypatch, initial):
+async def test_merge_before_dispatch_uses_current_mode(rig, monkeypatch, initial):
     if initial:
         await switch(rig, True)
     await rig.service.toggle("maintenance", True)
@@ -95,11 +97,13 @@ async def test_merge_before_dispatch_keeps_original_mode(rig, monkeypatch, initi
     restart(rig)
     calls = record_voice(monkeypatch)
     await submit(rig, "Зелёный")
-    assert calls == [("dm", initial, ["Синий", "Зелёный"])]
+    assert calls == [("dm", not initial, ["Синий", "Зелёный"])]
     assert not rig.service.uncertain()
     with userctx.user_scope(35):
         rows = list(session_log.iter_events())
-    assert len(rows) == 3 and all(r["metadata"].get("wartime", False) is initial for r in rows)
+    assert len(rows) == 3
+    for row in rows:
+        assert row["metadata"].get("wartime", False) == (initial if row["text"] == "Синий" else not initial)
 
 
 async def test_switch_does_not_restore_revoked_group_input(rig, monkeypatch):
@@ -115,7 +119,7 @@ async def test_switch_does_not_restore_revoked_group_input(rig, monkeypatch):
     restart(rig)
     calls = record_voice(monkeypatch)
     await flush(rig)
-    assert calls == [("group", False, ["Оставить"])]
+    assert calls == [("group", True, ["Оставить"])]
 
 
 async def test_legacy_rows_differing_modes_are_not_discarded(rig, monkeypatch):
@@ -135,7 +139,27 @@ async def test_legacy_rows_differing_modes_are_not_discarded(rig, monkeypatch):
     await rig.service.toggle("maintenance", False)
     calls = record_voice(monkeypatch)
     await flush(rig)
-    assert calls == [("group", True, ["0", "1"])]
+    assert calls == [("group", False, ["0", "1"])]
+
+
+@pytest.mark.parametrize("manual", [False, True])
+async def test_interrupted_return_keeps_mode_but_manual_retry_uses_current(rig, monkeypatch, manual):
+    await rig.service.toggle("maintenance", True)
+    await submit(rig, "Первое письмо")
+    await rig.service.toggle("maintenance", False)
+    with rig.book.db() as db:
+        key = db.execute("SELECT key FROM queue WHERE kind='dm' AND state='waiting'").fetchone()[0]
+    away = rig.service.away
+    assert away.state(key, "waiting", "preparing")
+    assert away.return_mode(key) is False
+    await switch(rig, True)
+    if manual:
+        assert away.state(key, "preparing", "failed")
+        assert away.state(key, "failed", "waiting")
+    restart(rig)
+    calls = record_voice(monkeypatch)
+    await flush(rig)
+    assert calls == [("dm", manual, ["Первое письмо"])]
 
 
 async def test_switch_while_model_is_running(rig, monkeypatch):
@@ -181,7 +205,7 @@ async def test_next_break_cannot_skip_the_previous_queue(rig, monkeypatch, kind)
     await submit(rig, "Второй", parent)
     await rig.service.toggle("maintenance", False)
     await flush(rig)
-    assert calls == [(kind, False, ["Первый"]), (kind, True, ["Второй"])]
+    assert calls == [(kind, True, ["Первый"]), (kind, True, ["Второй"])]
 
 
 async def test_next_break_during_generation_and_after_failure(rig, monkeypatch):

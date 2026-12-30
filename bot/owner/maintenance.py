@@ -243,9 +243,26 @@ class Maintenance:
 
     def state(self, key, origin, new):
         with self.book.db() as db:
+            if origin == "failed" and new == "waiting":
+                # Владелец запросил новую подготовку после окончательного отказа.
+                return db.execute(
+                    "UPDATE queue SET state='waiting', data=json_remove(data,'$.wartime') "
+                    "WHERE key=? AND state='failed'", (key,)
+                ).rowcount
             return db.execute(
                 "UPDATE queue SET state=? WHERE key=? AND state=?", (new, key, origin)
             ).rowcount
+
+    def return_mode(self, key):
+        # При аварийном перезапуске preparing снова попадает в очередь.
+        # json_insert сохраняет выбор начатого ответа, в том числе False.
+        with self.book.db() as db:
+            row = db.execute(
+                """UPDATE queue SET data=json_insert(data,'$.wartime',json(?))
+                   WHERE key=? AND state='preparing' RETURNING json_extract(data,'$.wartime')""",
+                (json.dumps(lisa_mode.state()[0]), key),
+            ).fetchone()
+        return bool(row[0]) if row else None
 
     async def send_stub(self, key, data):
         if self.book.epoch != data["epoch"]:
@@ -329,11 +346,11 @@ class Maintenance:
         events = self.series(epoch)
         if not events:
             return self.book.status(key, "skipped")
-        # У старых очередей метки могут различаться. Берём только вход этого
-        # перерыва целиком, а голос и предыдущую историю — одного режима.
-        wartime = events[-1]["metadata"].get("wartime", False)
-        with track(self.bot, "Возвращение в личку"), lisa_mode.using(wartime):
-            async with waiting_messages.while_writing(self.bot, uid, "reaction"), ratelimit.public(uid=uid):
+        async with waiting_messages.while_writing(self.bot, uid, "reaction"), ratelimit.public(uid=uid):
+            wartime = self.return_mode(key)
+            if wartime is None:
+                return
+            with track(self.bot, "Возвращение в личку"), lisa_mode.generation(wartime):
                 sources = answer_context.current(self.bot.id, "reaction")
                 snapshot = await answer_context.capture(
                     self.bot.id, "reaction", sources, events[0], recover=True
@@ -345,9 +362,9 @@ class Maintenance:
                     "reaction", text=text, context=snapshot["data"], returning="dm"
                 )
         async with request_runtime.admission_lock(self.bot.id, uid):
-            await self.deliver_dm(uid, key, epoch, events[-1], result)
+            await self.deliver_dm(uid, key, epoch, events[-1], result, wartime)
 
-    async def deliver_dm(self, uid, key, epoch, last, result):
+    async def deliver_dm(self, uid, key, epoch, last, result, wartime):
         if self.book.epoch or not self.state(key, "preparing", "sending"):
             return
         if not session.get():
@@ -365,7 +382,7 @@ class Maintenance:
                 "dialogue": True,
                 "mode": "reaction",
                 "answer_to": last["event_id"],
-                "wartime": last["metadata"].get("wartime", False),
+                "wartime": wartime,
                 "lisa_mask": result["mask"],
                 "returned": epoch,
             },
@@ -403,7 +420,6 @@ class Maintenance:
             ]
             if not any(r["kind"] in {"away_tag", "away_direct"} for r in rows):
                 return self.book.status(key, "skipped")
-            wartime = rows[0].get("wartime", False)
             tags = {room.grants[str(r["uid"])] for r in rows}
             boundary = room.seq
 
@@ -417,8 +433,11 @@ class Maintenance:
                 and room.invite == data["invite"]
             )
 
-        with track(self.bot, "Возвращение в беседу"), lisa_mode.using(wartime):
-            async with ratelimit.public(chat=chat):
+        async with ratelimit.public(chat=chat):
+            wartime = self.return_mode(key)
+            if wartime is None:
+                return
+            with track(self.bot, "Возвращение в беседу"), lisa_mode.generation(wartime):
                 try:
                     with request_runtime.require_context(valid):
                         request_runtime.check()

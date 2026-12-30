@@ -115,11 +115,13 @@ def catalog() -> dict[str, tuple[Finding, ...]]:
 async def generate_finding() -> Finding:
     """Только для /waiting. Обычное ожидание не обращается к модели."""
     from .. import llm
-    from . import apples
+    from . import apples, wartime
 
     edition = apples.active_edition()
     instruction = (PROMPTS_DIR / "diary" / "waiting.md").read_text("utf-8").strip()
-    name, hint, _ = random.choice(tuple(edition.moods.values()))
+    key, (name, hint, _) = random.choice(tuple(edition.moods.items()))
+    if edition._wartime:
+        hint = wartime.HINTS.get(key, hint)
     result = await llm.generate_json("lisa_waiting", [
         {"role": "system", "content": edition.prompts["core/lisa.md"].strip() + "\n\n" + instruction},
         {"role": "user", "content": json.dumps({"mood": f"{name}. {hint}"}, ensure_ascii=False)},

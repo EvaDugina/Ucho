@@ -125,13 +125,10 @@ def make_router(bot, runtime):
             await ui.post("Режим уже изменился. Показываю текущую настройку.")
         active, version = lisa_mode.state()
         label = "Выключить военное положение" if active else "Включить военное положение"
-        notice = ""
-        if admin.service and admin.service.book.epoch:
-            notice = "\nОтветы за перерыв останутся в режиме «" + lisa_mode.label(
-                admin.service.book.maintenance_wartime
-            ) + "»."
         await ui.post("Режим Лизы · " + lisa_mode.label(active) +
-                      "\nОдин режим для личных диалогов, групп и рассылок." + notice + "\nНовости — /news.",
+                      "\nОдин режим для личных диалогов, групп и рассылок."
+                      "\nЛиза начинает каждый новый ответ, вариант и правку в текущем режиме."
+                      "\nНачатые и готовые тексты сохраняются.\nНовости — /news.",
                       (label, mode_menu, version, not active))
 
     @router.message(F.chat.type == "private", F.content_type == "text", Command("war"))

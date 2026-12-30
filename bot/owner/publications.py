@@ -38,6 +38,7 @@ class Variant:
     mask: str = ""
     entities: list[dict] = field(default_factory=list)
     mid: int = 0
+    wartime: bool = False
 
 
 @dataclass
@@ -186,10 +187,14 @@ class Publications:
                                 history_count=len(data.get("refs", [])))
                 if data.get("selection"):
                     selection = Selection(**data["selection"])
-                    selection.variants = [Variant(**v) for v in selection.variants]
+                    # В прежних карточках все варианты писались в одном режиме.
+                    selection.variants = [Variant(**{"wartime": data.get("wartime", False), **v})
+                                          for v in selection.variants]
                     selection.reopen()
                     data["selection"] = selection
                 item = Publication(**data)
+                if item.submitted:
+                    item.submitted.setdefault("wartime", item.wartime)
                 if (item.owner != self.owner and not item.identity) or item.id != path.stem:
                     continue
                 # Снимок мог быть сделан ДО реально состоявшейся доставки.
@@ -243,7 +248,7 @@ class Publications:
 
     def create(self, rooms, everyone=False, grant=None, via_review=False):
         item = Publication(grant.uid if grant else self.owner, [recipient(room) for room in rooms],
-                           wartime=lisa_mode.current(), everyone=everyone,
+                           wartime=lisa_mode.state()[0], everyone=everyone,
                            identity=grant.identity if grant else "", via_review=via_review)
         self._check_paths()
         _write(self._key(item.id), Fernet.generate_key())

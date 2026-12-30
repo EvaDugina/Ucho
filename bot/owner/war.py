@@ -475,7 +475,6 @@ class WarMenu:
     async def prepare(self, key, action, arg, waiting):
         sid = f"war-{self.ui.bot.id}-{key}"
         self.check(key)
-        wartime = lisa_mode.current()
         bot_id = self.ui.bot.id
         if action in {"auto", "list"}:
             names, rows = await news_day.edition(bot_id, automatic=action == "auto")
@@ -489,11 +488,9 @@ class WarMenu:
                                        ("Другой повод", self.act, key, "menu"))
             if action == "list":
                 return await self.page(key, names, rows, 0)
-            if self.target:
-                wartime = self.publisher.book.items[self.target[0]].wartime
             book = self.publisher.book if self.publisher else None
-            with lisa_mode.using(wartime):
-                async with ratelimit.public(uid=self.ui.owner):
+            async with ratelimit.public(uid=self.ui.owner):
+                with lisa_mode.generation() as wartime:
                     self.check(key)
                     row, mask = await news_day.reserve(bot_id, rows, book)
             try:
@@ -526,7 +523,6 @@ class WarMenu:
             async with ratelimit.public(uid=self.ui.owner):
                 war["material"] = await voice.choose(materials)
             self.check(key)
-            war["wartime"] = wartime
         return await self.write_entry(key, sid, war, waiting)
 
     async def write_entry(self, key, sid, war, waiting):
@@ -534,8 +530,11 @@ class WarMenu:
         if not self.target:
             # У присланного текста нет даты выпуска. Старая кнопка сохраняет дату первой записи.
             war.setdefault("variant_issue", war["material"].get("issue") or news_day.issue_date().isoformat())
-            with lisa_mode.using(war["wartime"]):
-                async with ratelimit.public(uid=self.ui.owner):
+            # Только автоматический выбор уже начал эту запись с выбора настроения.
+            started = war.get("wartime") if war.get("first_mask") else None
+            async with ratelimit.public(uid=self.ui.owner):
+                with lisa_mode.generation(started) as wartime:
+                    war["wartime"] = wartime
                     result = await voice.personal(war)
         await self.finish_waiting(waiting)
         self.check(key)

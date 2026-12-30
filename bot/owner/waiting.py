@@ -5,7 +5,7 @@ from uuid import uuid4
 
 from aiogram.exceptions import TelegramBadRequest, TelegramNotFound
 
-from .. import request_runtime, session_log, userctx
+from .. import lisa_mode, request_runtime, session_log, userctx
 from ..atomic import atomic_write_json, sync_directory
 from ..errors import LLMError
 from ..services import dialogue_pause, waiting_messages
@@ -142,7 +142,7 @@ async def run(actor, path, item, text="/waiting", *, sender=None):
                 async with waiting_messages.while_writing(ui.bot, ui.owner):
                     if not valid(actor, item):
                         return
-                    with track(ui.bot, "/waiting", actor.chief):
+                    with track(ui.bot, "/waiting", actor.chief), lisa_mode.generation() as wartime:
                         finding = await waiting_messages.generate_finding()
             except LLMError as exc:
                 if not valid(actor, item):
@@ -154,7 +154,7 @@ async def run(actor, path, item, text="/waiting", *, sender=None):
                 return
             form = getattr(finding, "form", "terminal")
             answer = finding.terminal_text() if form == "terminal" else finding.text
-            item["ready"] = dict(form=form, text=answer)
+            item["ready"] = dict(form=form, text=answer, wartime=wartime)
             atomic_write_json(path, item)
         mid = item.get("sent_id")
         if not mid:
@@ -179,7 +179,7 @@ async def run(actor, path, item, text="/waiting", *, sender=None):
                  sender=sender)
         session_log.append_required(
             session_id=sid, role="assistant", kind="waiting", text=answer, message_id=mid,
-            metadata={"form": item["ready"]["form"]}
+            metadata={"form": item["ready"]["form"], "wartime": item["ready"].get("wartime", False)}
         )
         close(path)
 

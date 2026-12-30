@@ -19,7 +19,7 @@ LINK = re.compile(
 )
 INVALID = "Нужна ссылка на одно сообщение Telegram. Скопируй её через «Копировать ссылку»."
 OTHER = "Ссылка ведёт в другую беседу. Пришли ссылку из выбранной беседы."
-MISSING = "Эта реплика недоступна. Нужен сохранённый текст участника с действующим согласием в этом режиме Лизы."
+MISSING = "Эта реплика недоступна. Нужен сохранённый текст участника с действующим согласием."
 
 
 class InvalidLink(Unavailable):
@@ -60,7 +60,7 @@ async def resolve(publisher, item, text):
     if item.boundary is not None:
         compose.check(runtime, item, room)
     row = next((r for r in runtime.store.events(room) if mid in r["ids"]), None)
-    if (not row or not row["uid"] or not row["text"] or row.get("wartime", False) != item.wartime
+    if (not row or not row["uid"] or not row["text"]
             or (topic is not None and topic != row["thread"])):
         raise InvalidLink(MISSING)
     refs = list(item.refs)

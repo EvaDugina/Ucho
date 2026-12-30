@@ -139,7 +139,7 @@ class Publisher(SelectionFlow, Review):
     async def modes(self, item):
         if not item.everyone and not item.source:
             return await self.counters(item)
-        await self.ui.post("Что Лиза сделает?\nРежим Лизы · " + lisa_mode.label(item.wartime), *[
+        await self.ui.post("Что Лиза сделает?\nРежим Лизы · " + lisa_mode.label(lisa_mode.current()), *[
             self.button(item, command.title, "mode", mode) for mode, command in COMMANDS.items()
             if mode != "war" or self.chief
         ], self.button(item, "Отмена", "cancel"))
@@ -188,7 +188,7 @@ class Publisher(SelectionFlow, Review):
 
         title = COMMANDS[item.mode].title
         if item.selection:
-            title = f"Подборка · {sum(item.selection.counts.values())} · {lisa_mode.label(item.wartime)}"
+            title = f"Подборка · {sum(item.selection.counts.values())} · {lisa_mode.label(lisa_mode.current())}"
         lines = [f"{title} · Контекст"]
         actions = []
         widths = []
@@ -293,10 +293,12 @@ class Publisher(SelectionFlow, Review):
         if not war.get("material", {}).get("text"):
             raise Unavailable("Нет сохранённого материала для этой записи. Пришли его через /news.")
         async with ratelimit.public(uid=item.owner):
-            result = await war_voice.personal(war, previous=war.get("line") or item.text)
+            with lisa_mode.generation() as wartime:
+                result = await war_voice.personal(war, previous=war.get("line") or item.text)
         if not self.book.current(item):
             raise Unavailable("Черновик недоступен.")
         news_format.prepare(war, result)
+        item.wartime = war["wartime"] = wartime
         item.text, item.entities = news_format.render(war)
         del war["reformat"]
         self.book.save(item)
@@ -477,7 +479,7 @@ class Publisher(SelectionFlow, Review):
             self.edits = {key: value for key, value in self.edits.items() if value[0] != pid}
             draft_state.advance(self.book, item, action)
             title = COMMANDS[item.mode].title if item.mode else "Готовая реплика"
-            with track(self.runtime.bot, "/send · " + title, self.chief), lisa_mode.using(item.wartime):
+            with track(self.runtime.bot, "/send · " + title, self.chief):
                 await self.perform(item, action, arg, entities=entities)
         except Unavailable as exc:
             if not self.book.current(item) or item.stage != "draft":
@@ -494,8 +496,7 @@ class Publisher(SelectionFlow, Review):
 
     async def perform(self, item, action, arg=None, *, entities=None):
         if action == "new_selection":
-            with lisa_mode.using(lisa_mode.state()[0]):
-                await self.begin(item.recipients[0]["invite"])
+            await self.begin(item.recipients[0]["invite"])
             self.book.discard(item)
             return
         if action in {"count", "reset_counts", "counts_done"}:

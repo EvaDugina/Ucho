@@ -7,7 +7,7 @@ import logging
 import re
 from hashlib import sha256
 
-from .. import lisa_mode, llm, model_context, request_runtime, session_log, telegram_ids, userctx
+from .. import llm, model_context, request_runtime, session_log, telegram_ids, userctx
 from ..atomic import atomic_write_json
 from ..llm_schema import DIALOGUE_BATCH_SIZE, DialogueMemory
 from . import apples
@@ -25,9 +25,7 @@ _QUESTION_CONTEXT = (
 
 def _turns(bot_id, *, before=None):
     # Сначала ограничиваем область чата. ID событий и номера сообщений не глобальны.
-    wartime = lisa_mode.current()
-    events = [e for e in session_log.iter_events() if e.get("telegram_bot_id") == bot_id
-              and e["metadata"].get("wartime", False) == wartime]
+    events = (e for e in session_log.iter_events() if e.get("telegram_bot_id") == bot_id)
     turns = {}
     for event in events:
         meta = event["metadata"]
@@ -67,11 +65,9 @@ def _is_question(event):
 def question_for(bot_id, message_id=None):
     """Явная цитата выбирает конкретную версию. Без цитаты важен последний ход целиком."""
     if message_id is not None:
-        wartime = lisa_mode.current()
         chat = telegram_ids.ChatMessages(bot_id, None)
         return next((e for e in reversed(session_log.iter_events())
-                     if _is_question(e) and e["metadata"].get("wartime", False) == wartime
-                     and message_id in chat.message_ids(e)), None)
+                     if _is_question(e) and message_id in chat.message_ids(e)), None)
     turns = _turns(bot_id)
     request = request_runtime.current()
     if request and request.bot_id == bot_id and not request.raw_event_id:

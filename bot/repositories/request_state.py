@@ -68,6 +68,8 @@ def validate_state(state):
                     or not isinstance(batch.get("messages"), list)
                     or not all(isinstance(k, str) for k in batch["messages"])):
                 raise ValueError("invalid backlog")
+            if "wartime" in batch and type(batch["wartime"]) is not bool:
+                raise ValueError("invalid return mode")
             if "writing" in batch and (type(batch["writing"]) is not int or batch["writing"] <= 0):
                 raise ValueError("invalid pending append")
             if "retry_at" in batch and (type(batch["retry_at"]) not in (float, int)

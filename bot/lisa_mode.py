@@ -47,14 +47,15 @@ def current():
 def using(enabled):
     token = _snapshot.set(enabled)
     try:
-        yield
+        yield enabled
     finally:
         _snapshot.reset(token)
 
 
-def history(rows):
-    enabled = current()
-    return (row for row in rows if row.get("wartime", False) == enabled)
+def generation(saved=None):
+    # Новая задача может унаследовать ContextVar от родителя ещё в очереди.
+    # Сохранённый режим нужен только для продолжения уже начатого ответа.
+    return using(state()[0] if saved is None else saved)
 
 
 def label(enabled):

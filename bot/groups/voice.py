@@ -34,7 +34,7 @@ def _rows(store, room, job):
     after = room.reset if kind == "burst" else 0
     start = day_start(room.reached) if kind == "random" else 0
     parent = job.get("mid")
-    for row in lisa_mode.history(store.events(room, after=after, until=job["seq"])):
+    for row in store.events(room, after=after, until=job["seq"]):
         if row["at"] < start:
             break
         if kind == "reply":
@@ -85,7 +85,12 @@ def group_edition():
 
 
 async def generate(store, room, job, now, valid, *, virtual=False):
-    with lisa_mode.using(job.setdefault("wartime", lisa_mode.current())):
+    if not valid():
+        return None
+    with lisa_mode.generation(job.get("wartime")) as wartime:
+        if "wartime" not in job:
+            job["wartime"] = wartime
+            store.save(room)
         return await _generate(store, room, job, now, valid, virtual=virtual)
 
 

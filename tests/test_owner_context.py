@@ -279,7 +279,7 @@ async def test_private_message_links():
             message_links.parse(link)
 
 
-async def test_no_link_access_to_unconsented_text_or_other_mode(rig):
+async def test_link_across_modes_still_requires_consent(rig):
     welcome = await rig.active()
     hidden = await rig.text("Без согласия")
     await rig.agree()
@@ -291,12 +291,12 @@ async def test_no_link_access_to_unconsented_text_or_other_mode(rig):
     await click(rig, "Продолжить")
     await click(rig, "Ответить по ссылке")
     await public_group(rig)
-    for message in (welcome, hidden, other):
+    for message in (welcome, hidden):
         prompt = await private(rig, f"https://t.me/group_test/{message.message_id}")
         assert "реплика недоступна" in prompt.text
-    await click(rig, "Назад")
-    await private(rig, f"https://t.me/group_test/{other.message_id}", prompt)
     llm._completion.assert_not_awaited()
+    await private(rig, f"https://t.me/group_test/{other.message_id}", prompt)
+    assert inputs()[-1]["reply"] == "Другой режим"
 
 
 async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
@@ -392,7 +392,7 @@ async def test_deselected_sources_stay_empty_for_repeats_and_corrections(rig):
     garden_weather.current.assert_not_awaited()
 
 
-async def test_selection_empty_context_and_mode_survive_repeats(rig):
+async def test_selection_keeps_empty_context_and_uses_current_mode_for_each_variant(rig):
     await rig.active()
     await rig.agree()
     await rig.text("Скрыто")
@@ -404,15 +404,14 @@ async def test_selection_empty_context_and_mode_survive_repeats(rig):
     for label in preferences.SWITCHES.values():
         await click(rig, label)
     assert lisa_mode.change(True, 0)
-    updated = await click(rig, "Продолжить")
-    assert "Военное положение" in updated.text
-    llm._completion.assert_not_awaited()
     await click(rig, "Продолжить")
+    assert "собирательный дух матерей" in llm._completion.await_args.args[1][0]["content"]
     entry = next(m for m, _ in rig.sent if "Ещё вариант" in buttons(m))
     assert lisa_mode.change(False, 1)
     await click(rig, "Ещё вариант", entry)
     await click(rig, "✓")
     assert len(inputs()) == 5
+    assert "собирательный дух матерей" not in llm._completion.await_args.args[1][0]["content"]
     for data in inputs():
         assert not preferences.SWITCHES.keys() & data.keys()
     garden_weather.current.assert_not_awaited()

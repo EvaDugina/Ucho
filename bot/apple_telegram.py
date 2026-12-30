@@ -10,7 +10,6 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 from . import (
     lisa_lines,
-    lisa_mode,
     model_context,
     ratelimit,
     request_runtime,
@@ -171,11 +170,12 @@ async def start(message: Message):
         old = _new_entry()
         if old:
             await remove_buttons(message.bot, message.chat.id, old)
-        question = dialogue_memory.greeting(message.bot.id, apples.active_edition())
+        edition = apples.active_edition()
+        question = dialogue_memory.greeting(message.bot.id, edition)
         sent = await session_messages.send_question(
             message.bot, message.chat.id, q_num=vault.next_q_num(), text=question,
             plain=True, standalone=True, event_kind="greeting",
-            metadata={"dialogue": True, "order": message.message_id},
+            metadata={"dialogue": True, "order": message.message_id, "wartime": edition._wartime},
         )
         if service:
             safe(service.book.private, message.chat.id, sent.message_id, "sent", command="first",
@@ -313,7 +313,6 @@ async def react(message: Message):
         guest = service and not _can_manage()
         if guest and service.book.epoch:
             metadata["maintenance"] = service.book.epoch
-            metadata["wartime"] = service.book.maintenance_wartime
             service.away.mark_private(message.chat.id)
             retry or session_log.append_required(
                 session_id=session.get().id, role="user", kind="note", text=text,
@@ -324,13 +323,7 @@ async def react(message: Message):
             service.away.collect_private(message)
             return {"maintenance": True}
         pending = safe(service.away.pending, message.chat.id) if guest else None
-        if pending and service.book.maintenance_wartime is not None:
-            # Дополнение до начала отправки входит в тот же ответ и ту же историю.
-            metadata["wartime"] = service.book.maintenance_wartime
-            with lisa_mode.using(metadata["wartime"]):
-                answer_context.attach_question(message, metadata)
-        else:
-            answer_context.attach_question(message, metadata)
+        answer_context.attach_question(message, metadata)
         prepared = prepare_probe_answer(
             text, message_id=message.message_id, at=message.date, event_kind="note",
             metadata=metadata, raw_event_id=retry["event_id"] if retry else None,
