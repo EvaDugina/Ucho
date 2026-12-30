@@ -131,7 +131,8 @@ class SelectionFlow:
             if mixed:
                 actions.append(self.button(item, label + " · стих без адресата", "start_selection", (audience, True)))
         title = "Кому адресовать вопрос и стихотворение?" if mixed else "Кому адресовать реплику?"
-        await self.ui.post(title, *actions, self.button(item, "Изменить контекст", "refresh"),
+        await self.ui.post(title, *actions, *self.link_buttons(item),
+                           self.button(item, "Изменить контекст", "refresh"),
                            self.button(item, "Отмена", "cancel"))
 
     async def start_selection(self, item, choice):
@@ -169,6 +170,16 @@ class SelectionFlow:
             raise
         await selection_jobs.schedule(self, item)
 
+    async def show_target(self, item):
+        batch = item.selection
+        if not batch.parent or batch.quote_mid:
+            return
+        target = replace(item, parent=batch.parent, thread=batch.thread)
+        rows = await compose.snapshot(self.runtime, target)
+        selection_jobs.check(self, item, batch.key)
+        batch.quote_mid = await self.ui.post(compose.reply_preview(target, rows), parent=batch.mid or None)
+        selection_jobs.check(self, item, batch.key)
+
     async def progress(self, item, *, reopening=False):
         batch = item.selection
         selection_jobs.check(self, item, batch.key)
@@ -194,6 +205,7 @@ class SelectionFlow:
         selection_jobs.check(self, item, batch.key)
         batch.mid = mid
         self.book.save(item)
+        await self.show_target(item)
 
     async def show_variant(self, item, number):
         batch = item.selection
@@ -213,7 +225,8 @@ class SelectionFlow:
             buttons = [("Повторить этот вариант", "retry")]
         else:
             return
-        mid = await self.ui.post(text, parent=batch.mid, markup=keyboard(item, number, buttons),
+        parent = batch.quote_mid if job.audience == "one" else batch.mid
+        mid = await self.ui.post(text, parent=parent, markup=keyboard(item, number, buttons),
                                  poem=job.mode == "poem" and bool(job.text), entities=job.entities)
         selection_jobs.check(self, item, batch.key)
         job.mid = mid

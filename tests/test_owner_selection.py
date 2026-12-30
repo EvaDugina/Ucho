@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from test_admin_expansion import rig as admin_rig
-from test_groups import OWNER
+from test_groups import CHAT, OWNER
 from test_owner import choose_model, click, mount, private
 from test_owner_review import buttons
 
@@ -99,6 +99,10 @@ async def test_common_context_and_address_manual_message(rig, monkeypatch):
     await start(r, [0, 1, 2, 3])
     await click(r, "Одному участнику")
     assert len(results(r)) == 4
+    quote, = [m for m, _ in r.sent if m.chat.id == OWNER and "«Я купил билет»" in m.text]
+    parents = [kw["reply_parameters"].message_id for m, kw in r.sent if m in results(r)]
+    assert parents.count(quote.message_id) == 2
+    assert parents.count(current(r).selection.mid) == 2
     calls = llm._completion.await_args_list
     assert len(calls) == 9 and calls[0].args[0] == "group_choice"
     data = [json.loads(c.args[1][1]["content"]) for c in calls]
@@ -121,6 +125,42 @@ async def test_common_context_and_address_manual_message(rig, monkeypatch):
     row = r.rows()[-1]
     assert (row["text"], row["thread"], row["parent"]) == (text, 18, target)
     assert len(calls) == 9
+
+
+async def test_link_in_mixed_selection_survives_restart_without_leaking_into_poem(rig, monkeypatch):
+    r = rig
+    await r.active()
+    await r.agree()
+    target = await r.text("Старая реплика", message_thread_id=87, is_topic_message=True)
+    r.now += 86400
+    info = await r.bot.get_chat(CHAT)
+    info.id, info.username = CHAT, "group_test"
+    r.bot.get_chat.side_effect = None
+    r.bot.get_chat.return_value = info
+    choose_model(monkeypatch, iter(()))
+    await start(r, [1, 3])
+    await click(r, "По ссылке · стих без адресата")
+    await private(r, f"https://t.me/group_test/87/{target.message_id}")
+    calls = llm._completion.await_args_list
+    assert len(calls) == 4 and not any(c.args[0] == "group_choice" for c in calls)
+    data = [json.loads(c.args[1][1]["content"]) for c in calls]
+    assert all("history" not in d for d in data)
+    assert sum(d.get("reply") == "Старая реплика" for d in data) == 2
+    original = current(r).selection.quote_mid
+    assert original and len(results(r)) == 2
+    r.start()
+    mount(r)
+    await private(r, "/admin")
+    await click(r, "Требуют")
+    await click(r, "Вернуться")
+    item = current(r)
+    assert item.selection.quote_mid and item.selection.quote_mid != original
+    assert len(results(r)) == 4 and len(calls) == 4
+    question = next(m for m, kw in r.sent if m in results(r) and
+                    kw["reply_parameters"].message_id == item.selection.quote_mid)
+    preview = await click(r, "Выбрать", question)
+    await click(r, "Отправить", preview)
+    assert (r.rows()[-1]["parent"], r.rows()[-1]["thread"]) == (target.message_id, 87)
 
 
 async def test_extra_keeps_versions_and_ignores_late_history(rig, monkeypatch):

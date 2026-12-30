@@ -14,7 +14,7 @@ foreach ($sha in $old,$base) {
 git archive --format=tar $tree -- deploy/Reserve.Dockerfile bot/main.py bot/owner/dashboard.py bot/owner/service.py `
     bot/llm_schema.py bot/lisa_text.py bot/llm.py bot/ratelimit.py bot/owner/flow.py bot/owner/router.py bot/owner/compose.py bot/owner/war.py `
     bot/owner/selection.py bot/owner/selection_jobs.py bot/owner/publications.py bot/owner/preferences.py bot/owner/review.py bot/owner/delivery.py `
-    bot/owner/news_pages.py bot/services/news_day.py bot/services/war_news.py tests/test_news_day.py `
+    bot/owner/message_links.py bot/owner/news_pages.py bot/services/news_day.py bot/services/war_news.py tests/test_news_day.py `
     bot/services/news_format.py bot/services/war_voice.py prompts/apples/war.md prompts/apples/war-examples.md `
     prompts/apples/war-choice.md prompts/apples/war-variant.md `
     tests/test_news_views.py tests/test_news_buttons.py tests/test_war.py tests/test_mvp_telegram.py tests/smoke/test_war_news.py `

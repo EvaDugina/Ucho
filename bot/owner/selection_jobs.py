@@ -130,6 +130,7 @@ class Queue:
                     publisher.book.save(item)
                     await self.show(0)
                     continue
+            await publisher.show_target(item)
             for n, job in enumerate(batch.variants, 1):
                 if len(self.pending) >= 2:
                     break

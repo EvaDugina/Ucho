@@ -146,38 +146,42 @@ async def choose_message(edition, mode, history, *, also=()):
     return positions[result["choice"] - 1] if result["choice"] is not None else None
 
 
-def _after_visit(runtime, room):
+def _visit(runtime, room):
     start = boundary(runtime, room)
     # Сообщение могло ждать блокировку во время отправки Лизы. Порядок
     # записи в журнал в этом случае отличается от порядка в Telegram.
     delivered = list(lisa_mode.history(runtime.store.events(room, after=start, outgoing_only=True)))
     last_mid = max((mid for r in delivered for mid in r["ids"]), default=0)
     last_at = max((r["at"] for r in delivered), default=0)
+    return start, last_mid, last_at
+
+
+def _after_visit(runtime, room):
+    start, last_mid, last_at = _visit(runtime, room)
     for row in lisa_mode.history(runtime.store.events(room, after=start)):
-        if not row["uid"] or not row["ids"]:
-            continue
-        if row["ids"][0] <= last_mid or row["at"] < last_at:
-            continue
-        yield row
+        if row["uid"] and row["ids"] and row["ids"][0] > last_mid and row["at"] >= last_at:
+            yield row
 
 
-def _period_rows(runtime, room, item):
+def _period_rows(runtime, room, item, counts):
     people, lisa = item.flags["people"], item.flags["lisa"]
-    if item.period == "visit":
-        if people:
-            yield from _after_visit(runtime, room)
-        return
     now = runtime.now()
-    start = day_start(now) - (6 * 86400 if item.period == "week" else 0)
+    today = day_start(now)
+    starts = {"day": today, "two_days": today - 86400, "week": today - 6 * 86400}
+    visit, last_mid, last_at = _visit(runtime, room) if people else (0, 0, 0)
+    # За один проход считаем доступные события до обрезки по бюджету.
+    # После визита в тихой беседе могут остаться и более старые сообщения.
     for row in lisa_mode.history(runtime.store.events(room, outgoing_only=not people)):
-        if row["at"] < start:
-            # Входящее событие может опоздать и попасть в журнал после более свежих.
-            if not row["uid"]:
-                break
+        if not row["uid"] and row["at"] < starts["week"]:
+            break
+        if row["at"] > now or not (people and row["ids"] if row["uid"] else lisa):
             continue
-        if row["at"] > now:
-            continue
-        if (row["uid"] and people and row["ids"]) or (not row["uid"] and lisa):
+        periods = [key for key, start in starts.items() if row["at"] >= start]
+        if row["uid"] and row["seq"] > visit and row["ids"][0] > last_mid and row["at"] >= last_at:
+            periods.append("visit")
+        for key in periods:
+            counts[key] += 1
+        if item.period in periods:
             yield row
 
 
@@ -206,8 +210,8 @@ def recent(runtime, room, limit):
     return _fit(_after_visit(runtime, room), limit, allow_reply=False)[0]
 
 
-def history(runtime, room, item):
-    if not item.flags["people"] and (not item.flags["lisa"] or item.period == "visit"):
+def history(runtime, room, item, counts):
+    if not item.flags["people"] and not item.flags["lisa"]:
         return [], 0
     edition = group_edition()
     surroundings = _surroundings(edition, item)
@@ -218,7 +222,7 @@ def history(runtime, room, item):
     budget = min(_budget(edition, m, surroundings) for m in forms)
     if item.mode == "war":
         budget -= len(_json(war_voice.context(item.war)).encode()) + len(war_voice.rules().encode())
-    return _fit(_period_rows(runtime, room, item), budget, count_all=True,
+    return _fit(_period_rows(runtime, room, item, counts), budget, count_all=True,
                 allow_reply=any("one" in COMMANDS[m].audiences for m in modes))
 
 
@@ -282,6 +286,14 @@ def selected(item, rows):
     raise Unavailable("Исходное сообщение недоступно.")
 
 
+def reply_preview(item, rows):
+    row = selected(item, rows)
+    time = datetime.fromtimestamp(row["at"], MOSCOW).strftime("%d.%m %H:%M")
+    authors = list(dict.fromkeys(r["uid"] for r in rows if r["uid"]))
+    number = authors.index(row["uid"]) + 1
+    return f"«{row['text']}»\nУчастник {number} · {time} МСК"
+
+
 async def prepare(runtime, item, edition):
     context = {}
     if item.flags["time"]:
@@ -295,14 +307,15 @@ async def prepare(runtime, item, edition):
     item.context_ready = True
 
 
-async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=None):
+async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=None, show_target=None):
     # При согласовании работу видит проверяющий в своей личке.
     mode = "reaction" if item.mode in apples.DIALOGUE_MODES else item.mode
     if mode == "free" and item.flags.get("weather"):
         mode = "weather"
     async with waiting_messages.while_writing(runtime.bot, reviewer or item.owner, mode):
         with lisa_mode.using(item.wartime):
-            return await _generate(runtime, book, item, choose=choose, mask=mask, reviewer=reviewer)
+            return await _generate(runtime, book, item, choose=choose, mask=mask, reviewer=reviewer,
+                                   show_target=show_target)
 
 
 def pin_edition(item, edition):
@@ -313,7 +326,7 @@ def pin_edition(item, edition):
     item.edition = revision
 
 
-async def _generate(runtime, book, item, *, choose, mask, reviewer):
+async def _generate(runtime, book, item, *, choose, mask, reviewer, show_target):
     def require_access():
         if not book.current(item):
             raise Unavailable("Черновик устарел.")
@@ -340,6 +353,11 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer):
     if not item.context_ready and not item.source:
         await prepare(runtime, item, edition)
     if choose:
+        # Цель по ссылке за пределами истории уходит только вместе с её
+        # ответом. До этого момента отзыв согласия должен отменять черновик.
+        if item.extra_reply:
+            item.refs = [ref for ref in item.refs if ref[0] != item.extra_reply]
+            item.extra_reply = 0
         item.parent = item.thread = 0
         item.text = item.mask = ""
         item.entities = []
@@ -347,6 +365,7 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer):
     book.save(item)
     async with ratelimit.public(uid=reviewer or item.owner, chat=None if item.everyone else item.recipients[0]["chat"]):
         rows = await snapshot(runtime, item)
+        quote_mid = None
         if item.audience == "one":
             if not any(r["uid"] for r in rows):
                 raise Unavailable("Нет доступных реплик для выбора.")
@@ -362,11 +381,17 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer):
                 row = rows[index]
                 item.parent, item.thread = row["ids"][0], row["thread"]
                 book.save(item)
-                await snapshot(runtime, item)
+                rows = await snapshot(runtime, item)
+            if show_target:
+                require_access()
+                quote_mid = await show_target(reply_preview(item, rows))
+                require_access()
+                rows = await snapshot(runtime, item)
         first_news = await write(runtime, item, edition, rows, mask, require_access, reviewer)
         book.save(item)
         if first_news:
             news_day.delivery(runtime.bot.id, item.war["material"], "sent")
+        return quote_mid
 
 
 async def write(runtime, item, edition, rows, mask, require_access, reviewer=None):
@@ -404,14 +429,16 @@ async def write(runtime, item, edition, rows, mask, require_access, reviewer=Non
     if reviewer and not item.everyone and not await participates(runtime, group(runtime, item), reviewer):
         for key in item.context:
             data.pop(key, None)
-    elif rows:
-        data["history"] = numbered_history(runtime.store, item.recipients[0]["chat"], rows)
+    else:
+        history = [r for r in rows if r["seq"] != item.extra_reply]
+        if history:
+            data["history"] = numbered_history(runtime.store, item.recipients[0]["chat"], history)
     require_access()
     if item.audience == "one":
         row = selected(item, rows)
         data["reply"] = row["text"]
-        if "history" in data:
-            data["reply_number"] = data["history"][rows.index(row)]["number"]
+        if "history" in data and row["seq"] != item.extra_reply:
+            data["reply_number"] = data["history"][history.index(row)]["number"]
     if mask is None:
         # При правке можно сохранить тон. Для автоматического варианта нужна другая маска.
         exclude = None if item.edit else item.mask

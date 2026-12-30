@@ -2,14 +2,12 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
 
 from .. import lisa_mode, ratelimit, session_log, telegram_ids
 from ..errors import LLMError
-from ..groups.state import MOSCOW
 from ..lisa_text import contains_link
 from ..services import apples, news_format, war_voice
-from . import compose, delivery, draft_state, health, preferences
+from . import compose, delivery, draft_state, health, message_links, preferences
 from .access import profile
 from .compose import AUDIENCES, COMMANDS, Unavailable
 from .ledger import safe, track
@@ -174,7 +172,8 @@ class Publisher(SelectionFlow, Review):
             raise Unavailable("Черновик недоступен.")
         item.history_allowed = not hint
         room = compose.group(self.runtime, item) if item.history_allowed else None
-        rows, total = compose.history(self.runtime, room, item) if room else ([], 0)
+        counts = dict.fromkeys(PERIODS, 0)
+        rows, total = compose.history(self.runtime, room, item, counts) if room else ([], 0)
         # Между экраном и нажатием «Продолжить» могло наступить 05:00.
         changed = was_allowed != item.history_allowed or bool(item.history_count) != bool(total)
         item.history_count = total
@@ -207,9 +206,9 @@ class Publisher(SelectionFlow, Review):
                 people = sum(bool(r["uid"]) for r in rows)
                 lines.append(f"Реплик в запросе · {len(rows)} из {total}. Участники · {people}, Лиза · {len(rows) - people}.")
             for period, label in PERIODS.items():
-                actions.append(self.button(item, label + ("  ●" if period == item.period else "  ○"),
+                actions.append(self.button(item, f"{label} ({counts[period]})" + ("  ●" if period == item.period else "  ○"),
                                            "period", period))
-            widths.extend((1, 2, 1, 1))
+            widths.extend((1, 2, 1, 1, 1))
         for key, label in (SWITCHES if item.history_allowed else SURROUNDINGS).items():
             actions.append(self.button(item, label + ("  ✅" if item.flags[key] else "  ⬜"), "toggle", key))
         widths.extend((1, 2))
@@ -227,13 +226,39 @@ class Publisher(SelectionFlow, Review):
         options = list(COMMANDS[item.mode].audiences)
         if "one" in options and not item.has_people:
             options.remove("one")
-        if options == ["none"] or (item.everyone and len(options) == 1):
+        links = self.link_buttons(item)
+        if not links and (options == ["none"] or (item.everyone and len(options) == 1)):
             await self.perform(item, "audience", options[0])
             return
         await self.ui.post("Кому адресовать реплику?",
                            *[self.button(item, AUDIENCES[name], "audience", name) for name in options],
+                           *links,
                            self.button(item, "Изменить контекст", "refresh"),
                            self.button(item, "Отмена", "cancel"))
+
+    def link_buttons(self, item):
+        modes = item.selection.counts if item.selection else {item.mode}
+        if (item.everyone or item.source or not item.history_allowed
+                or not any("one" in COMMANDS[m].audiences for m in modes)):
+            return []
+        buttons = [self.button(item, "Ответить по ссылке", "ask_link", False)]
+        if "question" in modes and "poem" in modes:
+            buttons.append(self.button(item, "По ссылке · стих без адресата", "ask_link", True))
+        return buttons
+
+    def clear_link_input(self):
+        self.edits = {mid: edit for mid, edit in self.edits.items() if edit[2] not in message_links.ACTIONS}
+
+    async def ask_link(self, item, plain_poem, error=""):
+        self.clear_link_input()
+        prompt = (f"Пришли ссылку на сообщение участника в «{destination(item.recipients[0])}». "
+                  "В Telegram выбери «Копировать ссылку» и вставь её сюда. "
+                  "Если реплики нет в выбранной истории, добавлю только её для ответа.")
+        mid = await self.ui.post((error + "\n\n" if error else "") + prompt,
+                                 self.button(item, "Назад", "link_back"),
+                                 self.button(item, "Отмена", "cancel"))
+        if mid and self.book.current(item):
+            self.edits[mid] = (item.id, item.version, "link_plain" if plain_poem else "link")
 
     async def freeze(self, item):
         if item.frozen:
@@ -286,7 +311,7 @@ class Publisher(SelectionFlow, Review):
         item.text, item.entities = news_format.render(item.war)
         self.book.save(item)
 
-    async def view(self, item):
+    async def view(self, item, *, quote_mid=None):
         if item.stage == REVIEW:
             return await self.review_card(item)
         if item.stage == PUBLISHING:
@@ -346,7 +371,8 @@ class Publisher(SelectionFlow, Review):
             raise Unavailable("Получателей не осталось. Начни новую публикацию через /send.")
         if not item.source:
             if item.history_allowed and (item.refs or item.flags.get("people") or item.flags.get("lisa")):
-                header.append(f"История · {PERIODS[item.period]} · реплик {len(rows)} из {item.history_count}")
+                count = len(rows) - bool(item.extra_reply)
+                header.append(f"История · {PERIODS[item.period]} · реплик {count} из {item.history_count}")
             else:
                 header.append("Без истории")
             enabled = [title for key, title in SURROUNDINGS.items() if key in item.context]
@@ -355,10 +381,7 @@ class Publisher(SelectionFlow, Review):
             if item.flags.get("weather") and "weather" not in item.context:
                 header.append("Погода недоступна")
         if item.parent:
-            row = compose.selected(item, rows)
-            time = datetime.fromtimestamp(row["at"], MOSCOW).strftime("%d.%m %H:%M")
-            number = list(dict.fromkeys(r["uid"] for r in rows if r["uid"])).index(row["uid"]) + 1
-            header.append(f"\nЛиза выбрала · Участник {number} · {time} МСК\n«{row['text']}»")
+            header.insert(0, compose.reply_preview(item, rows) + "\n")
         elif not item.source:
             header.append(AUDIENCES[item.audience])
         if item.mask:
@@ -384,14 +407,14 @@ class Publisher(SelectionFlow, Review):
                                            "address", audience))
         if not item.selection and not item.source and self.has(item, "generate"):
             actions.append(self.button(item, apples.ANOTHER_LABEL, "masks"))
-            if item.parent:
+            if item.parent and any(tag != "room" and seq != item.extra_reply for seq, tag in item.refs):
                 actions.append(self.button(item, "Выбрать заново", "choose"))
         if self.has(item, "edit"):
             if self.has(item, "generate") and not (item.selection and item.selection.custom):
                 actions.append(self.button(item, "Сказать, что изменить", "ask_edit"))
             actions.append(self.button(item, "Править текст", "ask_replace"))
         actions.append(self.button(item, "Отмена", "cancel"))
-        mid = await self.ui.post("\n".join(header))
+        mid = await self.ui.post("\n".join(header), replace=quote_mid)
         if self.book.current(item):
             # Даже при двух одновременных генерациях текст связан со своим заголовком.
             item.preview_mid = await self.ui.post(item.text, *actions, poem=item.poem, parent=mid, entities=item.entities)
@@ -479,6 +502,22 @@ class Publisher(SelectionFlow, Review):
             return await self.count_action(item, action, arg)
         if action == "start_selection":
             return await self.start_selection(item, arg)
+        if action in {"ask_link", "link_back", *message_links.ACTIONS}:
+            if (not self.link_buttons(item) or item.audience
+                    or (item.selection and item.selection.phase != "audience")):
+                raise Unavailable("Выбор адресата уже закрыт.")
+            if action == "link_back":
+                return await self.audience(item)
+            if action == "ask_link":
+                return await self.ask_link(item, arg)
+            plain_poem = action == "link_plain"
+            try:
+                await message_links.resolve(self, item, arg)
+            except message_links.InvalidLink as exc:
+                return await self.ask_link(item, plain_poem, str(exc))
+            if item.selection:
+                return await self.start_selection(item, ("one", plain_poem))
+            return await self.perform(item, "audience", "one")
         if action in {"pick", "address", "custom"}:
             return await self.change_result(item, action, arg)
         if action == "submit":
@@ -588,6 +627,9 @@ class Publisher(SelectionFlow, Review):
             item.refs.clear()
             item.history_count = 0
             item.parent = item.thread = 0
+            item.extra_reply = 0
+            if item.selection:
+                item.selection.parent = item.selection.thread = 0
             item.boundary = None
             item.declined = False
             item.entities = []
@@ -596,6 +638,7 @@ class Publisher(SelectionFlow, Review):
             return
         if action == "audience":
             item.audience = arg
+        quote_mid = None
         if action == "replace":
             auto = False
             if item.mode == "war" and contains_link(arg):
@@ -649,11 +692,12 @@ class Publisher(SelectionFlow, Review):
             task = asyncio.create_task(compose.generate(
                 self.runtime, self.book, item, choose=action == "choose",
                 mask=arg if action == "another" else None,
+                show_target=self.ui.post if action in {"audience", "choose"} else None,
                 **({"reviewer": self.ui.owner} if item.stage == REVIEW else {}),
             ))
             self.book.generations[item.id] = task
             try:
-                await task
+                quote_mid = await task
             except asyncio.CancelledError:
                 if asyncio.current_task().cancelling():
                     raise
@@ -678,4 +722,4 @@ class Publisher(SelectionFlow, Review):
                 safe(record, key, "draft", own=int(self.chief))
                 if kind in {"variant", "edit", "replace"}:
                     safe(record, key + ":change", kind, own=int(self.chief))
-        await self.view(item)
+        await self.view(item, quote_mid=quote_mid)

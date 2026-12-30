@@ -47,6 +47,7 @@ class Selection:
     key: str = field(default_factory=token)
     mid: int = 0
     variants: list[Variant] = field(default_factory=list)
+    quote_mid: int = 0
     selected: int = 0
     custom: bool = False
     parent: int = 0
@@ -57,6 +58,7 @@ class Selection:
         # Новая сессия не должна принять нажатие со старой клавиатуры.
         self.key = token()
         self.mid = 0
+        self.quote_mid = 0
         self.seen.clear()
         for variant in self.variants:
             variant.mid = 0
@@ -83,6 +85,8 @@ class Publication:
     manual_mask: bool = False
     # Только ссылки. Даже после восстановления нельзя читать слова из прежнего периода согласия.
     refs: list[list] = field(default_factory=list)
+    # Цель вне выбранной истории нужна только адресованным вариантам.
+    extra_reply: int = 0
     boundary: int | None = None
     parent: int = 0
     thread: int = 0
@@ -259,7 +263,13 @@ class Publications:
             # исхода атомарной замены .bin. В ней нет ключа или текста.
             pending = path.with_suffix(".pending")
             _write(pending, item.checkpoint.encode())
-            _write(self._path(item.id), _seal(key, asdict(item)))
+            data = asdict(item)
+            if not item.extra_reply:
+                data.pop("extra_reply")
+            if item.selection:
+                # Служебная цитата привязана к текущему экрану подборки.
+                data["selection"].pop("quote_mid")
+            _write(self._path(item.id), _seal(key, data))
             _write(path, key + b"\n" + item.checkpoint.encode())
             _remove_key(pending)
         except OSError:

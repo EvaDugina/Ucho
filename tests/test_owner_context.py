@@ -10,7 +10,7 @@ from test_owner_review import buttons, card
 from bot import config, lisa_mode, llm, userctx
 from bot.groups import authors, voice
 from bot.groups.store import Store
-from bot.owner import compose, preferences
+from bot.owner import compose, message_links, preferences
 from bot.repositories import request_state
 from bot.services import apples, garden_weather
 
@@ -40,6 +40,13 @@ def history():
     return [row["text"] for row in inputs()[-1].get("history", [])]
 
 
+async def public_group(rig, username="group_test"):
+    info = await rig.bot.get_chat(CHAT)
+    info.id, info.username = CHAT, username
+    rig.bot.get_chat.side_effect = None
+    rig.bot.get_chat.return_value = info
+
+
 async def test_quiet_after_visit_still_can_reply_to_morning_message(rig, monkeypatch):
     welcome = await rig.active()
     await rig.agree()
@@ -47,7 +54,7 @@ async def test_quiet_after_visit_still_can_reply_to_morning_message(rig, monkeyp
     target = rig.rows()[1]["ids"][0]
     choose_model(monkeypatch, iter([1]))
     day = await menu(rig, "Задать вопрос")
-    assert "За весь день  ●" in buttons(day)
+    assert {"За весь день (3)  ●", "За 2 дня (3)  ○", "За неделю (3)  ○", "После визита (0)  ○"} <= set(buttons(day))
     assert "Участники · 1, Лиза · 2" in day.text
     visit = await click(rig, "После визита")
     assert day.message_id == visit.message_id and "нет доступных" in visit.text
@@ -146,7 +153,7 @@ async def test_day_and_week_roll_at_five_and_draft_keeps_its_window(rig):
     await click(rig, "Ещё вариант")
     await click(rig, "Тоска")
     assert inputs()[-1] == original
-    assert "За весь день  ●" in buttons(await menu(rig))
+    assert "За весь день (1)  ●" in buttons(await menu(rig))
 
 
 async def test_day_changed_before_continue_offers_week_instead_of_empty_generation(rig):
@@ -162,6 +169,134 @@ async def test_day_changed_before_continue_offers_week_instead_of_empty_generati
     await click(rig, "За неделю")
     await click(rig, "Продолжить")
     assert history() == [FIRST, "Вчерашняя новость"]
+
+
+async def test_period_counts_and_two_days_with_toggles(rig):
+    rig.now = at("2026-04-08 04:59")
+    await rig.active()
+    await rig.agree()
+    await rig.text("Вне недели")
+    rig.now = at("2026-04-13 04:59")
+    await rig.text("Только неделя")
+    rig.now += 60
+    await rig.text("Вчера")
+    rig.now += 86400
+    await rig.text("Сегодня")
+    panel = await menu(rig)
+    assert {"За весь день (1)  ●", "За 2 дня (2)  ○", "За неделю (3)  ○", "После визита (4)  ○"} <= set(buttons(panel))
+    panel = await click(rig, "За 2 дня")
+    assert "За 2 дня (2)  ●" in buttons(panel)
+    panel = await click(rig, "Переписка участников")
+    assert all("(0)" in label for label in buttons(panel)[:4])
+    await click(rig, "Переписка участников")
+    await click(rig, "Продолжить")
+    assert history() == ["Вчера", "Сегодня"]
+
+
+async def test_address_by_link_outside_period_and_revocation(rig, monkeypatch):
+    await rig.active()
+    consent = await rig.agree()
+    msg = await rig.text("Вчерашняя реплика", is_topic_message=True, message_thread_id=33)
+    await rig.text("Соседнее сообщение")
+    rig.now += 86400
+    await rig.text("Сегодня")
+    choose_model(monkeypatch, iter(()))
+    await menu(rig, "Задать вопрос")
+    await click(rig, "Продолжить")
+    await click(rig, "Ответить по ссылке")
+    await public_group(rig, "Example_group")
+    previous = llm._completion.side_effect
+    shown = []
+
+    async def inspect_quote(task, data, temperature):
+        shown.append(rig.sent[-1][0])
+        return await previous(task, data, temperature)
+
+    llm._completion.side_effect = inspect_quote
+    preview = await private(rig, f"https://t.me/example_group/33/{msg.message_id}")
+    assert shown and all(m.text.startswith("«Вчерашняя реплика»") for m in shown)
+    assert rig.sent[-2][0].message_id == shown[0].message_id
+    assert "Вчерашняя реплика" in rig.sent[-2][0].text
+    assert preview.text == "А обратный?"
+    assert len(inputs()) == 2
+    for data in inputs():
+        assert data["reply"] == "Вчерашняя реплика" and "reply_number" not in data
+        assert [r["text"] for r in data["history"]] == ["Сегодня"]
+        assert "t.me" not in str(data)
+    await rig.press(consent, uid=2)
+    await click(rig, "Отправить", preview)
+    assert not any(row["kind"] == "publication" for row in rig.rows())
+
+
+async def test_retry_bad_link_then_reply_to_exact_message(rig, monkeypatch):
+    await rig.active()
+    await rig.agree()
+    await rig.text("Одинаковые")
+    target = await rig.text("Одинаковые", is_topic_message=True, message_thread_id=41)
+    choose_model(monkeypatch, iter(()))
+    await menu(rig, "Задать вопрос")
+    await click(rig, "Продолжить")
+    prompt = await click(rig, "Ответить по ссылке")
+    await public_group(rig)
+    for url in ("https://t.me/c/1234567890/432", "https://t.me/group_test/9999",
+                f"https://t.me/group_test/35/{target.message_id}", "https://t.me/group_test/1?comment=15"):
+        prompt = await private(rig, url, prompt)
+        assert "Копировать ссылку" in prompt.text
+    llm._completion.assert_not_awaited()
+    preview = await private(rig, f"https://t.me/group_test/{target.message_id}?thread=41", prompt)
+    assert inputs()[-1]["reply_number"] == 2
+    assert len(inputs()) == 2
+    await click(rig, "Отправить", preview)
+    assert (rig.rows()[-1]["parent"], rig.rows()[-1]["thread"]) == (target.message_id, 41)
+
+
+async def test_reselect_uses_only_the_original_history(rig, monkeypatch):
+    await rig.active()
+    old_consent = await rig.agree()
+    old = await rig.text("Вне истории")
+    rig.now += 86400
+    await rig.agree(3)
+    target = await rig.text("В истории", uid=3)
+    choose_model(monkeypatch, iter([1]))
+    await menu(rig, "Задать вопрос")
+    await click(rig, "Продолжить")
+    await click(rig, "Ответить по ссылке")
+    await public_group(rig)
+    await private(rig, f"t.me/group_test/{old.message_id}")
+    preview = await click(rig, "Выбрать заново")
+    assert inputs()[-1]["reply"] == "В истории"
+    assert [m["text"] for m in inputs()[-3]["history"]] == ["В истории"]
+    await rig.press(old_consent, uid=2)
+    await click(rig, "Отправить", preview)
+    assert rig.rows()[-1]["parent"] == target.message_id
+
+
+async def test_private_message_links():
+    assert message_links.parse("https://t.me/c/1234567890/432") == (-1001234567890, 432, None)
+    assert message_links.parse("t.me/c/1234567890/77/432?single") == (-1001234567890, 432, 77)
+    for link in ("https://t.me.evil/c/234/43", "t.me/c/234/0", "t.me/c/234/40/45?thread=12", "t.me/+abcd"):
+        with pytest.raises(message_links.InvalidLink):
+            message_links.parse(link)
+
+
+async def test_no_link_access_to_unconsented_text_or_other_mode(rig):
+    welcome = await rig.active()
+    hidden = await rig.text("Без согласия")
+    await rig.agree()
+    assert lisa_mode.change(True, 0)
+    other = await rig.text("Другой режим")
+    assert rig.rows()[-1]["wartime"] is True
+    assert lisa_mode.change(False, 1)
+    await menu(rig, "Задать вопрос")
+    await click(rig, "Продолжить")
+    await click(rig, "Ответить по ссылке")
+    await public_group(rig)
+    for message in (welcome, hidden, other):
+        prompt = await private(rig, f"https://t.me/group_test/{message.message_id}")
+        assert "реплика недоступна" in prompt.text
+    await click(rig, "Назад")
+    await private(rig, f"https://t.me/group_test/{other.message_id}", prompt)
+    llm._completion.assert_not_awaited()
 
 
 async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
@@ -184,7 +319,7 @@ async def test_per_mode_settings_are_shared_by_admin_and_send(rig):
     rig.start()
     mount(rig)
     panel = await menu(rig, "Стихотворение")
-    assert {"За весь день  ●", "Реплики Лизы  ⬜", "Погода  ⬜"} <= set(buttons(panel))
+    assert {"За весь день (1)  ●", "Реплики Лизы  ⬜", "Погода  ⬜"} <= set(buttons(panel))
     await click(rig, "Погода")
     await click(rig, "Отмена")
     assert "Погода  ⬜" in buttons(await menu(rig, "Стихотворение"))

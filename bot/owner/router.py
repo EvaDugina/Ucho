@@ -13,7 +13,7 @@ from ..errors import LLMError, LLMFormatError, VaultError
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
 from ..services import dialogue_pause, private_delivery
-from . import delivery, waiting
+from . import delivery, message_links, waiting
 from .access import profile
 from .admin import Admin
 from .compose import Unavailable
@@ -180,6 +180,8 @@ def make_router(bot, runtime):
         if not actor:
             return
         panel, writer = actor.ui, actor.publisher
+        if writer:
+            writer.clear_link_input()
         if actor.chief and dialogue_pause.paused(bot.id, panel.owner):
             if command.command == "admin":
                 await run(actor, actor.review_dialogue, panel.owner)
@@ -254,20 +256,30 @@ def make_router(bot, runtime):
         await remove_buttons(bot, actor.ui.owner, query.message.message_id)
         await run(actor, action[1], *action[2:])
 
+    def link_prompt(actor, message):
+        if (not actor.publisher or message.reply_to_message or message.forward_origin
+                or not message_links.PREFIX.match((message.text or "").strip())):
+            return None
+        return next((mid for mid, edit in actor.publisher.edits.items() if edit[2] in message_links.ACTIONS), None)
+
     def expects_input(message: Message):
         parent = message.reply_to_message
-        if not parent or parent.chat.id != message.chat.id:
-            return False
         actor = authorized(message)
-        return bool(actor and (parent.message_id in actor.inputs or
-                    (actor.publisher and parent.message_id in actor.publisher.edits)))
+        if not actor or (parent and parent.chat.id != message.chat.id):
+            return False
+        if not parent:
+            return bool(link_prompt(actor, message))
+        return bool(parent.message_id in actor.inputs or
+                    (actor.publisher and parent.message_id in actor.publisher.edits))
 
     @router.message(expects_input)
     async def correction(message: Message):
         actor = authorized(message)
         if not actor:
             return
-        mid = message.reply_to_message.message_id
+        mid = message.reply_to_message.message_id if message.reply_to_message else link_prompt(actor, message)
+        if not mid:
+            return
         store.remember_service(actor.ui.owner, message.message_id)
         if mid in actor.inputs:
             return await run(actor, actor.save_input, actor.inputs.pop(mid), message.text or "")
@@ -276,6 +288,9 @@ def make_router(bot, runtime):
             await run(actor, actor.ui.post, "Пришли непустой текст ответом на запрос правки.")
             return
         edit = actor.publisher.edits.pop(mid)
+        if edit[2] in message_links.ACTIONS:
+            actor.ui.forget(mid)
+            await remove_buttons(bot, actor.ui.owner, mid)
         await run(actor, actor.publisher.act, *edit, message.text, entities=message.entities)
 
     def war_input(message: Message):

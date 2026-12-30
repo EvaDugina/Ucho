@@ -7,7 +7,7 @@ from .. import userctx
 from ..atomic import atomic_write_json
 from ..services import apples
 
-PERIODS = {"day": "За весь день", "visit": "После визита", "week": "За неделю"}
+PERIODS = {"day": "За весь день", "two_days": "За 2 дня", "week": "За неделю", "visit": "После визита"}
 HISTORY = {"people": "Переписка участников", "lisa": "Реплики Лизы"}
 SURROUNDINGS = {"time": "Время суток", "weather": "Погода", **apples.BLOCKS}
 SWITCHES = {**HISTORY, **SURROUNDINGS}
