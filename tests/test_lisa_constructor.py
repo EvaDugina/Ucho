@@ -9,6 +9,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from bot import llm
 from bot.devweb.apples import AppleDrafts, create_app
 from bot.groups import voice
+from bot.groups.state import Room
 from bot.services import answer_context, apples
 from bot.services.lisa_library import BLOCKS, Line, Use
 
@@ -202,7 +203,10 @@ async def test_sunday_uses_studio_diary_only(edition, monkeypatch, sources):
     weather = AsyncMock(return_value=None)
     monkeypatch.setattr(voice.garden_weather, "current", weather)
     monkeypatch.setattr(llm, "generate_json", model)
-    assert await voice.generate(Mock(), None, {"kind": "sunday"}, 1700000000, lambda: True) == "Муки."
+    room = Room(-701, "Воскресная беседа", stage="active")
+    job = {"kind": "sunday"}
+    assert await voice.generate(Mock(), room, job, 1700000000, lambda: True) == "Муки."
+    assert job["wartime"] is False
     assert weather.await_count == int("weather" in sources)
     assert model.await_count == 2
     for call in model.await_args_list:
