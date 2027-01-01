@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 import pytest
 from test_admin_expansion import flush
 from test_admin_expansion import rig as admin_rig
+from test_groups import user
 from test_lisa_mode import switch
 from test_owner import click, mount, private
 
@@ -123,6 +124,19 @@ async def test_switch_does_not_restore_revoked_group_input(rig, monkeypatch):
     calls = record_voice(monkeypatch)
     await flush(rig)
     assert calls == [("group", True, ["Оставить"])]
+
+
+async def test_live_input_ignores_old_reserve_mode_but_preserves_imported_mode(rig):
+    from aiogram.types import User
+
+    await rig.active()
+    await rig.agree()
+    await switch(rig, True, rig.room.chat)
+    for i, sender in enumerate([User.model_validate(user(2)), None]):
+        rig.store.append(rig.room, uid=2, at=rig.now, ids=[1000 + i], text=str(i),
+                         kind="away_direct", maintenance=1, wartime=False, sender=sender)
+    rig.store.save(rig.room)
+    assert [row.get("wartime", False) for row in rig.rows()[-2:]] == [True, False]
 
 
 async def test_legacy_rows_differing_modes_are_not_discarded(rig, monkeypatch):

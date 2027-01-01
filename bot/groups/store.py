@@ -317,8 +317,9 @@ class Store:
         seq = room.seq + 1
         row = dict(seq=seq, uid=uid, at=at, text=text, ids=ids, parent=parent,
                    thread=thread, kind=kind, mask=mask, invite=room.invite)
-        # Для /send важен момент доставки. Серия за обслуживание хранит свой режим.
-        if wartime is None:
+        # Старый роутер резерва передаёт образ на начало обслуживания. У нового
+        # входящего сообщения свой образ беседы. У готового ответа сохраняем исходный.
+        if wartime is None or (uid and sender is not None and maintenance):
             wartime = lisa_mode.state(room.chat)[0]
         if wartime:
             row["wartime"] = True
