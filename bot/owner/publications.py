@@ -45,7 +45,8 @@ class Variant:
     mask: str = ""
     entities: list[dict] = field(default_factory=list)
     mid: int = 0
-    wartime: bool = False
+    # До первого обращения к модели вариант ещё может сменить образ.
+    wartime: bool | None = None
 
 
 @dataclass
@@ -87,6 +88,7 @@ class Publication:
     source: str = ""
     source_mode: str = ""
     wartime: bool = False
+    pending_wartime: bool | None = None
     entities: list[dict] = field(default_factory=list)
     edit: str = ""
     mask: str = ""
@@ -141,6 +143,12 @@ class Publication:
     @property
     def has_people(self):
         return not self.is_channel and any(tag != "room" for _, tag in self.refs)
+
+    def active_mode(self):
+        """Готовый текст разрешено переносить сразу в беседы с разными образами."""
+        modes = lisa_mode.modes(t["chat"] for t in self.recipients if not t.get("revoked"))
+        values = set(modes.values())
+        return values.pop() if len(values) == 1 else None
 
     def depends_on(self, chat, tag):
         return (self.recipients[0]["chat"] == chat
@@ -269,10 +277,14 @@ class Publications:
         return (self.items.get(item.id) is item and self.owner == config.OWNER_TELEGRAM_ID
                 and self._key(item.id).is_file())
 
-    def create(self, rooms, everyone=False, grant=None, via_review=False):
+    def create(self, rooms, everyone=False, grant=None, via_review=False, broadcast_mode=None):
         item = Publication(grant.uid if grant else self.owner, [recipient(room) for room in rooms],
-                           wartime=lisa_mode.state()[0], everyone=everyone,
+                           wartime=lisa_mode.state(rooms[0].chat)[0], everyone=everyone,
                            identity=grant.identity if grant else "", via_review=via_review)
+        # При первом предпросмотре новые адресаты заменят этот предварительный список.
+        if broadcast_mode is not None:
+            for target in item.recipients:
+                target["broadcast_mode"] = broadcast_mode
         self._check_paths()
         _write(self._key(item.id), Fernet.generate_key())
         self.items[item.id] = item
@@ -292,6 +304,8 @@ class Publications:
             pending = path.with_suffix(".pending")
             _write(pending, item.checkpoint.encode())
             data = asdict(item)
+            if item.pending_wartime is None:
+                data.pop("pending_wartime")
             if not item.manual_text:
                 data.pop("manual_text")
             if not item.extra_reply:

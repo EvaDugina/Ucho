@@ -189,7 +189,7 @@ async def test_extra_keeps_versions_and_ignores_late_history(rig, monkeypatch):
     preview = await click(r, "Выбрать", first)
     await r.text("Новый снег")
     assert "Мысль 1" == preview.text
-    assert lisa_mode.change(True, 0)
+    assert lisa_mode.change(True, 0, r.room.chat)
     await click(r, "Ещё вариант", first)
     await click(r, "✓")
     assert llm._completion.await_count == 3 and len(results(r)) == 2
@@ -249,9 +249,11 @@ async def test_failed_variant_retry_and_restart(rig, monkeypatch):
     await start(r, [0, 2])
     assert len(results(r)) == 1
     retry = latest(r, "Повторить этот")
+    assert lisa_mode.change(True, 0, r.room.chat)
     await click(r, "Повторить этот", retry)
     await click(r, "Повторить этот", retry)
     assert len(results(r)) == 2 and llm._completion.await_count == 6
+    assert all(v.wartime is False for v in current(r).selection.variants)
     old = results(r)[0]
     r.start()
     mount(r)
@@ -321,9 +323,11 @@ async def test_interrupted_queue_only_resumes_on_demand(rig, monkeypatch):
     await click(r, "Вернуться")
     mock.assert_not_awaited()
     header = latest(r, "Продолжить незавершённые")
+    assert lisa_mode.change(True, 0, r.room.chat)
     await click(r, "Продолжить незавершённые", header)
     assert mock.await_count == 4
     assert [v.state for v in current(r).selection.variants] == ["ready"] * 3
+    assert all(v.wartime is False for v in current(r).selection.variants)
     assert len(r.rows()) == 1
 
 

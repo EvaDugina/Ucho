@@ -77,14 +77,12 @@ class Publisher(SelectionFlow, Review):
             entries.append(self.button(item, label, "open"))
         return entries
 
-    def targets(self, mid, *, invite=None, review=False, listing=False, channels=False):
+    def targets(self, mid, *, invite=None, review=False, listing=False):
         grant = profile(self.ui.bot, self.ui.owner)
         result = []
-        if self.chief and not review and (listing or invite or channels):
+        if self.chief and not review and (listing or invite):
             result.extend(c for c in self.runtime.channels.values()
                           if c.available and (invite is None or c.invite == invite))
-        if channels:
-            return result
         for r in self.runtime.rooms.values():
             if not r.available or (invite and r.invite != invite):
                 continue
@@ -110,8 +108,6 @@ class Publisher(SelectionFlow, Review):
         entries = []
         if self.targets(mid):
             entries.append(("Во все беседы" if self.chief else "Рассылка самостоятельно", self.begin, None, mid))
-        if self.targets(mid, channels=True):
-            entries.append(("Во все каналы", self.begin, None, mid, False, True))
         if not self.chief and self.targets(mid, review=True):
             entries.append(("Рассылка на согласование", self.begin, None, mid, True))
         entries.extend((destination(recipient(room)), self.begin, room.invite, mid) for room in rooms)
@@ -120,17 +116,28 @@ class Publisher(SelectionFlow, Review):
         await self.ui.listing("Куда отправить готовый ответ?" if mid else "Где опубликовать новую реплику?",
                               entries, footer=[("Отмена", self.ui.post, "Публикация отменена.")])
 
-    async def begin(self, invite, mid=None, review=False, channels=False):
+    async def begin(self, invite, mid=None, review=False, broadcast_mode=None):
         if not self.chief and self.runtime.paused():
             raise Unavailable("Идёт обслуживание. Открой /send после возвращения Лизы.")
-        rooms = self.targets(mid, invite=invite, review=review, channels=channels)
+        rooms = self.targets(mid, invite=invite, review=review)
+        if invite is None and mid is None:
+            modes = lisa_mode.modes(r.chat for r in rooms)
+            if broadcast_mode is None and len(set(modes.values())) > 1:
+                return await self.ui.post(
+                    "В беседах разные образы Лизы. Для каких бесед подготовить текст?",
+                    *[(f"{lisa_mode.label(enabled)} · {sum(m == enabled for m in modes.values())}",
+                       self.begin, None, None, review, enabled) for enabled in (False, True)],
+                    ("Отмена", self.ui.post, "Публикация отменена."))
+            if broadcast_mode is not None:
+                rooms = [r for r in rooms if modes[r.chat] == broadcast_mode]
         if not rooms:
             raise Unavailable("Беседа недоступна. Начни заново через /send.")
         event = self.original(mid) if mid is not None else None
         grant = profile(self.ui.bot, self.ui.owner)
         if not self.chief and not grant:
             raise Unavailable("Не удалось проверить права.")
-        item = self.book.create(rooms, everyone=invite is None, grant=grant, via_review=review)
+        item = self.book.create(rooms, everyone=invite is None, grant=grant, via_review=review,
+                                broadcast_mode=broadcast_mode)
         if event:
             item.source = event["event_id"]
             item.text = event["text"]
@@ -150,15 +157,15 @@ class Publisher(SelectionFlow, Review):
     async def modes(self, item):
         if not item.everyone and not item.source:
             return await self.counters(item)
-        await self.ui.post("Что Лиза сделает?\nРежим Лизы · " + lisa_mode.label(lisa_mode.current()), *[
+        await self.ui.post("Что Лиза сделает?\nРежим Лизы · " + lisa_mode.label(compose.generation_mode(item)), *[
             self.button(item, command.title, "mode", mode) for mode, command in COMMANDS.items()
             if mode != "war" or self.chief
         ], self.button(item, "Отмена", "cancel"))
 
     async def history_access(self, item, *, refresh):
         if item.everyone:
-            if item.is_channel:
-                return "Во все каналы · один текст без истории каналов."
+            if "broadcast_mode" in item.recipients[0]:
+                return f"Беседы · {lisa_mode.label(item.wartime)}. Один текст без истории групп."
             return "Во все беседы · один текст без истории групп."
         room = compose.group(self.runtime, item)
         # Восстановление членства не должно молча добавлять скрытые источники.
@@ -201,7 +208,7 @@ class Publisher(SelectionFlow, Review):
 
         title = COMMANDS[item.mode].title
         if item.selection:
-            title = f"Подборка · {sum(item.selection.counts.values())} · {lisa_mode.label(lisa_mode.current())}"
+            title = f"Подборка · {sum(item.selection.counts.values())} · {lisa_mode.label(item.active_mode())}"
         lines = [f"{title} · Контекст"]
         actions = []
         widths = []
@@ -281,7 +288,9 @@ class Publisher(SelectionFlow, Review):
     async def freeze(self, item):
         if item.frozen:
             return
-        rooms = (self.targets(item.source or None, review=item.via_review, channels=item.is_channel)
+        if item.everyone and item.is_channel:
+            raise Unavailable("Выбери один канал через /send.")
+        rooms = (self.targets(item.source or None, review=item.via_review)
                  if item.everyone else [compose.group(self.runtime, item)])
         grant = self.grant(item)
         if item.identity and not grant:
@@ -302,6 +311,10 @@ class Publisher(SelectionFlow, Review):
                 except Exception:
                     # При сбое проверки не обещаем доставку в эту беседу.
                     continue
+        if item.everyone and not item.source:
+            # Состав меняется до предпросмотра. Готовая реплика из ЛС подходит всем.
+            modes = lisa_mode.modes(t["chat"] for t in targets)
+            targets = [t for t in targets if modes[t["chat"]] == item.wartime]
         if not targets:
             if item.is_channel:
                 raise Unavailable("Нет доступных каналов. Проверь право Лизы «Публикация сообщений» и паузу в /admin.")
@@ -315,7 +328,7 @@ class Publisher(SelectionFlow, Review):
         if not war.get("material", {}).get("text"):
             raise Unavailable("Нет сохранённого материала для этой записи. Пришли его через /news.")
         async with ratelimit.public(uid=item.owner):
-            with lisa_mode.generation() as wartime:
+            with lisa_mode.generation(item.wartime) as wartime:
                 result = await war_voice.personal(war, previous=war.get("line") or item.text)
         if not self.book.current(item):
             raise Unavailable("Черновик недоступен.")
@@ -364,7 +377,7 @@ class Publisher(SelectionFlow, Review):
         if item.identity and item.refs:
             item.captured = True
         header = [f"Предпросмотр · {delivery.identity(item)} · версия {item.version}"]
-        header.append(lisa_mode.preview(item.wartime))
+        header.append(lisa_mode.preview(item.wartime, item.active_mode()))
         if details := war_voice.preview(item.war):
             header.append(details)
         if item.comment:
@@ -439,6 +452,7 @@ class Publisher(SelectionFlow, Review):
         # До показа текста хранится прежняя версия. Список получателей, отзывы
         # прав и параллельно готовящиеся варианты не заменяем копией.
         if item is not current:
+            current.pending_wartime = None
             if current.stage == PUBLISHING:
                 # После отказа новый предпросмотр охватывает только оставшиеся
                 # беседы. Старые отметки не сбрасываем до успешного показа.
@@ -660,6 +674,7 @@ class Publisher(SelectionFlow, Review):
             self.edits[mid] = (item.id, item.version, action.removeprefix("ask_"))
             return
         if action == "refresh":
+            item.pending_wartime = None
             item.captured = False
             item.audience = ""
             item.context.clear()
@@ -711,6 +726,8 @@ class Publisher(SelectionFlow, Review):
             if not self.chief and self.runtime.paused():
                 raise Unavailable("Идёт обслуживание. Продолжи работу после возвращения Лизы.")
             if action != "repeat_edit":
+                if item.text or action not in {"choose", "another"}:
+                    item.pending_wartime = None
                 item.edit = arg if action == "edit" else ""
             self.book.save(item)
             task = asyncio.create_task(compose.generate(

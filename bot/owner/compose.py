@@ -222,7 +222,8 @@ def recent(runtime, room, limit):
 def history(runtime, room, item, counts):
     if not item.flags["people"] and not item.flags["lisa"]:
         return [], 0
-    edition = group_edition()
+    with lisa_mode.generation(chat=room.chat):
+        edition = group_edition()
     surroundings = _surroundings(edition, item)
     modes = list(item.selection.counts) if item.selection else [item.mode]
     forms = {"free" if m == "war" else m for m in modes}
@@ -317,6 +318,16 @@ async def prepare(runtime, item, edition):
     item.context_ready = True
 
 
+def generation_mode(item):
+    if item.everyone and not item.frozen and "broadcast_mode" in item.recipients[0]:
+        return item.recipients[0]["broadcast_mode"]
+    active = item.active_mode()
+    if active is None:
+        raise Unavailable("У получателей разные образы. Для нового текста выбери один образ через /send. "
+                          "Готовый текст можно отправить без изменений.")
+    return active
+
+
 async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=None, show_target=None):
     # При согласовании работу видит проверяющий в своей личке.
     mode = "reaction" if item.mode in apples.DIALOGUE_MODES else item.mode
@@ -325,7 +336,12 @@ async def generate(runtime, book, item, *, choose=False, mask=None, reviewer=Non
     uid = reviewer or item.owner
     chat = None if item.everyone else item.recipients[0]["chat"]
     async with waiting_messages.while_writing(runtime.bot, uid, mode), ratelimit.public(uid=uid, chat=chat):
-        with lisa_mode.generation():
+        # До успешной правки у прежнего текста остаётся свой образ. После сбоя
+        # продолжаем начатую попытку, даже если владелец успел переключить чат.
+        if item.pending_wartime is None:
+            item.pending_wartime = generation_mode(item)
+            book.save(item)
+        with lisa_mode.generation(item.pending_wartime):
             return await _generate(runtime, book, item, choose=choose, mask=mask, reviewer=reviewer,
                                    show_target=show_target)
 
@@ -396,6 +412,7 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer, show_target)
                 item.text = item.mask = ""
                 item.entities = []
                 item.declined = True
+                item.pending_wartime = None
                 book.save(item)
                 return None, None
             row = rows[index]
@@ -413,6 +430,7 @@ async def _generate(runtime, book, item, *, choose, mask, reviewer, show_target)
         await write(runtime, edited, edition, rows, mask, require_access, reviewer)
         return quote_mid, edited
     first_news = await write(runtime, item, edition, rows, mask, require_access, reviewer)
+    item.pending_wartime = None
     book.save(item)
     if first_news:
         news_day.delivery(runtime.bot.id, item.war["material"], "sent")

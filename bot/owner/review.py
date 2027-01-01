@@ -244,7 +244,7 @@ class Review:
             f"📩 На согласовании · {delivery.identity(item)}",
             f"✍️ {grant.name} · ID {grant.uid}",
         ]
-        header.append(lisa_mode.preview(item.wartime))
+        header.append(lisa_mode.preview(item.wartime, item.active_mode()))
         if details := war_voice.preview(item.war):
             header.append(details)
         for target in item.recipients:

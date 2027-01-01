@@ -319,7 +319,7 @@ class Store:
                    thread=thread, kind=kind, mask=mask, invite=room.invite)
         # Для /send важен момент доставки. Серия за обслуживание хранит свой режим.
         if wartime is None:
-            wartime = lisa_mode.state()[0]
+            wartime = lisa_mode.state(room.chat)[0]
         if wartime:
             row["wartime"] = True
         if entities:

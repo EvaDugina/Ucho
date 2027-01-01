@@ -11,7 +11,7 @@ from test_delegates import buttons, dm, grant
 from test_groups import CHAT, OWNER, user
 from test_owner import click, mount, private, saved
 
-from bot import llm
+from bot import lisa_mode, llm
 from bot.owner.ledger import office
 from deploy.transfer import verify_groups
 
@@ -96,6 +96,35 @@ async def allow(r):
     await card(r)
     await click(r, "Включить историю")
     await click(r, "Я единственный")
+
+
+async def test_channel_mode_without_groups_survives_restart(bot):
+    await join(bot)
+    await join(bot, SECOND)
+    await private(bot, "/war")
+    menu = await click(bot, "Канал · Лента 1")
+    await click(bot, "Включить", menu, uid=42)
+    assert not lisa_mode.state(FIRST)[0]
+    await click(bot, "Включить", menu)
+    restart(bot)
+    assert lisa_mode.state(FIRST)[0] and not lisa_mode.state(SECOND)[0] and not lisa_mode.current()
+    assert not any(m.chat.id < 0 for m, _ in bot.sent)
+    targets = await private(bot, "/send")
+    assert not any("Во все" in b for b in buttons(targets))
+    await click(bot, "📢 Лента 1")
+    await click(bot, "Дневник")
+    preview = await click(bot, "Продолжить")
+    assert "собирательный дух матерей" in llm._completion.await_args.args[1][0]["content"]
+    await click(bot, "Отправить", preview)
+    assert rows(bot)[0]["wartime"]
+    await bot.active()
+    assert not lisa_mode.state(CHAT)[0]
+    await private(bot, "/war")
+    old = await click(bot, "Канал · Лента 1")
+    await join(bot, old="administrator", leave=True)
+    await join(bot)
+    await click(bot, "Выключить", old)
+    assert lisa_mode.state(FIRST)[0]
 
 
 async def test_silent_owner_no_jobs_or_greetings(bot):
@@ -230,14 +259,19 @@ async def test_separate_broadcast_pause_and_delegate(bot):
     await click(bot, "Во все беседы")
     await click(bot, "Отправить во все")
     assert [m.chat.id for m, _ in bot.sent if m.chat.id < 0 and m.text == "Только беседы"] == [CHAT]
-    await private(bot, "/send", saved(bot, "Только каналы"))
-    preview = await click(bot, "Во все каналы")
+    menu = await private(bot, "/send", saved(bot, "Только канал"))
+    assert "Во все каналы" not in buttons(menu)
+    preview = await click(bot, "📢 Лента 1")
     await join(bot, THIRD)
     await card(bot)
     await click(bot, "На паузе")
     await click(bot, "Возобновить")
-    await click(bot, "Отправить во все каналы", preview)
-    assert [m.chat.id for m, _ in bot.sent if m.chat.id < 0 and m.text == "Только каналы"] == [SECOND]
+    await click(bot, "Отправить", preview)
+    assert not any(m.chat.id < 0 and m.text == "Только канал" for m, _ in bot.sent)
+    await private(bot, "/send", saved(bot, "Только канал"))
+    await click(bot, "📢 Лента 2")
+    await click(bot, "Отправить")
+    assert [m.chat.id for m, _ in bot.sent if m.chat.id < 0 and m.text == "Только канал"] == [SECOND]
 
 
 async def test_revoked_post_right_and_reinvite_before_send(bot):

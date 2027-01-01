@@ -53,13 +53,16 @@ async def test_return_survives_two_restarts(rig, monkeypatch, kind, initial, mix
     if kind == "group":
         parent = await rig.active()
         await rig.agree()
+    chat = rig.room.chat if parent else None
     if initial:
-        await switch(rig, True)
+        await switch(rig, True, chat)
     await rig.service.toggle("maintenance", True)
     await submit(rig, "Первая", parent)
-    await switch(rig, not initial)
-    menu = (await private(rig, "/war")).text
-    assert lisa_mode.label(not initial) in menu and "останутся" not in menu
+    await switch(rig, not initial, chat)
+    menu = await private(rig, "/war")
+    if parent:
+        menu = await click(rig, "Беседа · Группа")
+    assert lisa_mode.label(not initial) in menu.text
     restart(rig)
     if mixed:
         await submit(rig, "Вторая", parent)
@@ -73,7 +76,7 @@ async def test_return_survives_two_restarts(rig, monkeypatch, kind, initial, mix
     assert calls == [(kind, not initial, words)]
     assert [m.chat.id for m, _ in rig.findings] == ([] if parent else [35])
     assert sum(m.text == "Вернулась" for m, _ in rig.sent) == 1
-    assert lisa_mode.current() is not initial
+    assert lisa_mode.state(chat)[0] is not initial
     if parent:
         rows = [row for row in rig.rows() if row["kind"] in {"away_direct", "return"}]
         assert [row["text"] for row in rows] == words + ["Вернулась"]
@@ -111,7 +114,7 @@ async def test_switch_does_not_restore_revoked_group_input(rig, monkeypatch):
     await rig.agree()
     await rig.service.toggle("maintenance", True)
     await submit(rig, "Изъять", parent)
-    await switch(rig, True)
+    await switch(rig, True, rig.room.chat)
     rig.store.revoke(rig.room, 2)
     await rig.agree()
     await submit(rig, "Оставить", parent)
@@ -170,7 +173,7 @@ async def test_switch_while_model_is_running(rig, monkeypatch):
 
     async def switch_in_flight(*args, **kwargs):
         assert not lisa_mode.current()
-        assert lisa_mode.change(True, 0)
+        assert lisa_mode.change(True, 0, rig.room.chat)
         assert not lisa_mode.current()
         return {"text": "Ответ", "mask": "plain"}
 
@@ -178,7 +181,7 @@ async def test_switch_while_model_is_running(rig, monkeypatch):
     monkeypatch.setattr(apples, "generate", generate)
     await rig.service.toggle("maintenance", False)
     await flush(rig)
-    assert lisa_mode.current()
+    assert lisa_mode.state(rig.room.chat)[0] and not lisa_mode.current()
     assert rig.rows()[-1]["text"] == "Ответ" and not rig.rows()[-1].get("wartime")
     generate.assert_awaited_once()
 
@@ -192,7 +195,7 @@ async def test_next_break_cannot_skip_the_previous_queue(rig, monkeypatch, kind)
     calls = record_voice(monkeypatch)
     await rig.service.toggle("maintenance", True)
     await submit(rig, "Первый", parent)
-    await switch(rig, True)
+    await switch(rig, True, rig.room.chat if parent else None)
     await rig.service.toggle("maintenance", False)
     await private(rig, "/admin")
     await click(rig, "⚙️ Система")

@@ -1,9 +1,9 @@
-"""Владелец выбирает общий образ. Тексты и доступ к новостям проверяются без сети."""
+"""Образ личных диалогов, отдельных бесед и рассылок проверяется без сети."""
 import json
 
 import pytest
 from test_admin_expansion import rig as admin_rig
-from test_groups import CHAT, OWNER
+from test_groups import CHAT, OWNER, at
 from test_mvp_telegram import attach
 from test_owner import click, mount, private, saved
 from test_war import TEXT
@@ -21,13 +21,63 @@ pytestmark = pytest.mark.asyncio
 MARK = "собирательный дух матерей"
 
 
-async def switch(r, enabled):
+@pytest.mark.parametrize("previous", [False, True])
+async def test_old_setting_initializes_chats_once(rig, previous):
+    path = lisa_mode._path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(dict(wartime=previous, version=14)), "utf-8")
+    await rig.active()
+    assert lisa_mode.state(CHAT) == (previous, 14)
+    await switch(rig, not previous)
+    mount(rig)
+    assert lisa_mode.state(OWNER)[0] == lisa_mode.state(35)[0] == (not previous)
+    assert all(v == previous for v in lisa_mode.modes([CHAT, -701, -100000011]).values())
+    await switch(rig, not previous, CHAT)
+    assert not lisa_mode.change(previous, 14, CHAT)
+    await switch(rig, previous)
+    assert lisa_mode.state(CHAT)[0] is not previous
+    assert lisa_mode.state(-701)[0] is previous
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+async def test_broadcast_selects_one_voice_or_keeps_existing_text(rig, enabled):
+    await rig.active()
+    await rig.join(chat=-701)
+    await rig.press(rig.sent[-1][0])
+    await switch(rig, True, -701)
+    await private(rig, "/send")
+    choice = await click(rig, "Во все беседы")
+    assert "разные образы" in choice.text
+    await click(rig, lisa_mode.label(enabled))
+    await click(rig, "Дневник")
+    preview = await click(rig, "Продолжить")
+    assert (MARK in llm._completion.await_args.args[1][0]["content"]) is enabled
+    assert "history" not in json.loads(llm._completion.await_args.args[1][1]["content"])
+    target, other = (-701, CHAT) if enabled else (CHAT, -701)
+    header = rig.sent[-2][0].text
+    assert f"Группа {target}" in header and f"Группа {other}" not in header
+    await switch(rig, not enabled, target)
+    await click(rig, "Отправить во все (1)", preview)
+    assert [m.chat.id for m, _ in rig.sent if m.chat.id < 0 and m.text == preview.text] == [target]
+    await switch(rig, enabled, target)
+    llm._completion.reset_mock()
+    await private(rig, "/send", saved(rig, "Перенос"))
+    ready = await click(rig, "Во все беседы")
+    assert "разные образы" in rig.sent[-2][0].text
+    await click(rig, "Отправить во все (2)", ready)
+    assert {m.chat.id for m, _ in rig.sent if m.chat.id < 0 and m.text == "Перенос"} == {CHAT, -701}
+    llm._completion.assert_not_awaited()
+
+
+async def switch(r, enabled, chat=None):
     await private(r, "/war")
+    if chat is not None:
+        await click(r, f"Беседа · Группа {chat} ·")
     await click(r, "Включить" if enabled else "Выключить")
-    assert lisa_mode.current() is enabled
+    assert lisa_mode.state(chat)[0] is enabled
 
 
-async def test_owner_only_versioned_switch_and_one_voice(rig):
+async def test_owner_only_versioned_switch_and_private_voice(rig):
     menu = await private(rig, "/war")
     await click(rig, "Включить", menu, uid=42)
     assert not lisa_mode.current()
@@ -47,6 +97,7 @@ async def test_owner_only_versioned_switch_and_one_voice(rig):
         if mode == "free":
             assert "Супу на одну тарелку." in prompt
     assert MARK in voice.group_edition().prompts["core/lisa.md"]
+    assert not lisa_mode.state(CHAT)[0]
     await switch(rig, False)
     assert MARK not in apples.active_edition().prompts["core/lisa.md"]
 
@@ -58,14 +109,15 @@ async def test_live_group_reply_after_switch_uses_current_voice(rig):
     await rig.press(rig.sent[-1][0])
     second = rig.sent[-1][0]
     rig.store.grant(rig.runtime.rooms[-701], 2)
-    await switch(rig, True)
+    await switch(rig, True, CHAT)
     replies = {}
     for chat, parent, fruit in [(CHAT, welcome, "яблоки"), (-701, second, "сливы")]:
         await rig.text(f"У меня поспели {fruit}", parent=parent, chat=chat)
         replies[chat] = rig.sent[-1][0]
         assert replies[chat].text == "Ответ Лизы"
-        assert MARK in llm._completion.await_args.args[1][0]["content"]
-    await switch(rig, False)
+        assert (MARK in llm._completion.await_args.args[1][0]["content"]) == (chat == CHAT)
+    await switch(rig, False, CHAT)
+    await switch(rig, True)
     for chat, fruit, other in [(CHAT, "яблоки", "сливы"), (-701, "сливы", "яблоки")]:
         await rig.text("Собрали урожай", parent=replies[chat], chat=chat)
         system, data = llm._completion.await_args.args[1]
@@ -80,13 +132,13 @@ async def test_group_switch_in_queue_and_during_choice(rig, monkeypatch):
     complete = llm._completion.side_effect
 
     async def queued(*args):
-        assert lisa_mode.change(True, 0)
+        assert lisa_mode.change(True, 0, CHAT)
         return await generate(*args)
 
     async def in_flight(task, messages, temperature):
         assert MARK in messages[0]["content"]
         if task == "lisa_choose":
-            assert lisa_mode.change(False, 1)
+            assert lisa_mode.change(False, 1, CHAT)
         return await complete(task, messages, temperature)
 
     monkeypatch.setattr(rig.runtime, "generate", queued)
@@ -95,6 +147,46 @@ async def test_group_switch_in_queue_and_during_choice(rig, monkeypatch):
     assert not lisa_mode.current()
     assert rig.rows()[-1]["text"] == "Ответ Лизы" and rig.rows()[-1]["wartime"]
     assert "Вопрос из очереди" in llm._completion.await_args.args[1][1]["content"]
+
+
+async def test_group_sunday_uses_its_own_mode(rig):
+    await rig.active()
+    await rig.agree()
+    await switch(rig, True, CHAT)
+    rig.now = at("2026-04-12 07:00")
+    await rig.tick()
+    assert rig.rows()[-1]["kind"] == "sunday" and rig.rows()[-1]["wartime"]
+    assert MARK in llm._completion.await_args.args[1][0]["content"]
+    assert not lisa_mode.current()
+
+
+async def test_failed_edit_recovers_its_own_voice(rig):
+    await rig.active()
+    await private(rig, "/send", saved(rig))
+    await click(rig, "Группа")
+    await switch(rig, True, CHAT)
+    # Вернуться к предпросмотру после закрытия меню образов.
+    await private(rig, "/admin")
+    await click(rig, "Требуют")
+    await click(rig, "Вернуться")
+    prompt = await click(rig, "Сказать, что изменить")
+    llm._completion.side_effect = [
+        Completion('{"mask":"artist"}', "stub"),
+        Completion("{}", "stub"), Completion("{}", "stub"),
+        Completion('{"mask":"plain"}', "stub"),
+        Completion('{"text":"Снег","mood":"тихо"}', "stub"),
+    ]
+    await private(rig, "Замени дождь на снег", prompt)
+    await switch(rig, False, CHAT)
+    rig.start()
+    mount(rig)
+    await private(rig, "/admin")
+    await click(rig, "Требуют")
+    await click(rig, "Вернуться")
+    edited = await click(rig, "Повторить правку")
+    assert edited.text == "Снег"
+    assert "Образ записи · Военное положение" in rig.sent[-2][0].text
+    assert "Текущий режим · Обычный" in rig.sent[-2][0].text
 
 
 async def test_live_private_conversation_continues_after_switch(rig, monkeypatch):
@@ -189,17 +281,17 @@ async def test_send_reuses_material_but_changes_voice_on_edit_and_new_variant(ri
     await private(rig, "/send")
     await click(rig, "Группа")
     menu = await click(rig, "Дневник")
-    await switch(rig, True)
+    await switch(rig, True, CHAT)
     draft = await click(rig, "Продолжить", menu)
     original = llm._completion.await_args.args[1]
     assert MARK in original[0]["content"]
-    await switch(rig, False)
+    await switch(rig, False, CHAT)
     prompt = await click(rig, "Сказать, что изменить", draft)
     edit = await private(rig, "Чуть короче", prompt)
     system, data = llm._completion.await_args.args[1]
     assert MARK not in system["content"] and "Военное положение" not in data["content"]
     assert json.loads(data["content"])["draft"] == draft.text
-    await switch(rig, True)
+    await switch(rig, True, CHAT)
     await click(rig, "Ещё вариант", edit)
     await click(rig, "✓")
     assert llm._completion.await_args.args[1] == original
@@ -207,7 +299,7 @@ async def test_send_reuses_material_but_changes_voice_on_edit_and_new_variant(ri
 
 async def test_new_publication_keeps_voice_across_change_and_delivers_without_new_confirmation(rig):
     await rig.active()
-    await switch(rig, True)
+    await switch(rig, True, CHAT)
     await private(rig, "/send")
     await click(rig, "Группа")
     await click(rig, "Дневник")
@@ -215,7 +307,7 @@ async def test_new_publication_keeps_voice_across_change_and_delivers_without_ne
     payload = llm._completion.await_args.args[1]
     assert MARK in payload[0]["content"]
     assert "Военное положение" in json.loads(payload[1]["content"])["circumstances"]
-    await switch(rig, False)
+    await switch(rig, False, CHAT)
     await click(rig, "Отправить", preview)
     row = rig.rows()[-1]
     assert row["text"] == preview.text
@@ -226,7 +318,6 @@ async def test_ready_entry_has_both_modes_and_unchanged_text(rig):
     await rig.active()
     await switch(rig, True)
     original = saved(rig, "Супу на одну тарелку.")
-    await switch(rig, False)
     await private(rig, "/send", original)
     preview = await click(rig, "Группа")
     header = rig.sent[-2][0].text

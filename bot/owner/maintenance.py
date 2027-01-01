@@ -253,14 +253,14 @@ class Maintenance:
                 "UPDATE queue SET state=? WHERE key=? AND state=?", (new, key, origin)
             ).rowcount
 
-    def return_mode(self, key):
+    def return_mode(self, key, chat=None):
         # При аварийном перезапуске preparing снова попадает в очередь.
         # json_insert сохраняет выбор начатого ответа, в том числе False.
         with self.book.db() as db:
             row = db.execute(
                 """UPDATE queue SET data=json_insert(data,'$.wartime',json(?))
                    WHERE key=? AND state='preparing' RETURNING json_extract(data,'$.wartime')""",
-                (json.dumps(lisa_mode.state()[0]), key),
+                (json.dumps(lisa_mode.state(chat)[0]), key),
             ).fetchone()
         return bool(row[0]) if row else None
 
@@ -434,7 +434,7 @@ class Maintenance:
             )
 
         async with ratelimit.public(chat=chat):
-            wartime = self.return_mode(key)
+            wartime = self.return_mode(key, chat)
             if wartime is None:
                 return
             with track(self.bot, "Возвращение в беседу"), lisa_mode.generation(wartime):

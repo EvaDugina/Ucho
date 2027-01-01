@@ -87,7 +87,7 @@ def group_edition():
 async def generate(store, room, job, now, valid, *, virtual=False):
     if not valid():
         return None
-    with lisa_mode.generation(job.get("wartime")) as wartime:
+    with lisa_mode.generation(job.get("wartime"), chat=room.chat) as wartime:
         if "wartime" not in job:
             job["wartime"] = wartime
             store.save(room)

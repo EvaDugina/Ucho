@@ -74,7 +74,10 @@ class Queue:
             self.check()
             rows = await compose.snapshot(runtime, copy)
             self.check()
-            with track(runtime.bot, "/send · " + COMMANDS[job.mode].title, self.publisher.chief), lisa_mode.generation():
+            if job.wartime is None:
+                job.wartime = compose.generation_mode(copy)
+                self.publisher.book.save(self.item)
+            with track(runtime.bot, "/send · " + COMMANDS[job.mode].title, self.publisher.chief), lisa_mode.generation(job.wartime):
                 edition = compose.group_edition()
                 compose.pin_edition(copy, edition)
                 await compose.write(runtime, copy, edition, rows, job.requested_mask or None, self.check)
@@ -103,7 +106,8 @@ class Queue:
 
     async def process(self):
         item, batch, publisher = self.item, self.selection, self.publisher
-        edition = compose.group_edition()
+        with lisa_mode.generation(compose.generation_mode(item)):
+            edition = compose.group_edition()
         self.check()
         compose.pin_edition(item, edition)
         if not item.context_ready:

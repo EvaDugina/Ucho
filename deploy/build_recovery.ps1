@@ -13,7 +13,7 @@ foreach ($sha in $old,$base) {
 }
 git archive --format=tar $tree -- deploy/Reserve.Dockerfile bot/main.py bot/owner/dashboard.py bot/owner/service.py `
     bot/groups/channels.py bot/groups/channel_history.py bot/groups/runtime.py bot/groups/store.py `
-    bot/owner/admin.py bot/owner/channel_panel.py `
+    bot/owner/admin.py bot/owner/channel_panel.py bot/owner/modes.py `
     bot/lisa_mode.py bot/apple_telegram.py bot/formatting.py bot/groups/voice.py bot/groups/delivery.py bot/owner/maintenance.py bot/owner/waiting.py `
     bot/services/private_reply.py bot/services/returns.py bot/services/dialogue_memory.py bot/services/waiting_messages.py `
     tests/test_lisa_mode.py tests/test_maintenance_modes.py tests/test_waiting.py tests/test_send_formatting.py `

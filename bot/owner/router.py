@@ -8,7 +8,7 @@ from aiogram import F, Router
 from aiogram.filters import Command
 from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
 
-from .. import config, lisa_lines, lisa_mode, request_runtime, userctx, vault
+from .. import config, lisa_lines, request_runtime, userctx, vault
 from ..callbacks import acknowledge, remove_buttons, remove_stale
 from ..errors import LLMError, LLMFormatError, VaultError
 from ..groups import channel_history, channels
@@ -20,6 +20,7 @@ from .access import profile
 from .admin import Admin
 from .compose import Unavailable
 from .flow import Publisher
+from .modes import Modes
 from .team import person
 from .ui import Panels
 from .war import input_path, pending_input
@@ -146,6 +147,8 @@ def make_router(bot, runtime):
         if actor := actor_for(uid):
             await waiting.review(actor)
 
+    modes = Modes(admin)
+
     @router.my_chat_member(F.chat.type == "channel")
     async def channel_membership(event: ChatMemberUpdated, event_update: Update):
         if runtime and event.new_chat_member.user.id == bot.id:
@@ -153,22 +156,11 @@ def make_router(bot, runtime):
             if channel and not runtime.replaying:
                 await run(admin, admin.channels.notify, channel)
 
-    async def mode_menu(version=None, enabled=None):
-        if version is not None and not lisa_mode.change(enabled, version):
-            await ui.post("Режим уже изменился. Показываю текущую настройку.")
-        active, version = lisa_mode.state()
-        label = "Выключить военное положение" if active else "Включить военное положение"
-        await ui.post("Режим Лизы · " + lisa_mode.label(active) +
-                      "\nОдин режим для личных диалогов, групп и рассылок."
-                      "\nЛиза начинает каждый новый ответ, вариант и правку в текущем режиме."
-                      "\nНачатые и готовые тексты сохраняются.\nНовости — /news.",
-                      (label, mode_menu, version, not active))
-
     @router.message(F.chat.type == "private", F.content_type == "text", Command("war"))
     async def war_command(message: Message):
         if authorized(message) is not admin or store.is_service(ui.owner, message.message_id):
             return
-        await run(admin, mode_menu)
+        await run(admin, modes.menu)
         store.remember_service(ui.owner, message.message_id)
 
     @router.message(F.chat.type == "private", F.content_type == "text", Command("news"))

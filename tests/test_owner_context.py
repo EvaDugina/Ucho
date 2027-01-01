@@ -283,10 +283,10 @@ async def test_link_across_modes_still_requires_consent(rig):
     welcome = await rig.active()
     hidden = await rig.text("Без согласия")
     await rig.agree()
-    assert lisa_mode.change(True, 0)
+    assert lisa_mode.change(True, 0, CHAT)
     other = await rig.text("Другой режим")
     assert rig.rows()[-1]["wartime"] is True
-    assert lisa_mode.change(False, 1)
+    assert lisa_mode.change(False, 1, CHAT)
     await menu(rig, "Задать вопрос")
     await click(rig, "Продолжить")
     await click(rig, "Ответить по ссылке")
@@ -403,11 +403,11 @@ async def test_selection_keeps_empty_context_and_uses_current_mode_for_each_vari
     await click(rig, "Продолжить")
     for label in preferences.SWITCHES.values():
         await click(rig, label)
-    assert lisa_mode.change(True, 0)
+    assert lisa_mode.change(True, 0, CHAT)
     await click(rig, "Продолжить")
     assert "собирательный дух матерей" in llm._completion.await_args.args[1][0]["content"]
     entry = next(m for m, _ in rig.sent if "Ещё вариант" in buttons(m))
-    assert lisa_mode.change(False, 1)
+    assert lisa_mode.change(False, 1, CHAT)
     await click(rig, "Ещё вариант", entry)
     await click(rig, "✓")
     assert len(inputs()) == 5

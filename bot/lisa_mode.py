@@ -1,4 +1,4 @@
-"""Один выбор владельца на бота. Снимок образа живёт только в задаче генерации."""
+"""Общий образ в личке и отдельные образы бесед и каналов одного бота."""
 from __future__ import annotations
 
 import json
@@ -19,22 +19,52 @@ def _path():
     return path
 
 
-def state():
+def _read():
     try:
         value = json.loads(_path().read_text("utf-8"))
     except FileNotFoundError:
-        return False, 0
+        value = {"wartime": False, "version": 0}
     if (not isinstance(value, dict) or type(value.get("wartime")) is not bool
-            or type(value.get("version")) is not int):
+            or type(value.get("version")) is not int
+            or type(value.get("initial", False)) is not bool
+            or not isinstance(value.get("chats", {}), dict)
+            or any(type(v) is not bool for v in value.get("chats", {}).values())):
         raise ValueError("Повреждена настройка режима Лизы")
-    return value["wartime"], value["version"]
+    # При первой записи отделяем прежний общий образ от дальнейших изменений ЛС.
+    value.setdefault("initial", value["wartime"])
+    value.setdefault("chats", {})
+    return value
 
 
-def change(enabled, version):
+def _mode(value, chat):
+    if chat is None or chat > 0:
+        return value["wartime"]
+    return value["chats"].get(str(chat), value["initial"])
+
+
+def state(chat=None):
+    value = _read()
+    return _mode(value, chat), value["version"]
+
+
+def modes(chats):
+    value = _read()
+    return {chat: _mode(value, chat) for chat in chats}
+
+
+def change(enabled, version, chat=None):
     # Проверка и замена синхронны. Старая кнопка не отменяет более поздний выбор.
-    if version != state()[1]:
+    value = _read()
+    if version != value["version"]:
         return False
-    atomic_write_json(_path(), {"wartime": enabled, "version": version + 1})
+    if chat is None:
+        value["wartime"] = enabled
+    elif chat < 0:
+        value["chats"][str(chat)] = enabled
+    else:
+        raise ValueError("Для личных диалогов действует общий режим")
+    value["version"] += 1
+    atomic_write_json(_path(), value)
     return True
 
 
@@ -52,19 +82,20 @@ def using(enabled):
         _snapshot.reset(token)
 
 
-def generation(saved=None):
+def generation(saved=None, *, chat=None):
     # Новая задача может унаследовать ContextVar от родителя ещё в очереди.
     # Сохранённый режим нужен только для продолжения уже начатого ответа.
-    return using(state()[0] if saved is None else saved)
+    return using(state(chat)[0] if saved is None else saved)
 
 
 def label(enabled):
     return "Военное положение" if enabled else "Обычный"
 
 
-def preview(enabled):
-    active = state()[0]
+def preview(enabled, active):
     result = "Образ записи · " + label(enabled)
-    if active != enabled:
+    if active is None:
+        result += "\nУ получателей разные образы. Все получат один и тот же текст."
+    elif active != enabled:
         result += "\nТекущий режим · " + label(active)
     return result

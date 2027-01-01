@@ -15,7 +15,7 @@ from ..services import dialogue_memory, dialogue_pause, news_day, news_format, w
 from ..services import war_news as news
 from ..services import war_voice as voice
 from ..validation import safe_user_text
-from .compose import Unavailable
+from .compose import Unavailable, generation_mode
 from .ledger import office, safe, track
 from .news_pages import NewsPages, page
 
@@ -490,8 +490,9 @@ class WarMenu:
                 return await self.page(key, names, rows, 0)
             book = self.publisher.book if self.publisher else None
             async with ratelimit.public(uid=self.ui.owner):
-                with lisa_mode.generation() as wartime:
-                    self.check(key)
+                self.check(key)
+                selected = generation_mode(book.items[self.target[0]]) if self.target else None
+                with lisa_mode.generation(selected) as wartime:
                     row, mask = await news_day.reserve(bot_id, rows, book)
             try:
                 war = dict(kind="auto", feeds=names, material=row, first_mask=mask,

@@ -17,7 +17,7 @@ COPY bot/services/private_reply.py bot/services/returns.py bot/services/dialogue
 COPY bot/owner/dashboard.py bot/owner/service.py bot/owner/flow.py bot/owner/router.py bot/owner/compose.py bot/owner/war.py bot/owner/news_pages.py bot/owner/
 # Обработчик /news в /send использует общее меню и формат черновика публикации.
 COPY bot/owner/selection.py bot/owner/selection_jobs.py bot/owner/publications.py bot/owner/preferences.py bot/owner/review.py bot/owner/delivery.py bot/owner/
-COPY bot/owner/message_links.py bot/owner/
+COPY bot/owner/message_links.py bot/owner/modes.py bot/owner/
 COPY bot/groups/channel_history.py bot/groups/
 COPY bot/owner/admin.py bot/owner/channel_panel.py bot/owner/
 COPY bot/repositories/request_state.py bot/repositories/

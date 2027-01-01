@@ -79,7 +79,7 @@ class SelectionFlow:
         if self.chief and not total:
             actions.append(self.button(item, COMMANDS["war"].title, "mode", "war"))
         actions.append(self.button(item, "Отмена", "cancel"))
-        text = (f"{destination(item.recipients[0])}\nРежим Лизы · {lisa_mode.label(lisa_mode.current())}\n"
+        text = (f"{destination(item.recipients[0])}\nРежим Лизы · {lisa_mode.label(item.active_mode())}\n"
                 f"Выбрано {total} из {MAX_VARIANTS}\n"
                 "Собери подборку кнопками − и +." + ("" if total else " Для одной реплики нажми на название."))
         item.context_mid = await self.ui.post(text, *actions, widths=(3, 3, 3, 3, 1),
@@ -146,7 +146,8 @@ class SelectionFlow:
         await compose.snapshot(self.runtime, item)
         if not self.book.current(item) or not self.has(item, "generate"):
             raise Unavailable("Подборка недоступна.")
-        compose.pin_edition(item, compose.group_edition())
+        with lisa_mode.generation(compose.generation_mode(item)):
+            compose.pin_edition(item, compose.group_edition())
         for mode, count in batch.counts.items():
             target = "none" if mode in {"free", "thought"} or (plain_poem and mode == "poem") else audience
             if target not in COMMANDS[mode].audiences:
@@ -179,7 +180,7 @@ class SelectionFlow:
         selection_jobs.check(self, item, batch.key)
         jobs = batch.variants
         ready = sum(j.state == "ready" for j in jobs)
-        lines = [f"Подборка · {destination(item.recipients[0])}", "Текущий режим · " + lisa_mode.label(lisa_mode.current()),
+        lines = [f"Подборка · {destination(item.recipients[0])}", "Текущий режим · " + lisa_mode.label(item.active_mode()),
                  f"Готово {ready} из {len(jobs)}"]
         buttons = []
         if self.has(item, "edit"):
