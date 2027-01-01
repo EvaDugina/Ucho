@@ -78,6 +78,8 @@ class Dashboard:
         return await self.ui.post(text, *actions, formatted=True, widths=widths, replace=replace)
 
     async def home(self):
+        if self.channels:
+            await self.channels.cancel_pick()
         if self.team:
             await self.ui.close("team")
             self.team.screen = self.team.request = None
@@ -96,6 +98,7 @@ class Dashboard:
         trouble += len(self.service.uncertain()) + sum(
             bool(g.uid) for g in self.team.directory.pending().values())
         if self.runtime:
+            trouble += sum(c.stage == "pending" for c in self.runtime.channels.values())
             trouble += len(self.publisher.pending()) + sum(
                 (r.stage in {"pending", "uncertain"}) + len(r.unconfirmed) for r in self.rooms()
             )
@@ -114,6 +117,8 @@ class Dashboard:
         if self.runtime:
             actions += [
                 ("Беседы 💬", self.list_rooms),
+                ("Каналы 📢", self.channels.menu),
+                ("Подключить канал", self.channels.pick),
                 ("Режимы присутствия 🎛", self.list_rooms, True),
                 (f"Требуют решения · {trouble}", self.queue),
             ]

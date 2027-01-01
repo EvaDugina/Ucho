@@ -10,7 +10,7 @@ from .. import formatting, lisa_mode, ratelimit, session_log, telegram_ids
 from ..services import apples, news_format, war_voice
 from . import compose, delivery, draft_state, health, message_links, preferences
 from .access import profile
-from .compose import AUDIENCES, COMMANDS, Unavailable
+from .compose import COMMANDS, Unavailable
 from .ledger import safe, track
 from .preferences import PERIODS, SURROUNDINGS, SWITCHES
 from .publications import (
@@ -22,6 +22,7 @@ from .publications import (
     eligible,
     publishable,
     recipient,
+    target_room,
 )
 from .review import Review
 from .selection import SelectionFlow, apply_custom
@@ -70,13 +71,20 @@ class Publisher(SelectionFlow, Review):
             if item.stage == REVIEW:
                 title = "📩 На согласовании"
             where = f"{len(item.recipients)} бесед" if item.everyone else destination(item.recipients[0])
+            if item.everyone and item.is_channel:
+                where = f"Каналов · {len(item.recipients)}"
             label = f"{title} · {delivery.identity(item)} · {where}"
             entries.append(self.button(item, label, "open"))
         return entries
 
-    def targets(self, mid, *, invite=None, review=False, listing=False):
+    def targets(self, mid, *, invite=None, review=False, listing=False, channels=False):
         grant = profile(self.ui.bot, self.ui.owner)
         result = []
+        if self.chief and not review and (listing or invite or channels):
+            result.extend(c for c in self.runtime.channels.values()
+                          if c.available and (invite is None or c.invite == invite))
+        if channels:
+            return result
         for r in self.runtime.rooms.values():
             if not r.available or (invite and r.invite != invite):
                 continue
@@ -102,6 +110,8 @@ class Publisher(SelectionFlow, Review):
         entries = []
         if self.targets(mid):
             entries.append(("Во все беседы" if self.chief else "Рассылка самостоятельно", self.begin, None, mid))
+        if self.targets(mid, channels=True):
+            entries.append(("Во все каналы", self.begin, None, mid, False, True))
         if not self.chief and self.targets(mid, review=True):
             entries.append(("Рассылка на согласование", self.begin, None, mid, True))
         entries.extend((destination(recipient(room)), self.begin, room.invite, mid) for room in rooms)
@@ -110,10 +120,10 @@ class Publisher(SelectionFlow, Review):
         await self.ui.listing("Куда отправить готовый ответ?" if mid else "Где опубликовать новую реплику?",
                               entries, footer=[("Отмена", self.ui.post, "Публикация отменена.")])
 
-    async def begin(self, invite, mid=None, review=False):
+    async def begin(self, invite, mid=None, review=False, channels=False):
         if not self.chief and self.runtime.paused():
             raise Unavailable("Идёт обслуживание. Открой /send после возвращения Лизы.")
-        rooms = self.targets(mid, invite=invite, review=review)
+        rooms = self.targets(mid, invite=invite, review=review, channels=channels)
         if not rooms:
             raise Unavailable("Беседа недоступна. Начни заново через /send.")
         event = self.original(mid) if mid is not None else None
@@ -147,6 +157,8 @@ class Publisher(SelectionFlow, Review):
 
     async def history_access(self, item, *, refresh):
         if item.everyone:
+            if item.is_channel:
+                return "Во все каналы · один текст без истории каналов."
             return "Во все беседы · один текст без истории групп."
         room = compose.group(self.runtime, item)
         # Восстановление членства не должно молча добавлять скрытые источники.
@@ -163,7 +175,7 @@ class Publisher(SelectionFlow, Review):
     async def context_menu(self, item, *, update=False, confirm=False):
         mode = "selection" if item.selection and len(item.selection.counts) > 1 else item.mode
         if not item.flags:
-            item.flags = preferences.load(self.ui.bot.id, mode)
+            item.flags = preferences.load(self.ui.bot.id, mode, channel=item.is_channel)
             item.period = "day"
         elif not SURROUNDINGS.keys() <= item.flags.keys():
             item.flags = {**preferences.defaults(mode), **item.flags}
@@ -205,12 +217,17 @@ class Publisher(SelectionFlow, Review):
                 lines.append("За этот период нет доступных реплик. Можно сменить период или продолжить без истории.")
             else:
                 people = sum(bool(r["uid"]) for r in rows)
-                lines.append(f"Реплик в запросе · {len(rows)} из {total}. Участники · {people}, Лиза · {len(rows) - people}.")
+                source = "Автор" if item.is_channel else "Участники"
+                lines.append(f"Реплик в запросе · {len(rows)} из {total}. {source} · {people}, Лиза · {len(rows) - people}.")
+            if item.is_channel and not room.grants:
+                lines.append("Чтобы учитывать свои посты, включи историю в /admin → Каналы.")
             for period, label in PERIODS.items():
                 actions.append(self.button(item, f"{label} ({counts[period]})" + ("  ●" if period == item.period else "  ○"),
                                            "period", period))
             widths.extend((1, 2, 1, 1, 1))
         for key, label in (SWITCHES if item.history_allowed else SURROUNDINGS).items():
+            if item.is_channel and key == "people":
+                label = "Публикации канала"
             actions.append(self.button(item, label + ("  ✅" if item.flags[key] else "  ⬜"), "toggle", key))
         widths.extend((1, 2))
         if not item.everyone and not item.history_allowed:
@@ -232,14 +249,14 @@ class Publisher(SelectionFlow, Review):
             await self.perform(item, "audience", options[0])
             return
         await self.ui.post("Кому адресовать реплику?",
-                           *[self.button(item, AUDIENCES[name], "audience", name) for name in options],
+                           *[self.button(item, compose.audience_label(item, name), "audience", name) for name in options],
                            *links,
                            self.button(item, "Изменить контекст", "refresh"),
                            self.button(item, "Отмена", "cancel"))
 
     def link_buttons(self, item):
         modes = item.selection.counts if item.selection else {item.mode}
-        if (item.everyone or item.source or not item.history_allowed
+        if (item.is_channel or item.everyone or item.source or not item.history_allowed
                 or not any("one" in COMMANDS[m].audiences for m in modes)):
             return []
         buttons = [self.button(item, "Ответить по ссылке", "ask_link", False)]
@@ -264,14 +281,16 @@ class Publisher(SelectionFlow, Review):
     async def freeze(self, item):
         if item.frozen:
             return
-        rooms = self.targets(item.source or None, review=item.via_review) if item.everyone else [compose.group(self.runtime, item)]
+        rooms = (self.targets(item.source or None, review=item.via_review, channels=item.is_channel)
+                 if item.everyone else [compose.group(self.runtime, item)])
         grant = self.grant(item)
         if item.identity and not grant:
             raise Unavailable("Назначение изменилось. Начни заново через /send.")
         targets = []
         for room in rooms:
             async with self.runtime.locks[room.chat]:
-                if (not room.available or self.runtime.rooms.get(room.chat) is not room
+                registry = self.runtime.channels if item.is_channel else self.runtime.rooms
+                if (not room.available or registry.get(room.chat) is not room
                         or not self.runtime.store.permits(room)):
                     continue
                 try:
@@ -284,6 +303,8 @@ class Publisher(SelectionFlow, Review):
                     # При сбое проверки не обещаем доставку в эту беседу.
                     continue
         if not targets:
+            if item.is_channel:
+                raise Unavailable("Нет доступных каналов. Проверь право Лизы «Публикация сообщений» и паузу в /admin.")
             raise Unavailable("Нет бесед с подтверждённым правом отправки. Проверь доступ в /admin.")
         item.recipients = targets
         item.frozen = True
@@ -335,7 +356,7 @@ class Publisher(SelectionFlow, Review):
             retry = "choose" if item.audience == "one" and not item.parent else "another"
             actions = [self.button(item, "Попробовать ещё раз", retry)]
             if item.audience == "one":
-                actions.extend(self.button(item, AUDIENCES[name], "audience", name)
+                actions.extend(self.button(item, compose.audience_label(item, name), "audience", name)
                                for name in COMMANDS[item.mode].audiences if name != "one")
             await self.ui.post("Лиза не нашла подходящей реплики." if item.declined
                                else "Черновик ещё не готов.", *actions, self.button(item, "Отмена", "cancel"))
@@ -350,7 +371,7 @@ class Publisher(SelectionFlow, Review):
             header.append("↩️ Замечания владельца · " + item.comment)
         active = 0
         for target in item.recipients:
-            room = self.runtime.rooms.get(target["chat"])
+            room = target_room(self.runtime, target)
             allowed = self.permitted(item, item.permission, target)
             if not item.everyone:
                 allowed |= self.permitted(item, "submit", target)
@@ -373,11 +394,13 @@ class Publisher(SelectionFlow, Review):
         if item.parent:
             header.insert(0, compose.reply_preview(item, rows) + "\n")
         elif not item.source:
-            header.append(AUDIENCES[item.audience])
+            header.append(compose.audience_label(item, item.audience))
         if item.mask:
             name = compose.group_edition().moods.get(item.mask)
             header.append("Настроение · " + (name[0] if name else item.mask))
         label = f"Отправить во все ({active})" if item.everyone else "Отправить · " + destination(item.recipients[0])
+        if item.everyone and item.is_channel:
+            label = f"Отправить во все каналы ({active})"
         label += f" · №{item.id[:6]} v{item.version}"
         actions = []
         if not item.via_review and self.has(item, item.permission):

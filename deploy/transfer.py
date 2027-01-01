@@ -174,6 +174,15 @@ def verify_groups(vault, keys):
                 require(pending["tag"] in grants)
                 Fernet((folder / (pending["tag"] + ".key")).read_bytes()).decrypt(pending["data"].encode())
         for file in bot.rglob("*.bin"):
+            if file.name == "channel.bin":
+                chat = file.parent.name
+                require(re.fullmatch(r"-[0-9]+", chat))
+                key = (ring / chat / "channel.key").read_bytes()
+                data = json.loads(Fernet(key).decrypt(file.read_bytes()))
+                require(str(data["chat"]) == chat)
+                for tag in data.get("grants", {}).values():
+                    require(re.fullmatch(r"[\w-]+", tag, re.ASCII) and (ring / chat / (tag + ".key")).is_file())
+                continue
             if file.parent.name == "_publications":
                 require(re.fullmatch(r"[\w-]{16}", file.stem, re.ASCII))
                 matches = list((ring / "_publications").glob("*/" + file.stem + ".key"))
@@ -190,7 +199,8 @@ def verify_groups(vault, keys):
                 continue
             chat = file.relative_to(bot).parts[0]
             tag = file.stem.removeprefix("contact-") if file.name.startswith("contact-") else file.stem.split(".")[1]
-            require(re.fullmatch(r"[\w-]+", tag, re.ASCII) and (bot / chat / "state.bin").is_file())
+            require(re.fullmatch(r"[\w-]+", tag, re.ASCII) and any(
+                (bot / chat / state).is_file() for state in ("state.bin", "channel.bin")))
             json.loads(Fernet((ring / chat / (tag + ".key")).read_bytes()).decrypt(file.read_bytes()))
 
 

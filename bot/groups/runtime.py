@@ -12,7 +12,7 @@ from .. import config, ratelimit
 from ..callbacks import remove_buttons
 from ..errors import LLMError
 from ..owner.ledger import safe, track
-from . import consent, delivery, voice
+from . import channels, consent, delivery, voice
 from .state import Room
 from .store import Store
 
@@ -36,12 +36,15 @@ class Runtime:
         self.store = store or Store(bot.id)
         self.clock = clock
         self.rooms = {}
+        self.blocked = set()
+        self.channels = channels.load(self.store, self.blocked)
+        # В резервном образе прежний consent хранит запросы до остановки процесса.
+        self.notices = {}
         self.locks = defaultdict(asyncio.Lock)
         self.tasks = {}
         self.cleanups = set()
         self.generating = {}
         self.replaying = True
-        self.blocked = set()
         for chat in self.store.chats():
             try:
                 self.rooms[chat] = self.store.load(chat)
@@ -56,6 +59,8 @@ class Runtime:
         return next((r for r in self.rooms.values() if r.invite == invite), None)
 
     async def check(self, room, *, writing=False):
+        if isinstance(room, channels.Channel):
+            return await channels.check(self, room, writing=writing)
         status = await self.bot.get_chat_member(room.chat, self.bot.id)
         if not delivery.member(status):
             self.close(room)
@@ -151,6 +156,9 @@ class Runtime:
 
     async def shutdown(self):
         self.replaying = True
+        if self.notices:
+            for chat in self.rooms:
+                consent.forget(self, chat)
         tasks = list(self.tasks.values())
         for task in tasks:
             task.cancel()

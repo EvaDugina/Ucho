@@ -7,12 +7,13 @@ from datetime import datetime
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 
 from .. import config
+from ..groups import channel_history
 from ..groups.delivery import tracked_part
 from ..groups.state import MOSCOW
 from ..services.session_messages import split_for_telegram
 from . import compose
 from .access import profile
-from .publications import PUBLISHING, destination, eligible, publishable
+from .publications import PUBLISHING, destination, eligible, publishable, target_room
 
 log = logging.getLogger(__name__)
 
@@ -64,6 +65,10 @@ def report(item):
 
 
 def _record(runtime, item, target, room):
+    if target.get("channel"):
+        channel_history.delivered(runtime.store, room, item, target)
+        target["status"] = "done"
+        return
     store = runtime.store
     # Если процесс прервался после fsync события, не дописываем его второй раз.
     if not any(r.get("publication") == item.id for r in store.events(room, after=target["attempt_seq"])):
@@ -81,6 +86,10 @@ def _record(runtime, item, target, room):
 
 
 def permitted(runtime, item, target):
+    if bool(target.get("channel")) != item.is_channel:
+        return False
+    if item.is_channel and (item.identity or item.via_review or item.parent or item.thread):
+        return False
     if target.get("revoked"):
         return False
     if not item.identity:
@@ -90,13 +99,13 @@ def permitted(runtime, item, target):
 
 
 def can_retry(runtime, item, target):
-    room = runtime.rooms.get(target["chat"])
+    room = target_room(runtime, target)
     return (permitted(runtime, item, target) and publishable(item.text) and not position(target) and eligible(runtime.store, room, target)
             and room.title == target["title"])
 
 
 def _complete(runtime, item, target):
-    room = runtime.rooms.get(target["chat"])
+    room = target_room(runtime, target)
     # Для старой многочастной отправки сохраняем известный прогресс без досылки.
     if position(target) < len(split_for_telegram(item.text)):
         target["status"] = "partial"
@@ -116,7 +125,7 @@ def reconcile(runtime, book, item):
             target.update(status="skipped", reason="права автора отозваны")
         elif not publishable(item.text):
             target.update(status="skipped", reason="текст не соответствует ограничению длины")
-        elif not eligible(runtime.store, runtime.rooms.get(target["chat"]), target):
+        elif not eligible(runtime.store, target_room(runtime, target), target):
             target.update(status="skipped", reason="пауза или смена приглашения")
         else:
             continue
@@ -146,7 +155,7 @@ async def _one(runtime, book, item, target, action):
     async with runtime.locks[chat]:
         if not book.current(item):
             return
-        room = runtime.rooms.get(chat)
+        room = target_room(runtime, target)
         target.pop("reason", None)
         if action == "seen":
             target["at"] = target["attempt_at"]
@@ -172,6 +181,8 @@ async def _one(runtime, book, item, target, action):
             if not await runtime.check(room, writing=True):
                 if room.stage == "left":
                     _failure(target, "skipped", "Лиза вышла из беседы")
+                elif item.is_channel:
+                    _failure(target, "failed", "проверь право «Публикация сообщений» в канале")
                 else:
                     _failure(target, "failed", "нет права писать в беседу")
                 return

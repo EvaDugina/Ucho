@@ -9,7 +9,7 @@ from aiogram.utils.keyboard import InlineKeyboardBuilder
 from .. import lisa_mode
 from ..services import apples
 from . import compose, selection_jobs
-from .compose import AUDIENCES, COMMANDS, Unavailable
+from .compose import COMMANDS, Unavailable
 from .publications import Selection, Variant, destination
 
 MODES = ("free", "question", "thought", "poem")
@@ -126,7 +126,7 @@ class SelectionFlow:
         for audience in audiences:
             if audience == "one" and not item.has_people:
                 continue
-            label = AUDIENCES[audience]
+            label = compose.audience_label(item, audience)
             actions.append(self.button(item, label, "start_selection", (audience, False)))
             if mixed:
                 actions.append(self.button(item, label + " · стих без адресата", "start_selection", (audience, True)))

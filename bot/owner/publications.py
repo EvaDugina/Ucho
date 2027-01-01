@@ -11,6 +11,7 @@ from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
 from .. import config, lisa_mode
+from ..groups.channels import Channel
 from ..groups.state import token
 from ..groups.store import _seal, _write
 
@@ -24,7 +25,13 @@ def publishable(text):
 
 
 def destination(target):
-    return f"{target['title'][:32]} · {target['chat']}"
+    prefix = "📢 " if target.get("channel") else ""
+    return f"{prefix}{target['title'][:32]} · {target['chat']}"
+
+
+def target_room(runtime, target):
+    registry = runtime.channels if target.get("channel") else runtime.rooms
+    return registry.get(target["chat"])
 
 
 @dataclass
@@ -127,8 +134,13 @@ class Publication:
         return self.mode == "poem" and not self.manual_text
 
     @property
+    def is_channel(self):
+        # Тип сохраняется с получателем, включая ещё не зафиксированную рассылку.
+        return bool(self.recipients and self.recipients[0].get("channel"))
+
+    @property
     def has_people(self):
-        return any(tag != "room" for _, tag in self.refs)
+        return not self.is_channel and any(tag != "room" for _, tag in self.refs)
 
     def depends_on(self, chat, tag):
         return (self.recipients[0]["chat"] == chat
@@ -136,12 +148,16 @@ class Publication:
 
 
 def recipient(room):
-    return dict(chat=room.chat, invite=room.invite, title=room.title,
-                epoch=room.publication_epoch, status="waiting", ids=[], manual=[])
+    target = dict(chat=room.chat, invite=room.invite, title=room.title,
+                  epoch=room.publication_epoch, status="waiting", ids=[], manual=[])
+    if isinstance(room, Channel):
+        target["channel"] = True
+    return target
 
 
 def eligible(store, room, target):
     return (room and room.available and target["invite"] == room.invite
+            and isinstance(room, Channel) == bool(target.get("channel"))
             and target.get("epoch") == room.publication_epoch and store.permits(room))
 
 
@@ -304,7 +320,7 @@ class Publications:
         _remove_key(self._key(item.id).with_suffix(".pending"))
         self._path(item.id).unlink(missing_ok=True)
 
-    def invalidate(self, chat, tag):
+    def invalidate(self, chat, tag, *, seq=None):
         for item in list(self.items.values()):
-            if item.depends_on(chat, tag):
+            if item.depends_on(chat, tag) and (seq is None or [seq, tag] in item.refs):
                 self.discard(item)

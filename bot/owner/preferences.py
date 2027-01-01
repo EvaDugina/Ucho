@@ -30,9 +30,9 @@ def defaults(mode):
     return {key: key in HISTORY or key in {"time", "place", "weather"} or key in keys for key in SWITCHES}
 
 
-def load(bot_id, mode):
+def load(bot_id, mode, *, channel=False):
     _, data = _read()
-    saved = data.get(str(bot_id), {}).get(mode, {})
+    saved = data.get(str(bot_id), {}).get("channel_" + mode if channel else mode, {})
     return {key: saved.get(key, default) is True for key, default in defaults(mode).items()}
 
 
@@ -40,7 +40,7 @@ def confirm(bot_id, item, mode=None):
     # Пока открыт экран, в другой публикации могли изменить скрытые здесь флажки.
     path, data = _read()
     mode = mode or item.mode
-    saved = data.setdefault(str(bot_id), {}).setdefault(mode, {})
+    saved = data.setdefault(str(bot_id), {}).setdefault("channel_" + mode if item.is_channel else mode, {})
     keys = SWITCHES if item.history_allowed else SURROUNDINGS
     baseline = defaults(mode)
     for key in keys:

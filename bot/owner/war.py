@@ -263,11 +263,11 @@ class WarMenu:
             raise Unavailable("Этот выбор /news больше не действует.")
         if self.target:
             pid, version = self.target
-            from .publications import eligible
+            from .publications import eligible, target_room
             item = self.publisher.book.items.get(pid) if self.publisher else None
             if (not item or not self.publisher.book.current(item) or item.version != version
                     or item.stage != "draft" or not self.publisher.has(item, "generate")
-                    or not all(eligible(self.ui.store, self.publisher.runtime.rooms.get(t["chat"]), t)
+                    or not all(eligible(self.ui.store, target_room(self.publisher.runtime, t), t)
                                for t in item.recipients)):
                 raise Unavailable("Черновик недоступен.")
 

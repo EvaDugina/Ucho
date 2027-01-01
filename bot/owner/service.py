@@ -203,6 +203,7 @@ class Service:
         if self.publisher:
             count += len(self.publisher.pending())
         if self.runtime:
+            count += sum(c.stage == "pending" for c in self.runtime.channels.values())
             count += sum(
                 len(r.unconfirmed) + (r.stage in {"pending", "uncertain"})
                 for r in self.runtime.rooms.values()

@@ -2,14 +2,16 @@
 from __future__ import annotations
 
 import logging
+import re
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, ChatMemberUpdated, Message, Update
 
 from .. import config, lisa_lines, lisa_mode, request_runtime, userctx, vault
 from ..callbacks import acknowledge, remove_buttons, remove_stale
 from ..errors import LLMError, LLMFormatError, VaultError
+from ..groups import channel_history, channels
 from ..groups.store import Store
 from ..middleware import is_private_user_chat
 from ..services import dialogue_pause, private_delivery
@@ -99,6 +101,30 @@ def make_router(bot, runtime):
             store.remember_service(ui.owner, message.message_id)
             await run(admin, admin.team.shared, message.users_shared)
 
+    @router.message(F.chat.type == "private", F.chat_shared)
+    async def selected_channel(message: Message):
+        if (admin.channels and authorized(message) is admin
+                and not dialogue_pause.paused(bot.id, ui.owner)):
+            store.remember_service(ui.owner, message.message_id)
+            await run(admin, admin.channels.shared, message.chat_shared)
+
+    @router.channel_post(F.chat.type == "channel")
+    @router.edited_channel_post(F.chat.type == "channel")
+    async def channel_post(message: Message, event_update: Update):
+        if not runtime:
+            return
+        channel = await channels.discover(runtime, message.chat)
+        if not channel:
+            return
+        if channel.stage == "pending":
+            if not runtime.replaying and not channel.notified:
+                await run(admin, admin.channels.notify, channel)
+            return
+        async with runtime.locks[channel.chat]:
+            if runtime.channels.get(channel.chat) is channel:
+                channel_history.receive(store, channel, message, event_update.update_id,
+                                        edited=event_update.edited_channel_post is not None)
+
     @router.message(F.chat.type == "private", F.text.regexp(r"^/start(?:@\w+)?\s+adm_"))
     async def invitation(message):
         if not admin.team or not message.from_user or message.from_user.is_bot:
@@ -119,6 +145,13 @@ def make_router(bot, runtime):
     async def review_waiting(uid):
         if actor := actor_for(uid):
             await waiting.review(actor)
+
+    @router.my_chat_member(F.chat.type == "channel")
+    async def channel_membership(event: ChatMemberUpdated, event_update: Update):
+        if runtime and event.new_chat_member.user.id == bot.id:
+            channel = await channels.membership(runtime, event, event_update.update_id)
+            if channel and not runtime.replaying:
+                await run(admin, admin.channels.notify, channel)
 
     async def mode_menu(version=None, enabled=None):
         if version is not None and not lisa_mode.change(enabled, version):
@@ -187,7 +220,12 @@ def make_router(bot, runtime):
         if command.command == "waiting" and (not actor.can("waiting") or
                 (not actor.chief and actor.service.book.epoch)):
             return
-        if command.args:
+        if (actor is admin and admin.channels and command.command == "admin" and command.args
+                and re.fullmatch(r"@[a-zA-Z0-9_]{1,32}|-[0-9]{1,16}", command.args)):
+            await admin.channels.cancel_pick()
+            address = command.args
+            await run(actor, admin.channels.find, int(address) if address.startswith("-") else address)
+        elif command.args:
             hint = (lisa_lines.NO_ARGS.format(command="/waiting") if command.command == "waiting"
                     else "Отправь команду без аргументов.")
             await run(actor, panel.post, hint)
@@ -346,6 +384,7 @@ def make_router(bot, runtime):
     if admin.service:
         admin.service.review_input = review_input
         admin.service.review_waiting = review_waiting
+        admin.service.channel_panel = admin.channels
 
     def service_reply(message: Message):
         parent = message.reply_to_message

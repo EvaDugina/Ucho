@@ -11,6 +11,7 @@ from ..groups.state import token
 from ..services import dialogue_pause
 from . import compose, health
 from .access import allowed, profile
+from .channel_panel import ChannelPanel
 from .compose import Unavailable
 from .dashboard import Dashboard
 from .ledger import span
@@ -32,6 +33,7 @@ class Admin(Dashboard):
         self.war = publisher.war if publisher else WarMenu(ui)
         self.inputs = {}
         self.team = None
+        self.channels = ChannelPanel(self) if self.chief and runtime else None
         if shared:
             self.service = shared
             return
@@ -165,6 +167,9 @@ class Admin(Dashboard):
                        for uid in dialogue_pause.active(self.ui.bot.id))
         if self.service and self.service.uncertain():
             entries.append(("⚠️ Служебные доставки", self.inspect))
+        if self.channels:
+            entries.extend((f"📢 Подключить · {c.title[:32]} · {c.chat}", self.channels.card, c)
+                           for c in self.runtime.channels.values() if c.stage == "pending")
         for room in self.rooms() if self.runtime else []:
             if room.stage in {"pending", "uncertain"}:
                 label = STAGES[room.stage]

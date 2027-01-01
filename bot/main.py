@@ -123,6 +123,8 @@ async def run_bot(bot: Bot, *, reserve=False) -> None:
     if groups:
         groups.replaying = False
         groups.tick()
+        if panel := getattr(office(bot), "channel_panel", None):
+            await panel.resume()
     if office(bot):
         office(bot).active = True
         office(bot).start_tasks()
